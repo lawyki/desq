@@ -82,6 +82,20 @@ Desq only listens on `localhost`, and it has **no login of its own**. Anyone who
 
 Your API key stays in `.env` on your computer; the web version is the same Desq, so grading works. As a safety net, Desq refuses requests that arrive through Cloudflare without an Access login (set `ALLOW_PUBLIC=1` only if you really want it open). Do not open the port to the internet directly.
 
+## Run it in the cloud (optional)
+
+To use Desq without keeping your own computer on, run it on Cloudflare: a Worker stores tasks and images in R2, and a container runs the Desq server and the SymPy checker. The container sleeps when you are not using it, so on the Workers Paid plan this usually stays within the included usage. Everything is in `wrangler.jsonc`, `Dockerfile` and `cloud/worker.js`.
+
+1. In the Cloudflare dashboard, create an R2 bucket named `desq-data`.
+2. Create the Worker from this repository (Workers & Pages → Create → Import a repository). Workers Builds builds the container image for you, so you do not need Docker. Build command: `npm ci`, deploy command: `npx wrangler deploy`.
+3. Add a custom domain to the Worker (Settings → Domains & Routes), for example `desq.example.com`.
+4. Protect that domain with a self-hosted Cloudflare Access application that allows only your email.
+5. In the Worker's settings, add the variables `ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `ACCESS_AUD` (the Access application's Audience tag), optionally `CLAUDE_MODEL` and `GRADING_LANGUAGE`, and the secret `ANTHROPIC_API_KEY`.
+
+The Worker checks the Access login itself and refuses every request without one, so the notebook is never open even if the Access application is removed. Deleted tasks go to `trash/` in the bucket.
+
+To keep a plain-file copy (for example in a synced Drive folder), create an Access service token, allow it in the application's policy, put `DESQ_URL`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` and `DATA_DIR` in `.env`, and run `node extras/sync-from-cloud.js` (on a schedule if you like). To move local tasks up, `POST` them to `/api/import` as `{ "tasks": [...] }`.
+
 ## How it's built
 
 - `server/` Node/Express server: serves the editor, renders formulas with the exam's MathJax setup, stores tasks, calls the Claude API for grading

@@ -1,0 +1,324 @@
+// Desq in the cloud: a Cloudflare Worker in front of a container.
+// The Worker keeps tasks and images in R2 and checks the Cloudflare Access login.
+// The container (Dockerfile at the repo root) runs the normal Desq server for the page,
+// the formula images, the SymPy step check and the Claude grading. It keeps no data,
+// so it can sleep when idle and start again on the next request.
+import { Container, getContainer } from '@cloudflare/containers'
+import { Buffer } from 'node:buffer'
+
+export class DesqCompute extends Container {
+  defaultPort = 8080
+  sleepAfter = '15m'
+
+  constructor(ctx, env) {
+    super(ctx, env)
+    this.envVars = {
+      PORT: '8080',
+      HOST: '0.0.0.0',
+      ALLOW_PUBLIC: '1', // the Worker has already checked the login
+      DATA_DIR: '/tmp/desq-data',
+      ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY || '',
+      CLAUDE_MODEL: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+      GRADING_LANGUAGE: env.GRADING_LANGUAGE || 'English',
+    }
+  }
+}
+
+const compute = (env) => getContainer(env.DESQ_COMPUTE, 'desq')
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
+
+// ---------------------------------------------------------------- Cloudflare Access login check
+let certsCache = { at: 0, keys: [] }
+
+async function accessKeys(team) {
+  if (Date.now() - certsCache.at < 3600_000 && certsCache.keys.length) return certsCache.keys
+  const res = await fetch(`https://${team}/cdn-cgi/access/certs`)
+  const { keys = [] } = await res.json()
+  certsCache = { at: Date.now(), keys }
+  return keys
+}
+
+const b64urlBytes = (s) => Uint8Array.from(Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64'))
+const b64urlJson = (s) => JSON.parse(Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'))
+
+function readCookie(request, name) {
+  const m = (request.headers.get('cookie') || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'))
+  return m ? m[1] : null
+}
+
+async function loggedIn(request, env) {
+  if (env.ALLOW_PUBLIC === '1') return true
+  const team = env.ACCESS_TEAM_DOMAIN // e.g. yourteam.cloudflareaccess.com
+  const aud = env.ACCESS_AUD // the Application Audience (AUD) tag of the Access application
+  if (!team || !aud) return false
+  const token = request.headers.get('cf-access-jwt-assertion') || readCookie(request, 'CF_Authorization')
+  if (!token) return false
+  try {
+    const [h, p, sig] = token.split('.')
+    const header = b64urlJson(h)
+    const payload = b64urlJson(p)
+    const now = Math.floor(Date.now() / 1000)
+    const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
+    if (!auds.includes(aud) || payload.iss !== `https://${team}` || !(payload.exp > now)) return false
+    const jwk = (await accessKeys(team)).find((k) => k.kid === header.kid)
+    if (!jwk) return false
+    const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
+    return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlBytes(sig), new TextEncoder().encode(`${h}.${p}`))
+  } catch {
+    return false
+  }
+}
+
+// ---------------------------------------------------------------- storage (R2)
+const ID_RE = /^[a-z0-9-]+$/i
+const taskKey = (id) => {
+  if (!ID_RE.test(id)) throw new Error('bad id')
+  return `tasks/${id}.json`
+}
+
+function summary(t) {
+  const last = (t.gradings || []).at(-1)
+  const steps = t.lastCheck?.results || []
+  return {
+    id: t.id,
+    title: t.title,
+    subject: t.subject,
+    source: t.source,
+    maxPoints: t.maxPoints,
+    updatedAt: t.updatedAt,
+    createdAt: t.createdAt,
+    lastScore: last ? last.result.points : null,
+    gradedAt: last ? last.at : null,
+    stepErrors: steps.filter((r) => r.status === 'error').length,
+    stepWarnings: steps.filter((r) => r.status === 'warn').length,
+  }
+}
+
+async function readTask(env, id) {
+  const obj = await env.DATA.get(taskKey(id))
+  if (!obj) return null
+  return obj.json()
+}
+
+async function writeTask(env, task) {
+  // the list view reads this summary from the object metadata, without opening every task
+  const meta = JSON.stringify(summary(task))
+  await env.DATA.put(taskKey(task.id), JSON.stringify(task, null, 2), {
+    httpMetadata: { contentType: 'application/json' },
+    customMetadata: meta.length < 1900 ? { summary: meta } : {},
+  })
+}
+
+async function listTasks(env) {
+  const out = []
+  let cursor
+  do {
+    const page = await env.DATA.list({ prefix: 'tasks/', cursor, include: ['customMetadata'] })
+    for (const o of page.objects) {
+      let s = null
+      try {
+        s = JSON.parse(o.customMetadata?.summary || 'null')
+      } catch {}
+      if (!s) {
+        const t = await (await env.DATA.get(o.key))?.json().catch(() => null)
+        s = t ? summary(t) : null
+      }
+      if (s) out.push(s)
+    }
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+  return out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+}
+
+const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+// images pasted into tasks are stored as images/<name>; for grading they are sent inline
+async function inlineImages(env, list) {
+  for (const it of list) {
+    if (it.kind !== 'image') continue
+    const m = String(it.value || '').match(/(?:^|\/)images\/([A-Za-z0-9._-]+)$/)
+    if (!m) continue
+    const obj = await env.DATA.get('images/' + m[1])
+    if (!obj) continue
+    const type = obj.httpMetadata?.contentType || 'image/png'
+    it.value = `data:${type};base64,${Buffer.from(await obj.arrayBuffer()).toString('base64')}`
+  }
+  return list
+}
+
+async function callCompute(env, path, body) {
+  const res = await compute(env).fetch(
+    new Request('http://container' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  )
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `compute ${res.status}`)
+  return data
+}
+
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'guidelines', 'answerHtml', 'answerText']
+
+async function handleData(path, request, env) {
+  const method = request.method
+  let m
+
+  if (path === '/api/tasks' && method === 'GET') return json(await listTasks(env))
+
+  if (path === '/api/tasks' && method === 'POST') {
+    const body = await request.json().catch(() => ({}))
+    const now = new Date().toISOString()
+    const task = {
+      id: now.slice(0, 10) + '-' + randomHex(3),
+      title: body.title || 'Untitled task',
+      subject: body.subject || 'Mathematics (long)',
+      source: body.source || '',
+      maxPoints: body.maxPoints ?? 12,
+      promptHtml: body.promptHtml || '',
+      guidelines: body.guidelines || '',
+      answerHtml: '',
+      answerText: '',
+      createdAt: now,
+      updatedAt: now,
+      lastCheck: null,
+      gradings: [],
+    }
+    await writeTask(env, task)
+    return json(task)
+  }
+
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)$/))) {
+    const id = m[1]
+    if (method === 'GET') {
+      const t = await readTask(env, id)
+      return t ? json(t) : new Response('Not found', { status: 404 })
+    }
+    if (method === 'PUT') {
+      const t = await readTask(env, id)
+      if (!t) return json({ error: 'not found' }, 404)
+      const body = await request.json()
+      for (const k of EDITABLE) if (k in body) t[k] = body[k]
+      t.updatedAt = new Date().toISOString()
+      await writeTask(env, t)
+      return json({ ok: true, updatedAt: t.updatedAt })
+    }
+    if (method === 'DELETE') {
+      // never deleted outright: moved to trash/
+      const obj = await env.DATA.get(taskKey(id))
+      if (!obj) return json({ error: 'not found' }, 404)
+      await env.DATA.put(`trash/${id}.json`, await obj.text())
+      await env.DATA.delete(taskKey(id))
+      return json({ ok: true })
+    }
+  }
+
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/check$/)) && method === 'POST') {
+    const t = await readTask(env, m[1])
+    if (!t) return json({ error: 'not found' }, 404)
+    const { items = [] } = await request.json()
+    const out = await callCompute(env, '/internal/check', { items })
+    t.lastCheck = { at: new Date().toISOString(), items, results: out.results || [] }
+    await writeTask(env, t)
+    return json(t.lastCheck)
+  }
+
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/grade$/)) && method === 'POST') {
+    const t = await readTask(env, m[1])
+    if (!t) return json({ error: 'not found' }, 404)
+    const body = await request.json()
+    const items = await inlineImages(env, body.items || [])
+    const promptItems = await inlineImages(env, body.promptItems || [])
+    const result = await callCompute(env, '/internal/grade', { task: t, items, promptItems })
+    const entry = {
+      at: new Date().toISOString(),
+      model: result.model,
+      answerSnapshot: t.answerHtml,
+      usage: result.usage,
+      result: result.grade,
+    }
+    t.gradings = t.gradings || []
+    t.gradings.push(entry)
+    await writeTask(env, t)
+    return json(entry)
+  }
+
+  if (path === '/api/images' && method === 'POST') {
+    const type = request.headers.get('content-type') || 'image/png'
+    const bytes = await request.arrayBuffer()
+    if (bytes.byteLength > 20 * 1024 * 1024) return json({ error: 'image too large' }, 413)
+    const ext = type.includes('jpeg') ? 'jpg' : type.includes('gif') ? 'gif' : 'png'
+    const digest = await crypto.subtle.digest('SHA-1', bytes)
+    const name = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16) + '.' + ext
+    await env.DATA.put('images/' + name, bytes, { httpMetadata: { contentType: type } })
+    return json({ src: '/images/' + name })
+  }
+
+  if ((m = path.match(/^\/images\/([A-Za-z0-9._-]+)$/)) && method === 'GET') {
+    const obj = await env.DATA.get('images/' + m[1])
+    if (!obj) return new Response('Not found', { status: 404 })
+    return new Response(obj.body, {
+      headers: {
+        'content-type': obj.httpMetadata?.contentType || 'application/octet-stream',
+        'cache-control': 'private, max-age=31536000, immutable',
+      },
+    })
+  }
+
+  // everything, for copying to a folder (extras/sync-from-cloud.js)
+  if (path === '/api/export' && method === 'GET') {
+    const tasks = []
+    const images = []
+    for (const prefix of ['tasks/', 'images/']) {
+      let cursor
+      do {
+        const page = await env.DATA.list({ prefix, cursor })
+        for (const o of page.objects) {
+          if (prefix === 'tasks/') tasks.push(await (await env.DATA.get(o.key)).json())
+          else images.push({ name: o.key.slice(7), size: o.size })
+        }
+        cursor = page.truncated ? page.cursor : undefined
+      } while (cursor)
+    }
+    return json({ exportedAt: new Date().toISOString(), tasks, images })
+  }
+
+  // bring tasks over from a local Desq (same JSON as data/tasks/*.json)
+  if (path === '/api/import' && method === 'POST') {
+    const body = await request.json()
+    let n = 0
+    for (const t of body.tasks || []) {
+      if (!t || !ID_RE.test(t.id || '')) continue
+      await writeTask(env, t)
+      n++
+    }
+    return json({ imported: n })
+  }
+
+  return null
+}
+
+export default {
+  async fetch(request, env) {
+    if (!(await loggedIn(request, env))) {
+      return new Response('Desq: sign in through Cloudflare Access first.', { status: 403 })
+    }
+    const url = new URL(request.url)
+    let path = url.pathname
+    const BASE = '/desq'
+    if (path === BASE) return Response.redirect(url.origin + BASE + '/' + url.search, 301)
+    if (path.startsWith(BASE + '/')) path = path.slice(BASE.length)
+
+    try {
+      const res = await handleData(path, request, env)
+      if (res) return res
+    } catch (e) {
+      return json({ error: String(e.message || e) }, 500)
+    }
+    // the page, styles, editor bundle, formula images and config come from the container
+    return compute(env).fetch(request)
+  },
+}

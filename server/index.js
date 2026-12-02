@@ -223,6 +223,26 @@ app.post('/api/tasks/:id/grade', async (req, res) => {
   }
 })
 
-app.listen(PORT, '127.0.0.1', () => {
+// ---------- stateless endpoints for the cloud version (cloud/worker.js keeps the data in R2
+// and sends the task here only for the SymPy check and the Claude grading)
+app.post('/internal/check', async (req, res) => {
+  try {
+    res.json(await checker.check(req.body.items || []))
+  } catch (e) {
+    res.status(500).json({ error: String(e.message || e) })
+  }
+})
+app.post('/internal/grade', async (req, res) => {
+  try {
+    const { task, items = [], promptItems = [] } = req.body
+    res.json(await gradeAnswer({ task, items, promptItems, imgDir: IMG_DIR }))
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: String(e.message || e) })
+  }
+})
+
+const HOST = process.env.HOST || '127.0.0.1'
+app.listen(PORT, HOST, () => {
   console.log(`Desq running at http://localhost:${PORT}`)
 })

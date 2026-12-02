@@ -4,3 +4,4 @@ data/
 .env
 desq.log
 .DS_Store
+.wrangler/

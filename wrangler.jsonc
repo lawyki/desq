@@ -1,0 +1,29 @@
+// Cloud version of Desq (optional): a Worker + container on Cloudflare.
+// See "Run it in the cloud" in README.md. Local use does not need this file.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "desq",
+  "main": "cloud/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // only reachable on your own domain, behind Cloudflare Access
+  "workers_dev": false,
+  "preview_urls": false,
+  // ACCESS_TEAM_DOMAIN, ACCESS_AUD, CLAUDE_MODEL, GRADING_LANGUAGE and the secret
+  // ANTHROPIC_API_KEY are set in the dashboard and kept across deploys
+  "keep_vars": true,
+  "containers": [
+    {
+      "class_name": "DesqCompute",
+      "image": "./Dockerfile",
+      "instance_type": "basic",
+      "max_instances": 2
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "DESQ_COMPUTE", "class_name": "DesqCompute" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DesqCompute"] }],
+  "r2_buckets": [{ "binding": "DATA", "bucket_name": "desq-data" }],
+  "observability": { "enabled": true }
+}

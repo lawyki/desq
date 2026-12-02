@@ -14,5 +14,9 @@
     "express": "^4.21.2",
     "rich-text-editor": "8.13.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@cloudflare/containers": "^0.3.7",
+    "wrangler": "^4.170.0"
+  }
 }
