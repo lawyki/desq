@@ -1,0 +1,88 @@
+# Desq
+
+An exam-style math notebook that runs on your own computer. You write full solutions in the same math editor the Finnish matriculation exam uses (YTL's open-source editor), and Desq helps you check them:
+
+- **Type math where your cursor is.** Press `Ctrl+E`, type `x^2`, `\frac`, `\sqrt` and it turns into math in place.
+- **Check steps.** SymPy compares every formula with the previous one and flags lost solutions, extra solutions and equalities that don't hold.
+- **Grade answer** (optional). Claude grades the whole answer against marking guidelines you paste in: points per criterion, the exact steps that lost points, and what would earn full points.
+
+Everything stays on your computer: tasks, answers and grades are saved as JSON files in a folder you choose.
+
+## Requirements
+
+- macOS or Linux (Windows works through WSL)
+- [Node.js](https://nodejs.org) 18 or newer
+- Python 3.10 or newer
+
+On a Mac with Homebrew: `brew install node python`
+
+## Install and start
+
+```bash
+git clone https://github.com/lawyki/desq.git
+cd desq
+./start.sh
+```
+
+The first start installs everything (about a minute) and opens Desq at <http://localhost:5180>. On a Mac you can also double-click `Desq.command` in Finder.
+
+To stop it, press `Ctrl+C` in the terminal.
+
+## Turn on grading (your own API key)
+
+Step checking works without any key. Grading uses the Claude API, which you pay for yourself.
+
+1. Go to <https://console.anthropic.com>, sign in, and add a payment method under **Billing**.
+2. Open **API Keys**, click **Create Key**, and copy the key (it starts with `sk-ant-`). You only see it once.
+3. Open the file `.env` in the Desq folder (it is created on the first start; on a Mac: `open -e .env`).
+4. Paste the key after `ANTHROPIC_API_KEY=` with no spaces or quotes, and save:
+   ```
+   ANTHROPIC_API_KEY=sk-ant-...
+   ```
+5. Restart Desq. The note under the buttons changes from "Grading off" to "Grading with …".
+
+Keep the key private: `.env` is in `.gitignore`, so it is never committed. Never paste it into a chat or a screenshot. If it leaks, delete it in the console and make a new one.
+
+Other settings in `.env`:
+
+| Setting | What it does |
+|---|---|
+| `CLAUDE_MODEL` | `claude-sonnet-5-5` (default) or `claude-opus-5-5` for stricter, more expensive grading |
+| `GRADING_LANGUAGE` | Language of the feedback, e.g. `English` or `Finnish` |
+| `PORT` | Port Desq listens on (default 5180) |
+| `DATA_DIR` | Where your tasks are saved (default `./data`). Point it at a synced folder (Google Drive, iCloud, Dropbox) to back them up |
+
+## Writing answers so the steps can be checked
+
+- `Ctrl+E` opens a formula, `Enter` inside a formula starts the next one on a new line, `Esc` closes it.
+- One step per formula. Chains like `f'(x) = 3x^2 - 3 = 0` work: the computation part is checked as an identity, the last part as the equation.
+- Text between formulas (`⇔`, `⇒`, `tai`, `a)`, `b)`, `Vastaus`) is taken into account; a label like `a)` starts a fresh chain.
+- Define functions as `f(x) = ...`; later `f(2)`, `f'(x)` are expanded automatically.
+- Decimal commas, `\pm`, `∨`, degrees and `lg` are understood.
+- If a step is flagged and you don't see why, open **Read as** under it to see how the checker read your notation. Steps it can't verify are marked "Unverified", never "OK".
+
+## Start automatically on a Mac (optional)
+
+So you can just open <http://localhost:5180> any time, without starting anything:
+
+```bash
+./extras/install-macos-autostart.sh
+```
+
+It installs a LaunchAgent that starts Desq at login and restarts it if it stops. Logs go to `desq.log`. To remove it: `./extras/install-macos-autostart.sh --remove`.
+
+## Using it from other devices (optional)
+
+Desq only listens on `localhost`, and it has **no login of its own**. Anyone who can reach it can read your tasks and spend your API credit. If you want to open it from a phone or another computer, put it behind a login, for example [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) with a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) policy that only allows your own email. Do not open the port to the internet directly.
+
+## How it's built
+
+- `server/` Node/Express server: serves the editor, renders formulas with the exam's MathJax setup, stores tasks, calls the Claude API for grading
+- `checker/stepcheck.py` SymPy step checker (runs as a background worker)
+- `public/` the notebook UI (plain JavaScript)
+
+## Credits and licences
+
+- Desq is released under the MIT licence (see `LICENSE`).
+- The math editor is YTL's [rich-text-editor](https://github.com/digabi/rich-text-editor) (MIT), installed from npm. The formula input uses [MathQuill](https://github.com/mathquill/mathquill) (MPL-2.0) through that package.
+- Desq is not made, approved or supported by the Matriculation Examination Board (YTL). "Abitti" is their trademark.

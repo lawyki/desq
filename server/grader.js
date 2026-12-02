@@ -1,0 +1,204 @@
+// Grades a whole worked solution with the Claude API, against the task's marking guidelines.
+const fs = require('fs')
+const path = require('path')
+
+const GRADE_TOOL = {
+  name: 'submit_grade',
+  description: 'Submit the grading of the student answer.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      points: { type: 'integer', description: 'Points awarded, 0..max_points.' },
+      max_points: { type: 'integer' },
+      verdict: { type: 'string', description: 'One or two sentences: overall assessment.' },
+      final_answer: {
+        type: 'object',
+        properties: {
+          stated: { type: 'boolean', description: 'Is a clear final answer stated?' },
+          correct: { type: ['boolean', 'null'], description: 'Is the final answer correct? null if it cannot be judged.' },
+          comment: { type: 'string' },
+        },
+        required: ['stated', 'correct', 'comment'],
+      },
+      criteria: {
+        type: 'array',
+        description: 'Point breakdown, following the marking guidelines when given.',
+        items: {
+          type: 'object',
+          properties: {
+            criterion: { type: 'string' },
+            awarded: { type: 'number' },
+            possible: { type: 'number' },
+            comment: { type: 'string' },
+          },
+          required: ['criterion', 'awarded', 'possible', 'comment'],
+        },
+      },
+      issues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            step: { type: 'string', description: "The student's step this concerns, quoted (LaTeX in $...$)." },
+            type: {
+              type: 'string',
+              enum: ['calculation', 'reasoning', 'justification', 'notation', 'units', 'missing_step', 'final_answer', 'other'],
+            },
+            severity: { type: 'string', enum: ['minor', 'major'] },
+            explanation: { type: 'string' },
+            fix: { type: 'string', description: 'What should have been written instead.' },
+          },
+          required: ['step', 'type', 'severity', 'explanation', 'fix'],
+        },
+      },
+      strengths: { type: 'array', items: { type: 'string' } },
+      to_full_points: { type: 'string', description: 'Concrete changes that would earn full points.' },
+    },
+    required: ['points', 'max_points', 'verdict', 'final_answer', 'criteria', 'issues', 'strengths', 'to_full_points'],
+  },
+}
+
+function systemPrompt(language) {
+  return `You are an experienced grader (sensori) of the Finnish matriculation examination (ylioppilastutkinto). You grade one worked answer the way the Matriculation Examination Board's graders would.
+
+Grade the whole solution, not only the final answer:
+- correctness of every step, including equivalence vs implication (⇔ / ⇒) and lost or extraneous solutions;
+- whether each essential step is justified (why a rule applies, checking candidates, domain conditions, derivative sign tables, etc.);
+- whether the reasoning is complete and readable by a grader, with a clearly stated final answer;
+- notation and units where they matter (physics and chemistry: units, significant figures, sign conventions).
+
+If marking guidelines (hyvän vastauksen piirteet / pisteitysohje) are provided, follow them exactly and map points to their items. Without guidelines, build a fair breakdown in the same style. Award whole points. Do not give credit for steps that are only implied. Errors that carry forward are penalised once, as long as later work is consistent and does not make the problem easier.
+
+The answer was written in the exam's math editor: formulas appear as $LaTeX$ inline, and images are screenshots the student attached (for example graphs from GeoGebra). An automated SymPy step check is included for reference; it can misread notation, so verify its flags yourself before relying on them.
+
+Quote the student's own steps when you point out issues. Write all comments in ${language}. Respond only by calling the submit_grade tool.`
+}
+
+function itemsToText(items) {
+  // items: [{kind:'text'|'math'|'image'|'br', value}]
+  let out = ''
+  for (const it of items) {
+    if (it.kind === 'math') out += ` $${it.value}$ `
+    else if (it.kind === 'text') out += it.value
+    else if (it.kind === 'br') out += '\n'
+    else if (it.kind === 'image') out += ` [image ${it.n}] `
+  }
+  return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+function imageBlock(src, imgDir) {
+  if (src.startsWith('data:')) {
+    const m = src.match(/^data:(image\/[a-z+]+);base64,(.*)$/)
+    if (!m) return null
+    return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }
+  }
+  if (src.startsWith('/images/')) {
+    const file = path.join(imgDir, path.basename(src))
+    if (!fs.existsSync(file)) return null
+    const ext = path.extname(file).slice(1)
+    const media = ext === 'jpg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : 'image/png'
+    return { type: 'image', source: { type: 'base64', media_type: media, data: fs.readFileSync(file).toString('base64') } }
+  }
+  return null
+}
+
+function stepCheckSummary(task) {
+  const r = task.lastCheck?.results || []
+  if (!r.length) return '(not run)'
+  return r
+    .map((x, i) => `${i + 1}. [${x.status}] $${x.latex}$: ${x.message}`)
+    .join('\n')
+}
+
+async function gradeAnswer({ task, items, promptItems, imgDir }) {
+  const model = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5'
+  const language = process.env.GRADING_LANGUAGE || 'English'
+  const maxPoints = Number(task.maxPoints) || 12
+
+  // number images across prompt and answer so the text can refer to them
+  let n = 0
+  const images = []
+  for (const list of [promptItems, items]) {
+    for (const it of list) {
+      if (it.kind === 'image') {
+        it.n = ++n
+        images.push(it)
+      }
+    }
+  }
+
+  const text = `TASK: ${task.title} (${task.subject}${task.source ? ', ' + task.source : ''})
+Maximum points: ${maxPoints}
+
+TASK STATEMENT:
+${itemsToText(promptItems) || '(no statement given; infer the task from the answer and say so in the verdict)'}
+
+MARKING GUIDELINES:
+${(task.guidelines || '').trim() || '(none provided)'}
+
+STUDENT ANSWER:
+${itemsToText(items) || '(empty)'}
+
+AUTOMATED STEP CHECK (SymPy, may misread notation):
+${stepCheckSummary(task)}`
+
+  const content = [{ type: 'text', text }]
+  for (const img of images) {
+    const block = imageBlock(img.value, imgDir)
+    if (block) {
+      content.push({ type: 'text', text: `[image ${img.n}]` })
+      content.push(block)
+    }
+  }
+
+  if (process.env.GRADER_MOCK === '1') {
+    return { model: 'mock', usage: null, grade: mockGrade(maxPoints), request: text }
+  }
+  if (!process.env.ANTHROPIC_API_KEY) {
+    throw new Error('No ANTHROPIC_API_KEY found. Add it to the .env file in the app folder and restart.')
+  }
+
+  const Anthropic = require('@anthropic-ai/sdk')
+  const client = new Anthropic.default({ apiKey: process.env.ANTHROPIC_API_KEY })
+  const msg = await client.messages.create({
+    model,
+    max_tokens: 4000,
+    system: systemPrompt(language),
+    tools: [GRADE_TOOL],
+    tool_choice: { type: 'tool', name: 'submit_grade' },
+    messages: [{ role: 'user', content }],
+  })
+  const tool = msg.content.find((b) => b.type === 'tool_use')
+  if (!tool) throw new Error('The model did not return a grade.')
+  const grade = tool.input
+  grade.points = Math.max(0, Math.min(maxPoints, Math.round(Number(grade.points) || 0)))
+  grade.max_points = maxPoints
+  return { model: msg.model, usage: msg.usage, grade }
+}
+
+function mockGrade(maxPoints) {
+  return {
+    points: Math.max(0, maxPoints - 3),
+    max_points: maxPoints,
+    verdict: 'Mock grading (GRADER_MOCK=1). The method is right but one step lacks justification.',
+    final_answer: { stated: true, correct: true, comment: 'Final answer $x = 2$ is stated clearly.' },
+    criteria: [
+      { criterion: 'Derivative computed', awarded: 2, possible: 2, comment: '$f\'(x) = 3x^2 - 3$ is correct.' },
+      { criterion: 'Zeros of derivative', awarded: 2, possible: 2, comment: 'Both zeros found.' },
+      { criterion: 'Nature of extrema justified', awarded: 0, possible: 2, comment: 'No sign table.' },
+    ],
+    issues: [
+      {
+        step: '$x^2 = 1$',
+        type: 'justification',
+        severity: 'major',
+        explanation: 'The type of each extremum is not justified.',
+        fix: 'Add a sign table of $f\'(x)$ or use the second derivative.',
+      },
+    ],
+    strengths: ['Clear structure'],
+    to_full_points: 'Justify the type of each extremum with a sign table.',
+  }
+}
+
+module.exports = { gradeAnswer, itemsToText }

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Desq</title>
+  <link rel="stylesheet" href="/mathquill/mathquill.css" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/vendor/rich-text-editor-bundle.js" type="module"></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="logo">∂</span>
+        <span>Desq</span>
+      </div>
+      <button id="new-task" class="btn primary wide">New task</button>
+      <input id="search" class="search" type="search" placeholder="Search tasks" />
+      <div id="subject-filter" class="chips"></div>
+      <ul id="task-list" class="task-list"></ul>
+      <div class="sidebar-foot" id="stats"></div>
+    </aside>
+
+    <main class="main" id="main">
+      <div class="empty" id="empty">
+        <h1>Your solution notebook</h1>
+        <p>Write full solutions in the exam's own math editor. Each step is checked with SymPy, and the whole answer can be graded against the marking guidelines.</p>
+        <button class="btn primary" id="new-task-2">Start a task</button>
+      </div>
+
+      <div class="editor-view hidden" id="editor-view">
+        <header class="task-head">
+          <input id="title" class="title-input" placeholder="Task title, e.g. Extreme values of a cubic" />
+          <div class="meta-row">
+            <label>Subject
+              <select id="subject">
+                <option>Mathematics (long)</option>
+                <option>Mathematics (short)</option>
+                <option>Physics</option>
+                <option>Chemistry</option>
+                <option>Biology</option>
+                <option>Other</option>
+              </select>
+            </label>
+            <label>Source <input id="source" placeholder="e.g. K2025 task 5" /></label>
+            <label>Max points <input id="max-points" type="number" min="1" max="60" /></label>
+            <span class="save-state" id="save-state"></span>
+            <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
+          </div>
+        </header>
+
+        <section class="block">
+          <div class="block-head"><h2>Task</h2><span class="hint">Paste or write the task statement. Formulas: Ctrl+E</span></div>
+          <div id="prompt-host" class="editor-host prompt"></div>
+        </section>
+
+        <details class="block" id="guidelines-block">
+          <summary><h2>Marking guidelines</h2><span class="hint">Optional: paste YTL's hyvän vastauksen piirteet for this task</span></summary>
+          <textarea id="guidelines" rows="7" placeholder="e.g. 2 p: derivative correct. 2 p: zeros of the derivative. 2 p: sign table and justification ..."></textarea>
+        </details>
+
+        <section class="block answer-block">
+          <div class="block-head"><h2>Answer</h2><span class="hint">Ctrl+E opens a formula. Write one step per formula so each step can be checked.</span></div>
+          <div id="answer-host" class="editor-host answer"></div>
+        </section>
+      </div>
+    </main>
+
+    <aside class="results hidden" id="results">
+      <div class="actions">
+        <button class="btn" id="check-btn">Check steps</button>
+        <button class="btn primary" id="grade-btn">Grade answer</button>
+      </div>
+      <div class="model-line" id="model-line"></div>
+      <nav class="tabs">
+        <button data-tab="steps" class="active">Steps</button>
+        <button data-tab="grade">Grade</button>
+        <button data-tab="history">History</button>
+      </nav>
+      <div class="tab-body" id="tab-steps"><p class="muted">Run “Check steps” to verify each formula against the previous one.</p></div>
+      <div class="tab-body hidden" id="tab-grade"><p class="muted">No grading yet.</p></div>
+      <div class="tab-body hidden" id="tab-history"><p class="muted">No gradings yet.</p></div>
+    </aside>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
