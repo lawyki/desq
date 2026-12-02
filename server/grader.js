@@ -160,14 +160,22 @@ ${stepCheckSummary(task)}`
 
   const Anthropic = require('@anthropic-ai/sdk')
   const client = new Anthropic.default({ apiKey: process.env.ANTHROPIC_API_KEY })
-  const msg = await client.messages.create({
+  const request = {
     model,
-    max_tokens: 4000,
-    system: systemPrompt(language),
+    max_tokens: 16000,
+    system: systemPrompt(language) + '\n\nAlways answer by calling the submit_grade tool exactly once.',
     tools: [GRADE_TOOL],
     tool_choice: { type: 'tool', name: 'submit_grade' },
     messages: [{ role: 'user', content }],
-  })
+  }
+  let msg
+  try {
+    msg = await client.messages.create(request)
+  } catch (e) {
+    // some models (e.g. with built-in reasoning) refuse a forced tool choice: let the model pick, it is told to use the tool
+    if (!/tool_choice/.test(String(e.message || e))) throw e
+    msg = await client.messages.create({ ...request, tool_choice: { type: 'auto' } })
+  }
   const tool = msg.content.find((b) => b.type === 'tool_use')
   if (!tool) throw new Error('The model did not return a grade.')
   const grade = tool.input

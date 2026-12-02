@@ -48,6 +48,8 @@ CONNECTIVE_TEXT = {
 def normalise(latex: str) -> str:
     s = latex.replace("\u00a0", " ").strip()
     s = re.sub(r"\\(?:left|right|middle|big|Big|bigg|Bigg)(?![a-zA-Z])", "", s)
+    # "|| +4", "|| \pm\sqrt{()}": a note on what is done to both sides next, not part of the formula
+    s = re.split(r"\|\s*\||\\\||\\Vert|\\lVert|\\parallel", s, maxsplit=1)[0]
     s = re.sub(r"\\mathrm\{([^{}]*)\}", r"\1", s)
     s = re.sub(r"\\operatorname\{([^{}]*)\}", r"\\\1", s)
     # connectives written as text
