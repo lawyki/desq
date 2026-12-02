@@ -19,6 +19,30 @@ fs.mkdirSync(TASK_DIR, { recursive: true })
 fs.mkdirSync(IMG_DIR, { recursive: true })
 
 const app = express()
+
+// ---------- web access through a Cloudflare Tunnel (optional)
+// Requests that come through Cloudflare carry a cf-connecting-ip header. Only let them in
+// if Cloudflare Access has signed them in (it adds cf-access-jwt-assertion), so a tunnel
+// without an Access policy never exposes the notebook or your API key's spending.
+app.use((req, res, next) => {
+  if (req.headers['cf-connecting-ip'] && !req.headers['cf-access-jwt-assertion'] && process.env.ALLOW_PUBLIC !== '1') {
+    return res.status(403).send('Desq: protect this hostname with Cloudflare Access first (see README).')
+  }
+  next()
+})
+
+// Serve the app under a path prefix too (e.g. https://example.com/desq/) as well as at /.
+const BASE_PATH = (process.env.BASE_PATH ?? '/desq').replace(/\/+$/, '')
+if (BASE_PATH) {
+  app.use((req, res, next) => {
+    if (req.url === BASE_PATH || req.url.startsWith(BASE_PATH + '?')) {
+      return res.redirect(301, BASE_PATH + '/' + req.url.slice(BASE_PATH.length))
+    }
+    if (req.url.startsWith(BASE_PATH + '/')) req.url = req.url.slice(BASE_PATH.length)
+    next()
+  })
+}
+
 app.use(express.json({ limit: '25mb' }))
 
 // ---------- static

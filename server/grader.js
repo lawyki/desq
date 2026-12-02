@@ -92,7 +92,7 @@ function imageBlock(src, imgDir) {
     if (!m) return null
     return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }
   }
-  if (src.startsWith('/images/')) {
+  if (/(^|\/)images\/[^/]+$/.test(src)) {
     const file = path.join(imgDir, path.basename(src))
     if (!fs.existsSync(file)) return null
     const ext = path.extname(file).slice(1)

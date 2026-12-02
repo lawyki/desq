@@ -50,6 +50,7 @@ Other settings in `.env`:
 | `CLAUDE_MODEL` | `claude-sonnet-5-5` (default) or `claude-opus-5-5` for stricter, more expensive grading |
 | `GRADING_LANGUAGE` | Language of the feedback, e.g. `English` or `Finnish` |
 | `PORT` | Port Desq listens on (default 5180) |
+| `BASE_PATH` | Extra path the app is also served under, for a URL like `https://example.com/desq/` (default `/desq`; empty to turn off) |
 | `DATA_DIR` | Where your tasks are saved (default `./data`). Point it at a synced folder (Google Drive, iCloud, Dropbox) to back them up |
 
 ## Writing answers so the steps can be checked
@@ -73,7 +74,13 @@ It installs a LaunchAgent that starts Desq at login and restarts it if it stops.
 
 ## Using it from other devices (optional)
 
-Desq only listens on `localhost`, and it has **no login of its own**. Anyone who can reach it can read your tasks and spend your API credit. If you want to open it from a phone or another computer, put it behind a login, for example [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) with a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) policy that only allows your own email. Do not open the port to the internet directly.
+Desq only listens on `localhost`, and it has **no login of its own**. Anyone who can reach it can read your tasks and spend your API credit. To open it from a phone or another computer, put it behind a login with [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) and [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/):
+
+1. In Cloudflare Zero Trust, create a tunnel, run the install command it shows on the computer running Desq, and add a public hostname (for example `projects.example.com`) pointing to `http://localhost:5180`.
+2. Add a self-hosted Access application for that hostname with a policy that allows only your own email.
+3. Open `https://projects.example.com/desq/`.
+
+Your API key stays in `.env` on your computer; the web version is the same Desq, so grading works. As a safety net, Desq refuses requests that arrive through Cloudflare without an Access login (set `ALLOW_PUBLIC=1` only if you really want it open). Do not open the port to the internet directly.
 
 ## How it's built
 

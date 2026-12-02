@@ -15,8 +15,11 @@ const state = {
 }
 
 // ---------------------------------------------------------------- api
+// '' at http://localhost:5180/, '/desq' at https://example.com/desq/
+const BASE = new URL('.', location.href).pathname.replace(/\/$/, '')
+
 async function api(method, url, body) {
-  const res = await fetch(url, {
+  const res = await fetch(BASE + url, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -30,7 +33,7 @@ async function api(method, url, body) {
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 
-const mathImg = (latex) => `<img class="m" alt="${esc(latex)}" src="/math.svg?latex=${encodeURIComponent(latex)}">`
+const mathImg = (latex) => `<img class="m" alt="${esc(latex)}" src="${BASE}/math.svg?latex=${encodeURIComponent(latex)}">`
 
 // text with $latex$ segments -> HTML with rendered formulas
 function richText(s) {
@@ -129,13 +132,15 @@ function mountEditor(hostId, initialValue, onChange) {
   return window.makeRichText({
     container,
     initialValue: initialValue || '',
-    baseUrl: '',
+    baseUrl: BASE,
     language: 'FI',
     allowedFileTypes: ['image/png', 'image/jpeg', 'image/gif'],
+    // keep formulas and our own pasted images, also under a path prefix such as /desq
+    invalidImageSelector: 'img:not(img[src^="data"], img[src*="/math.svg?latex="], img[src*="/images/"])',
     onValueChange: onChange,
     getPasteSource: async (file) => {
-      const res = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
-      return (await res.json()).src
+      const res = await fetch(BASE + '/api/images', { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
+      return BASE + (await res.json()).src
     },
   })
 }
