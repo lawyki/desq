@@ -8,12 +8,16 @@
   <link rel="stylesheet" href="style.css" />
   <script src="vendor/rich-text-editor-bundle.js" type="module"></script>
 </head>
-<body>
+<body data-space="math">
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
-        <span class="logo">∂</span>
+        <span class="logo" id="logo">∂</span>
         <span>Desq</span>
+      </div>
+      <div class="spaces" id="spaces" role="tablist">
+        <button type="button" data-space="math" role="tab">Mathematics</button>
+        <button type="button" data-space="physics" role="tab">Physics</button>
       </div>
       <button id="new-task" class="btn primary wide">New task</button>
       <input id="search" class="search" type="search" placeholder="Search tasks" />

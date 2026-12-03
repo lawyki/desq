@@ -12,6 +12,7 @@ const state = {
   answerHtml: '',
   answerText: '',
   config: null,
+  space: 'math',
 }
 
 // ---------------------------------------------------------------- api
@@ -86,18 +87,53 @@ function extractItems(html) {
 // ---------------------------------------------------------------- sidebar
 const SUBJECTS = ['All', 'Mathematics (long)', 'Mathematics (short)', 'Physics', 'Chemistry', 'Biology', 'Other']
 
+// two separate spaces with their own colour: physics tasks in one, everything else in mathematics
+const SPACES = {
+  math: { logo: '∂', defaultSubject: 'Mathematics (long)' },
+  physics: { logo: 'ħ', defaultSubject: 'Physics' },
+}
+const spaceOf = (subject) => (subject === 'Physics' ? 'physics' : 'math')
+
+function setSpace(space, { keepFilter = false } = {}) {
+  if (!SPACES[space]) space = 'math'
+  state.space = space
+  if (!keepFilter) state.filter = 'All'
+  document.body.dataset.space = space
+  $('#logo').textContent = SPACES[space].logo
+  document.querySelectorAll('#spaces button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.space === space)
+    b.setAttribute('aria-selected', b.dataset.space === space)
+  })
+  try {
+    localStorage.setItem('desq-space', space)
+  } catch {}
+}
+
+function initialSpace() {
+  try {
+    return localStorage.getItem('desq-space') || 'math'
+  } catch {
+    return 'math'
+  }
+}
+
 async function loadTasks() {
   state.tasks = await api('GET', '/api/tasks')
   renderList()
 }
 
 function renderList() {
-  const present = new Set(state.tasks.map((t) => t.subject))
-  $('#subject-filter').innerHTML = SUBJECTS.filter((s) => s === 'All' || present.has(s))
-    .map((s) => `<span class="chip ${s === state.filter ? 'active' : ''}" data-s="${esc(s)}">${esc(s)}</span>`)
-    .join('')
+  const inSpace = state.tasks.filter((t) => spaceOf(t.subject) === state.space)
+  const present = new Set(inSpace.map((t) => t.subject))
+  // subject chips only when the space actually holds more than one subject
+  $('#subject-filter').innerHTML =
+    present.size > 1
+      ? SUBJECTS.filter((s) => s === 'All' || present.has(s))
+          .map((s) => `<span class="chip ${s === state.filter ? 'active' : ''}" data-s="${esc(s)}">${esc(s)}</span>`)
+          .join('')
+      : ''
   const q = state.query.toLowerCase()
-  const list = state.tasks.filter(
+  const list = inSpace.filter(
     (t) =>
       (state.filter === 'All' || t.subject === state.filter) &&
       (!q || `${t.title} ${t.source}`.toLowerCase().includes(q)),
@@ -114,12 +150,13 @@ function renderList() {
     })
     .join('') || '<li class="muted" style="cursor:default">No tasks yet</li>'
 
-  const graded = state.tasks.filter((t) => t.lastScore != null)
+  const graded = inSpace.filter((t) => t.lastScore != null)
+  const n = inSpace.length
   if (graded.length) {
     const pct = Math.round((100 * graded.reduce((a, t) => a + t.lastScore / (t.maxPoints || 12), 0)) / graded.length)
-    $('#stats').textContent = `${state.tasks.length} tasks · ${graded.length} graded · average ${pct}%`
+    $('#stats').textContent = `${n} ${n === 1 ? 'task' : 'tasks'} · ${graded.length} graded · average ${pct}%`
   } else {
-    $('#stats').textContent = `${state.tasks.length} tasks`
+    $('#stats').textContent = `${n} ${n === 1 ? 'task' : 'tasks'}`
   }
 }
 
@@ -158,6 +195,7 @@ async function openTask(id) {
   $('#results').classList.remove('hidden')
   $('#title').value = t.title || ''
   $('#subject').value = t.subject || 'Mathematics (long)'
+  if (spaceOf(t.subject) !== state.space) setSpace(spaceOf(t.subject))
   $('#source').value = t.source || ''
   $('#max-points').value = t.maxPoints ?? 12
   $('#guidelines').value = t.guidelines || ''
@@ -369,11 +407,20 @@ function setTab(name) {
 
 async function newTask() {
   await flushSave()
-  const subject = state.filter !== 'All' ? state.filter : 'Mathematics (long)'
+  const subject = state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject
   const t = await api('POST', '/api/tasks', { title: 'Untitled task', subject })
   await loadTasks()
   await openTask(t.id)
   $('#title').select()
+}
+
+function closeTask() {
+  state.current = null
+  state.dirty = false
+  $('#editor-view').classList.add('hidden')
+  $('#results').classList.add('hidden')
+  $('#empty').classList.remove('hidden')
+  location.hash = ''
 }
 
 function bind() {
@@ -383,6 +430,20 @@ function bind() {
     const li = e.target.closest('li[data-id]')
     if (li) openTask(li.dataset.id)
   }
+  $('#spaces').onclick = async (e) => {
+    const b = e.target.closest('button[data-space]')
+    if (!b || b.dataset.space === state.space) return
+    await flushSave()
+    setSpace(b.dataset.space)
+    // leave a task from the other space so each space only shows its own work
+    if (state.current && spaceOf(state.current.subject) !== state.space) closeTask()
+    renderList()
+  }
+  // moving a task to Physics (or back) moves it to that space
+  $('#subject').addEventListener('change', () => {
+    const sp = spaceOf($('#subject').value)
+    if (sp !== state.space) setSpace(sp)
+  })
   $('#subject-filter').onclick = (e) => {
     const c = e.target.closest('.chip')
     if (!c) return
@@ -408,12 +469,7 @@ function bind() {
   $('#delete-task').onclick = async () => {
     if (!state.current || !confirm(`Move “${state.current.title}” to the trash folder?`)) return
     await api('DELETE', `/api/tasks/${state.current.id}`)
-    state.current = null
-    state.dirty = false
-    $('#editor-view').classList.add('hidden')
-    $('#results').classList.add('hidden')
-    $('#empty').classList.remove('hidden')
-    location.hash = ''
+    closeTask()
     loadTasks()
   }
   document.addEventListener('keydown', (e) => {
@@ -430,6 +486,7 @@ function bind() {
 
 async function init() {
   bind()
+  setSpace(initialSpace())
   state.config = await api('GET', '/api/config')
   $('#model-line').textContent = state.config.hasApiKey
     ? `Grading with ${state.config.model}`

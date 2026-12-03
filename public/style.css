@@ -4,8 +4,9 @@
   --ink: #1d2126;
   --muted: #6b7178;
   --line: #e3e3de;
-  --accent: #1f4e8c;
-  --accent-soft: #e8eef7;
+  --accent: #0b5f9e; /* mathematics: ocean blue */
+  --accent-soft: #e5eff8;
+  --accent-line: #b9d3ea;
   --ok: #1f7a4d;
   --ok-soft: #e6f3ec;
   --warn: #9a6400;
@@ -25,7 +26,7 @@ body { margin: 0; }
 .muted { color: var(--muted); }
 
 .app { display: grid; grid-template-columns: 260px minmax(0, 1fr) 380px; height: calc(100vh - 40px); margin-top: 40px; border-top: 1px solid var(--line); }
-body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #fff; }
+body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #fff; box-shadow: inset 0 -3px var(--accent); }
 
 /* sidebar */
 .sidebar { border-right: 1px solid var(--line); background: #fbfbf9; display: flex; flex-direction: column; padding: 16px 12px; gap: 10px; min-height: 0; }
@@ -150,3 +151,11 @@ img.equation.active { display: none !important; }
   .results { grid-column: 1 / span 2; border-left: none; border-top: 1px solid var(--line); }
   .app { height: auto; }
 }
+
+/* spaces: physics gets its own colour, the rest follows --accent */
+body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-soft: #dff6fb; --accent-line: #a5e3f0; }
+.spaces { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border-radius: var(--radius); background: #ecece7; }
+.spaces button { font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.spaces button:hover { color: var(--ink); }
+.spaces button.active { background: #fff; color: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 -2px var(--accent); }
+.sidebar { border-left: 3px solid var(--accent); }
