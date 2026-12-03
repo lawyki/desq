@@ -318,7 +318,17 @@ export default {
     } catch (e) {
       return json({ error: String(e.message || e) }, 500)
     }
-    // the page, styles, editor bundle, formula images and config come from the container
+    if (path === '/api/config') {
+      return json({ hasApiKey: Boolean(env.ANTHROPIC_API_KEY), model: env.CLAUDE_MODEL || 'claude-sonnet-5-5' })
+    }
+    // page, styles and editor bundle: static files deployed with the Worker
+    if (env.ASSETS && request.method === 'GET' && path !== '/math.svg' && !path.startsWith('/internal/')) {
+      const u = new URL(request.url)
+      u.pathname = path === '' ? '/' : path
+      const res = await env.ASSETS.fetch(new Request(u, request))
+      if (res.status !== 404) return res
+    }
+    // formula images (MathJax) and anything else come from the container
     return compute(env).fetch(request)
   },
 }

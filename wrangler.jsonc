@@ -12,6 +12,9 @@
   // ACCESS_TEAM_DOMAIN, ACCESS_AUD, CLAUDE_MODEL, GRADING_LANGUAGE and the secret
   // ANTHROPIC_API_KEY are set in the dashboard and kept across deploys
   "keep_vars": true,
+  // page, styles and editor bundle are served by the Worker itself (built by cloud/build-assets.js)
+  "build": { "command": "node cloud/build-assets.js" },
+  "assets": { "directory": "./.cloud-assets", "binding": "ASSETS", "run_worker_first": true },
   "containers": [
     {
       "class_name": "DesqCompute",

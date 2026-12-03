@@ -5,3 +5,4 @@ data/
 desq.log
 .DS_Store
 .wrangler/
+.cloud-assets/
