@@ -45,7 +45,7 @@ function writeIfChanged(file, data) {
     if (!/^[A-Za-z0-9._-]+$/.test(img.name)) continue
     const file = path.join(DATA_DIR, 'images', img.name)
     if (fs.existsSync(file) && fs.statSync(file).size === img.size) continue
-    writeIfChanged(file, Buffer.from(await (await get('/images/' + img.name)).arrayBuffer()))
+    writeIfChanged(file, Buffer.from(await (await get('/api/export/image/' + img.name)).arrayBuffer()))
     images++
   }
   console.log(`${new Date().toISOString()} synced: ${tasks} task(s), ${images} image(s) updated, ${dump.tasks.length} tasks in the cloud`)

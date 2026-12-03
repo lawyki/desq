@@ -311,7 +311,8 @@ async function handleData(path, request, env) {
     return json({ src: '/images/' + name })
   }
 
-  if ((m = path.match(/^\/images\/([A-Za-z0-9._-]+)$/)) && method === 'GET') {
+  // /api/export/image/<name> is the same as /images/<name>, under the backup path (see README)
+  if ((m = path.match(/^\/(?:api\/export\/image|images)\/([A-Za-z0-9._-]+)$/)) && method === 'GET') {
     const obj = await env.DATA.get('images/' + m[1])
     if (!obj) return new Response('Not found', { status: 404 })
     return new Response(obj.body, {
