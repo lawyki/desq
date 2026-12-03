@@ -2,9 +2,9 @@
 // Copy every task and image from the cloud Desq into DATA_DIR (e.g. a Google Drive folder),
 // so you keep a plain-file copy. Never deletes anything locally.
 //
-// Needs in .env: DESQ_URL (https://desq.example.com), CF_ACCESS_CLIENT_ID and
-// CF_ACCESS_CLIENT_SECRET (a Cloudflare Access service token allowed by the app's policy),
-// and DATA_DIR. Run: node extras/sync-from-cloud.js
+// Needs in .env: DESQ_URL (https://desq.example.com) and DATA_DIR. If the cloud Desq is behind
+// Cloudflare Access, also CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET (a service token).
+// Run: node extras/sync-from-cloud.js
 const fs = require('fs')
 const path = require('path')
 const ROOT = path.join(__dirname, '..')
@@ -13,14 +13,15 @@ require('dotenv').config({ path: path.join(ROOT, '.env') })
 const BASE = (process.env.DESQ_URL || '').replace(/\/+$/, '')
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data')
 if (!BASE) throw new Error('Set DESQ_URL in .env')
-const headers = {
-  'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID || '',
-  'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET || '',
+const headers = {}
+if (process.env.CF_ACCESS_CLIENT_ID) {
+  headers['CF-Access-Client-Id'] = process.env.CF_ACCESS_CLIENT_ID
+  headers['CF-Access-Client-Secret'] = process.env.CF_ACCESS_CLIENT_SECRET || ''
 }
 
 async function get(p) {
   const res = await fetch(BASE + p, { headers, redirect: 'manual' })
-  if (!res.ok) throw new Error(`${p}: HTTP ${res.status} (check the service token)`)
+  if (!res.ok) throw new Error(`${p}: HTTP ${res.status}`)
   return res
 }
 
