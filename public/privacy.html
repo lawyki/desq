@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Desq · Privacy</title>
+  <style>
+    body { font: 16px/1.55 system-ui, -apple-system, sans-serif; color: #1c1c1a; max-width: 680px; margin: 48px auto; padding: 0 20px; }
+    h1 { font-size: 26px; margin-bottom: 4px; }
+    h2 { font-size: 17px; margin-top: 28px; }
+    .muted { color: #6b6b66; }
+    a { color: #0b5f9e; }
+  </style>
+</head>
+<body>
+  <h1>Desq privacy</h1>
+  <p class="muted">Desq is a notebook for writing and checking full math and physics solutions. Updated 3 December 2026.</p>
+
+  <h2>What Desq stores</h2>
+  <p>Your sign-in email, and the tasks you write: task text, your answers, pasted images, step checks and gradings. Each email has its own notebook; nobody else can see your tasks.</p>
+
+  <h2>Where it is stored</h2>
+  <p>On Cloudflare (Workers and R2 storage). To grade an answer, the task and your answer are sent to Anthropic's Claude API. Desq does not sell or share your data with anyone else and shows no ads.</p>
+
+  <h2>Google Drive</h2>
+  <p>If you choose "Back up to Google Drive", Desq asks for the <code>drive.file</code> permission. With it, Desq can only see and change the files it creates itself: a folder named "Desq backup" with one <code>.json</code> file per task and an <code>images</code> folder. It cannot read any other file in your Drive. The copy happens in your browser when you click "Sync now". You can remove the permission at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>; the files already copied stay in your Drive.</p>
+
+  <h2>Deleting your data</h2>
+  <p>Delete tasks inside Desq, or email the address below to have your whole notebook removed.</p>
+
+  <h2>Contact</h2>
+  <p>Yki Lähteenmäki · <a href="mailto:yki.lahteenmaki@gmail.com">yki.lahteenmaki@gmail.com</a> · Source code: <a href="https://github.com/lawyki/desq">github.com/lawyki/desq</a></p>
+</body>
+</html>

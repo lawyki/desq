@@ -387,6 +387,13 @@ export default {
     if (path === BASE) return Response.redirect(url.origin + BASE + '/' + url.search, 301)
     if (path.startsWith(BASE + '/')) path = path.slice(BASE.length)
 
+    // public page (Google needs it for the Drive sign-in screen)
+    if (path === '/privacy.html' && env.ASSETS) {
+      const u = new URL(request.url)
+      u.pathname = '/privacy.html'
+      return env.ASSETS.fetch(new Request(u, request))
+    }
+
     const email = await identify(request, env)
     if (!email) return new Response('Desq: sign in first.', { status: 403 })
     const prefix = await prefixFor(email, env)
