@@ -463,6 +463,10 @@ export default {
       return env.ASSETS.fetch(new Request(u, request))
     }
 
+    // fallback sign-in with Cloudflare Access: the Access application covers only this path, so opening it
+    // asks for the Access login and sets the CF_Authorization cookie for the whole site; then back to the app
+    if (path === '/access' || path === '/access/') return Response.redirect(url.origin + '/', 302)
+
     // container-only routes are never reachable from outside (they would skip the guest limits)
     if (path.startsWith('/internal/')) return new Response('Not found', { status: 404 })
     // the page, styles, editor bundle and privacy page load without signing in;
