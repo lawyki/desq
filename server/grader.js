@@ -52,26 +52,51 @@ const GRADE_TOOL = {
         },
       },
       strengths: { type: 'array', items: { type: 'string' } },
-      to_full_points: { type: 'string', description: 'Concrete changes that would earn full points.' },
+      to_full_points: { type: 'string', description: 'Concrete changes that would earn full points. If the answer already has full points, say so in one short sentence.' },
+      improvements: {
+        type: 'array',
+        description:
+          'How to make this answer better, most important first. Give these also when the answer has full points but is not flawless (a full-points answer is often around 90% of a perfect one). Empty only for a truly flawless answer.',
+        items: {
+          type: 'object',
+          properties: {
+            priority: {
+              type: 'string',
+              enum: ['points', 'clarity', 'polish'],
+              description: 'points: costs points now; clarity: would make a grader more certain (justification, wording, structure); polish: small things a perfect answer would have.',
+            },
+            tip: { type: 'string', description: 'What to do, concretely, quoting the step it concerns.' },
+            example: { type: 'string', description: 'Optional: how it could be written (LaTeX in $...$), as a sentence or formula the student could use.' },
+          },
+          required: ['priority', 'tip'],
+        },
+      },
+      quality: {
+        type: 'integer',
+        description: 'How close the answer is to a model answer, 0..100, judging mathematics and written reasoning together. Full points usually means about 85-100.',
+      },
     },
-    required: ['points', 'max_points', 'verdict', 'final_answer', 'criteria', 'issues', 'strengths', 'to_full_points'],
+    required: ['points', 'max_points', 'verdict', 'final_answer', 'criteria', 'issues', 'strengths', 'to_full_points', 'improvements', 'quality'],
   },
 }
 
 function systemPrompt(language) {
   return `You are an experienced grader (sensori) of the Finnish matriculation examination (ylioppilastutkinto). You grade one worked answer the way the Matriculation Examination Board's graders would.
 
-Grade the whole solution, not only the final answer:
+Grade the whole solution, not only the final answer. The written explanation counts as much as the formulas, as in the real exam:
 - correctness of every step, including equivalence vs implication (⇔ / ⇒) and lost or extraneous solutions;
-- whether each essential step is justified (why a rule applies, checking candidates, domain conditions, derivative sign tables, etc.);
-- whether the reasoning is complete and readable by a grader, with a clearly stated final answer;
+- whether each essential step is justified (why a rule applies, checking candidates, domain conditions, derivative sign tables, etc.), and justified correctly: a step whose stated reason is wrong (e.g. the wrong theorem, a false claim about the function, a sign table that does not support the conclusion) loses points even when the formula is right;
+- whether the explanations in words are correct: a statement in the text that is mathematically false or misleading, a conclusion that does not follow, or a partly wrong explanation lowers the points, just as a wrong formula would;
+- whether the reasoning is complete and readable by a grader, with a clearly stated final answer and conclusions written out where the exam expects them;
 - notation and units where they matter (physics and chemistry: units, significant figures, sign conventions).
 
 If marking guidelines (hyvän vastauksen piirteet / pisteitysohje) are provided, follow them exactly and map points to their items. Without guidelines, build a fair breakdown in the same style. Award whole points. Do not give credit for steps that are only implied. Errors that carry forward are penalised once, as long as later work is consistent and does not make the problem easier.
 
 The answer was written in the exam's math editor: formulas appear as $LaTeX$ inline, and images are screenshots the student attached (for example graphs from GeoGebra). An automated SymPy step check is included for reference; it can misread notation, so verify its flags yourself before relying on them.
 
-The answer may be written in any language (often Finnish or English, sometimes a mix), and the task statement may be in Finnish or English. Only the mathematics counts: never award or deduct points for the language, spelling or grammar of the prose. Connecting words between formulas in any language (for example ja, eli, joten, siis, tai, Vastaus) are ordinary reasoning words, like ⇔ and ⇒.
+The answer may be written in any language (often Finnish or English, sometimes a mix), and the task statement may be in Finnish or English. The choice of language never matters, and neither do spelling or grammar as long as the meaning is clear. What the text says does matter: judge the content of the explanations exactly as you judge the formulas. Connecting words between formulas in any language (for example ja, eli, joten, siis, tai, Vastaus) are reasoning words like ⇔ and ⇒, and must be used correctly (e.g. "joten"/"so" where only an implication holds is fine, "eli"/"i.e." claims equivalence).
+
+Full points do not require perfection: like the Board's graders, give full points to an answer that is complete and correct in everything essential, even if it could be polished. But always list in improvements what would make it better, also at full points, unless it is truly flawless; and give quality, an honest 0..100 estimate of how close it is to a model answer.
 
 Quote the student's own steps when you point out issues (keep their wording, in whatever language they wrote). Always write all of your own comments, verdicts and suggestions in ${language}, whatever the language of the answer. Respond only by calling the submit_grade tool.`
 }
@@ -209,6 +234,12 @@ function mockGrade(maxPoints) {
     ],
     strengths: ['Clear structure'],
     to_full_points: 'Justify the type of each extremum with a sign table.',
+    improvements: [
+      { priority: 'points', tip: 'Justify the type of each extremum: add a sign table of $f\'(x)$.', example: '$f\'(x) > 0$ when $x < -1$, $f\'(x) < 0$ when $-1 < x < 1$, so $x = -1$ is a local maximum.' },
+      { priority: 'clarity', tip: 'Write "⇔" between $3x^2 - 3 = 0$ and $x^2 = 1$ so the equivalence is explicit.' },
+      { priority: 'polish', tip: 'State the final answer as a full sentence.' },
+    ],
+    quality: 70,
   }
 }
 

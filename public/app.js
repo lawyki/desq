@@ -751,10 +751,15 @@ function renderGrade(entry) {
   const fa = g.final_answer || {}
   const faCls = fa.correct === true ? 'yes' : fa.correct === false ? 'no' : ''
   const faLabel = !fa.stated ? 'No clear final answer' : fa.correct === true ? 'Final answer correct' : fa.correct === false ? 'Final answer wrong' : 'Final answer'
+  const full = g.points >= g.max_points
+  const quality = Number.isFinite(g.quality) ? Math.max(0, Math.min(100, g.quality)) : null
   host.innerHTML = `
-    <div class="score"><span class="num">${g.points}</span><span class="den">/ ${g.max_points}</span></div>
+    <div class="score"><span class="num">${g.points}</span><span class="den">/ ${g.max_points}</span>
+      ${quality != null ? `<span class="quality" title="How close the answer is to a model answer, mathematics and written reasoning together">quality ${quality}%</span>` : ''}</div>
+    ${quality != null ? `<div class="qbar"><div style="width:${quality}%"></div></div>` : ''}
     <p class="verdict">${richText(g.verdict)}</p>
     <div class="fa ${faCls}"><strong>${faLabel}.</strong> ${richText(fa.comment)}</div>
+    ${improvementsHtml(g, full)}
     <div class="g-section"><h3>Points</h3>
       ${(g.criteria || [])
         .map(
@@ -772,8 +777,32 @@ function renderGrade(entry) {
         )
         .join('')}</div>` : ''}
     ${(g.strengths || []).length ? `<div class="g-section"><h3>Strengths</h3><ul class="plain">${g.strengths.map((s) => `<li>${richText(s)}</li>`).join('')}</ul></div>` : ''}
-    ${g.to_full_points ? `<div class="g-section"><h3>For full points</h3><p>${richText(g.to_full_points)}</p></div>` : ''}
+    ${g.to_full_points && !full ? `<div class="g-section"><h3>For full points</h3><p>${richText(g.to_full_points)}</p></div>` : ''}
     <div class="usage">${esc(entry.model)} · ${fmtDate(entry.at)}${entry.usage ? ` · ${entry.usage.input_tokens} in / ${entry.usage.output_tokens} out tokens` : ''}</div>`
+}
+
+// "How to improve": shown whenever the answer is not flawless, also at full points
+const TIP_GROUPS = [
+  ['points', 'Costs points'],
+  ['clarity', 'Clearer for the grader'],
+  ['polish', 'Polish'],
+]
+function improvementsHtml(g, full) {
+  const tips = Array.isArray(g.improvements) ? g.improvements : []
+  if (!tips.length) {
+    return full && Array.isArray(g.improvements) ? '<div class="improve perfect"><h3>How to improve</h3><p>Nothing to add: this is a model answer.</p></div>' : ''
+  }
+  const groups = TIP_GROUPS.map(([key, label]) => {
+    const list = tips.filter((t) => (t.priority || 'clarity') === key)
+    if (!list.length) return ''
+    return `<div class="tip-group ${key}"><div class="tip-label">${label}</div><ul>${list
+      .map((t) => `<li>${richText(t.tip)}${t.example ? `<div class="tip-example">${richText(t.example)}</div>` : ''}</li>`)
+      .join('')}</ul></div>`
+  }).join('')
+  const intro = full
+    ? 'Full points, but not a perfect answer yet. These would make it closer to a model answer:'
+    : 'Most important first:'
+  return `<div class="improve"><h3>How to improve</h3><p class="muted">${intro}</p>${groups}</div>`
 }
 
 function renderHistory() {
