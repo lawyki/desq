@@ -84,22 +84,6 @@ async function identify(request, env) {
       ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified && auds.includes(x.aud),
     )
     if (p?.email) return { email: String(p.email).toLowerCase(), via: 'google' }
-    // TEMPORARY (aud discovery): until GOOGLE_EXTRA_AUDS is set, a valid Google token with another
-    // audience is still accepted, and its audience is noted in meta/google-auds-seen.json
-    if (!env.GOOGLE_EXTRA_AUDS) {
-      const q = await verifyJwt(google, 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
-        ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified,
-      )
-      if (q?.email) {
-        console.log('google token with other aud', JSON.stringify({ aud: q.aud, azp: q.azp, email: q.email, path: new URL(request.url).pathname }))
-        try {
-          const seen = (await (await env.DATA.get('meta/google-auds-seen.json'))?.json().catch(() => null)) || {}
-          seen[q.aud] = { azp: q.azp, email: q.email, last: new Date().toISOString(), path: new URL(request.url).pathname }
-          await env.DATA.put('meta/google-auds-seen.json', JSON.stringify(seen, null, 2))
-        } catch {}
-        return { email: String(q.email).toLowerCase(), via: 'google' }
-      }
-    }
   }
   const team = env.ACCESS_TEAM_DOMAIN
   const aud = env.ACCESS_AUD
