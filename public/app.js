@@ -154,7 +154,7 @@ async function showSignIn(message) {
   if (!state.config?.googleClientId) return
   try {
     await auth.init()
-    google.accounts.id.renderButton($('#signin-button'), { theme: 'outline', size: 'medium', text: 'signin_with', shape: 'pill' })
+    google.accounts.id.renderButton($('#signin-button'), { theme: 'outline', size: 'medium', text: 'signin_with', shape: 'pill', locale: 'en' })
   } catch (e) {
     $('#signin-button').textContent = 'Could not load Google sign-in: ' + e.message
   }
@@ -483,6 +483,9 @@ async function openTask(id) {
   $('#subject').value = t.subject || 'Mathematics (long)'
   if (spaceOf(t.subject) !== state.space) setSpace(spaceOf(t.subject))
   $('#source').value = t.source || ''
+  const link = /^https:\/\/(docs|drive)\.google\.com\//.test(t.origin?.link || '') ? t.origin.link : null
+  $('#origin-link').classList.toggle('hidden', !link)
+  if (link) $('#origin-link').href = link
   $('#max-points').value = t.maxPoints ?? 12
   $('#guidelines').value = t.guidelines || ''
   $('#guidelines-block').open = Boolean(t.guidelines)
@@ -981,6 +984,7 @@ async function init() {
   if (cloud && state.signedIn) {
     driveInit()
     offerMove()
+    bindDriveBrowser()
   }
   $('#model-line').textContent = !state.config.hasApiKey
     ? 'Grading off: no API key in .env'
@@ -1006,7 +1010,7 @@ function loadGsi() {
   if (gsiLoading) return gsiLoading
   return (gsiLoading = new Promise((resolve, reject) => {
     const sc = document.createElement('script')
-    sc.src = 'https://accounts.google.com/gsi/client'
+    sc.src = 'https://accounts.google.com/gsi/client?hl=en'
     sc.onload = resolve
     sc.onerror = () => {
       gsiLoading = null
@@ -1016,23 +1020,28 @@ function loadGsi() {
   }))
 }
 
-async function driveToken(interactive) {
-  if (drive.token && Date.now() < drive.tokenUntil) return drive.token
+// read: also the read-only permission for "Open from Drive" (the backup itself only needs drive.file)
+async function driveToken(interactive, read = false) {
+  if (drive.token && Date.now() < drive.tokenUntil && (!read || drive.canRead)) return drive.token
+  if (!interactive && read && !drive.canRead) throw new Error('sign in to Google Drive again')
   await loadGsi()
+  const scopes = ['https://www.googleapis.com/auth/drive.file', ...(read || drive.canRead ? [DRIVE_READ] : [])]
   return new Promise((resolve, reject) => {
     drive.client = google.accounts.oauth2.initTokenClient({
       client_id: state.config.googleClientId,
-      scope: 'https://www.googleapis.com/auth/drive.file',
+      scope: scopes.join(' '),
       hint: state.config.user || undefined,
       callback: (r) => {
         if (r.error) return reject(new Error(r.error))
         drive.token = r.access_token
         drive.tokenUntil = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000
+        drive.canRead = google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_READ)
+        if (read && !drive.canRead) return reject(new Error('access_denied'))
         resolve(drive.token)
       },
       error_callback: (e) => reject(new Error(e.type || 'popup closed')),
     })
-    drive.client.requestAccessToken({ prompt: interactive ? 'consent' : '' })
+    drive.client.requestAccessToken({ prompt: interactive && !drive.token ? 'consent' : '' })
   })
 }
 
@@ -1138,6 +1147,222 @@ async function driveInit() {
   setInterval(() => {
     if (drive.settings.folderId && drive.token && Date.now() < drive.tokenUntil) driveSync(false)
   }, 5 * 60 * 1000)
+}
+
+// ---------------------------------------------------------------- Open from Drive (signed in, cloud version)
+// Browses the user's own Drive (read-only) and turns a study file into separate tasks:
+// the browser reads the file, the Worker asks Claude to split it, and the tasks link back to the file.
+const DRIVE_READ = 'https://www.googleapis.com/auth/drive.readonly'
+const READABLE = {
+  'application/pdf': 'pdf',
+  'application/vnd.google-apps.document': 'gdoc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'image/png': 'image',
+  'image/jpeg': 'image',
+  'image/gif': 'image',
+  'image/webp': 'image',
+}
+const FOLDER = 'application/vnd.google-apps.folder'
+const isTextFile = (f) => /^text\//.test(f.mimeType) || /\.(txt|md|tex|csv)$/i.test(f.name)
+const fileKind = (f) => (f.mimeType === FOLDER ? 'folder' : READABLE[f.mimeType] || (isTextFile(f) ? 'text' : null))
+const browser = { path: [], busy: false }
+
+async function openDriveBrowser() {
+  $('#drive-browser').classList.remove('hidden')
+  setBrowserStatus('Connecting to Google Drive…')
+  try {
+    await driveToken(true, true)
+  } catch (e) {
+    setBrowserStatus(`Google Drive: ${e.message}. ${/access_denied/.test(e.message) ? 'The read permission was not given.' : ''}`)
+    return
+  }
+  if (!browser.path.length) browser.path = await startFolder()
+  await renderBrowser()
+}
+
+function closeDriveBrowser() {
+  $('#drive-browser').classList.add('hidden')
+}
+
+function setBrowserStatus(msg) {
+  $('#drive-status').innerHTML = msg || ''
+}
+
+// last folder used, else study/stem/mathematics if it exists, else My Drive
+async function startFolder() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('desq-drive-path') || 'null')
+    if (Array.isArray(saved) && saved.length) return saved
+  } catch {}
+  const path = [{ id: 'root', name: 'My Drive' }]
+  for (const name of ['study', 'stem', 'mathematics']) {
+    const r = await gd('GET', `${DRIVE_API}/files?q=${encodeURIComponent(`name='${q(name)}' and '${path.at(-1).id}' in parents and mimeType='${FOLDER}' and trashed=false`)}&fields=files(id,name)&pageSize=5`).catch(() => null)
+    if (!r?.files?.length) break
+    path.push({ id: r.files[0].id, name: r.files[0].name })
+  }
+  return path
+}
+
+async function renderBrowser() {
+  const here = browser.path.at(-1)
+  try {
+    localStorage.setItem('desq-drive-path', JSON.stringify(browser.path))
+  } catch {}
+  $('#drive-crumbs').innerHTML = browser.path
+    .map((p, i) => (i === browser.path.length - 1 ? `<span>${esc(p.name)}</span>` : `<a href="#" data-crumb="${i}">${esc(p.name)}</a>`))
+    .join(' › ')
+  $('#drive-list').innerHTML = '<li class="muted">Loading…</li>'
+  setBrowserStatus('')
+  let files = []
+  try {
+    let pageToken = ''
+    do {
+      const r = await gd('GET', `${DRIVE_API}/files?q=${encodeURIComponent(`'${here.id}' in parents and trashed=false`)}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=folder,name&pageSize=200${pageToken ? '&pageToken=' + pageToken : ''}`)
+      files.push(...r.files)
+      pageToken = r.nextPageToken || ''
+    } while (pageToken && files.length < 1000)
+  } catch (e) {
+    $('#drive-list').innerHTML = ''
+    setBrowserStatus(`Could not list the folder: ${esc(e.message)}`)
+    return
+  }
+  const imported = {}
+  for (const t of state.tasks) if (t.driveFileId) imported[t.driveFileId] = (imported[t.driveFileId] || 0) + 1
+  $('#drive-list').innerHTML =
+    files
+      .map((f) => {
+        const kind = fileKind(f)
+        if (kind === 'folder') return `<li class="d-folder" data-folder="${esc(f.id)}" data-name="${esc(f.name)}"><span class="d-icon">▸</span>${esc(f.name)}</li>`
+        const n = imported[f.id]
+        return `<li class="d-file ${kind ? '' : 'd-off'}" data-file="${esc(f.id)}">
+          <span class="d-icon">${{ pdf: 'PDF', image: 'IMG', gdoc: 'DOC', docx: 'DOC', text: 'TXT' }[kind] || ''}</span>
+          <span class="d-name">${esc(f.name)}</span>
+          ${n ? `<span class="d-done">${n} ${n === 1 ? 'task' : 'tasks'} in Desq</span>` : ''}
+          ${kind ? `<button class="btn small" data-import="${esc(f.id)}">${n ? 'Check for new tasks' : 'Make tasks'}</button>` : '<span class="muted small">not readable</span>'}
+        </li>`
+      })
+      .join('') || '<li class="muted">This folder is empty.</li>'
+  browser.files = Object.fromEntries(files.map((f) => [f.id, f]))
+}
+
+const toBase64 = (buf) => {
+  const u8 = new Uint8Array(buf)
+  let s = ''
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+
+// the text of word/document.xml inside a .docx (a zip file), without any library
+async function docxText(buf) {
+  const dv = new DataView(buf)
+  const u8 = new Uint8Array(buf)
+  let eocd = -1
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw new Error('not a .docx file')
+  let p = dv.getUint32(eocd + 16, true)
+  const n = dv.getUint16(eocd + 10, true)
+  for (let k = 0; k < n; k++) {
+    const method = dv.getUint16(p + 10, true)
+    const csize = dv.getUint32(p + 20, true)
+    const nameLen = dv.getUint16(p + 28, true)
+    const extraLen = dv.getUint16(p + 30, true)
+    const commentLen = dv.getUint16(p + 32, true)
+    const local = dv.getUint32(p + 42, true)
+    const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nameLen))
+    if (name === 'word/document.xml') {
+      const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true)
+      const data = u8.subarray(start, start + csize)
+      const xml = method === 0
+        ? new TextDecoder().decode(data)
+        : await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
+      return xml
+        .replace(/<\/w:p>/g, '\n')
+        .replace(/<w:tab\/>/g, '\t')
+        .replace(/<w:br\/>/g, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+    }
+    p += 46 + nameLen + extraLen + commentLen
+  }
+  throw new Error('no text found in the .docx')
+}
+
+async function importDriveFile(id) {
+  const f = browser.files?.[id]
+  if (!f || browser.busy) return
+  const kind = fileKind(f)
+  if (Number(f.size) > 30 * 1024 * 1024) return setBrowserStatus('This file is too large (over 30 MB).')
+  browser.busy = true
+  document.querySelectorAll('#drive-list button').forEach((b) => (b.disabled = true))
+  setBrowserStatus(`Reading “${esc(f.name)}”…`)
+  try {
+    await driveToken(false, true)
+    const body = { file: { id: f.id, name: f.name, mimeType: f.mimeType, link: f.webViewLink } }
+    if (kind === 'gdoc') {
+      const res = await fetch(`${DRIVE_API}/files/${f.id}/export?mimeType=text/plain`, { headers: { Authorization: `Bearer ${drive.token}` } })
+      if (!res.ok) throw new Error(`Drive ${res.status}`)
+      body.text = await res.text()
+    } else {
+      const res = await fetch(`${DRIVE_API}/files/${f.id}?alt=media`, { headers: { Authorization: `Bearer ${drive.token}` } })
+      if (!res.ok) throw new Error(`Drive ${res.status}`)
+      const buf = await res.arrayBuffer()
+      if (kind === 'pdf') body.pdf = toBase64(buf)
+      else if (kind === 'image') body.image = { mediaType: f.mimeType, data: toBase64(buf) }
+      else if (kind === 'docx') body.text = await docxText(buf)
+      else body.text = new TextDecoder().decode(buf)
+    }
+    setBrowserStatus(`Finding the tasks in “${esc(f.name)}”… (this can take a minute)`)
+    const r = await api('POST', '/api/drive-import', body)
+    await loadTasks()
+    if (!r.found) setBrowserStatus(`No tasks found in “${esc(f.name)}”.`)
+    else if (!r.created.length) setBrowserStatus(`All ${r.found} tasks of “${esc(f.name)}” are already in Desq.`)
+    else {
+      setBrowserStatus(`Made ${r.created.length} ${r.created.length === 1 ? 'task' : 'tasks'} from “${esc(f.name)}”${r.skipped ? ` (${r.skipped} already in Desq)` : ''}. <a href="#" data-open="${esc(r.created[0].id)}">Open the first one</a>`)
+    }
+    await renderBrowser().then(() => {
+      // keep the result message visible after the list is redrawn
+      if (r.created.length) setBrowserStatus(`Made ${r.created.length} ${r.created.length === 1 ? 'task' : 'tasks'} from “${esc(f.name)}”${r.skipped ? ` (${r.skipped} already in Desq)` : ''}. <a href="#" data-open="${esc(r.created[0].id)}">Open the first one</a>`)
+      else if (r.found) setBrowserStatus(`All ${r.found} tasks of “${esc(f.name)}” are already in Desq.`)
+      else setBrowserStatus(`No tasks found in “${esc(f.name)}”.`)
+    })
+  } catch (e) {
+    setBrowserStatus(`Could not make tasks from “${esc(f.name)}”: ${esc(e.message)}`)
+    document.querySelectorAll('#drive-list button').forEach((b) => (b.disabled = false))
+  } finally {
+    browser.busy = false
+  }
+}
+
+function bindDriveBrowser() {
+  $('#drive-open').classList.remove('hidden')
+  $('#drive-open').onclick = openDriveBrowser
+  $('#drive-close').onclick = closeDriveBrowser
+  $('#drive-browser').addEventListener('click', async (e) => {
+    if (e.target.id === 'drive-browser') return closeDriveBrowser()
+    const crumb = e.target.closest('[data-crumb]')
+    const folder = e.target.closest('[data-folder]')
+    const imp = e.target.closest('[data-import]')
+    const open = e.target.closest('[data-open]')
+    if (crumb) {
+      e.preventDefault()
+      browser.path = browser.path.slice(0, Number(crumb.dataset.crumb) + 1)
+      renderBrowser()
+    } else if (imp) {
+      importDriveFile(imp.dataset.import)
+    } else if (folder) {
+      browser.path.push({ id: folder.dataset.folder, name: folder.dataset.name })
+      renderBrowser()
+    } else if (open) {
+      e.preventDefault()
+      closeDriveBrowser()
+      openTask(open.dataset.open)
+    }
+  })
 }
 
 init()

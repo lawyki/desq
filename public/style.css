@@ -190,3 +190,24 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
 .tip-group ul { margin: 3px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
 .tip-group li { margin-bottom: 4px; }
 .tip-example { margin-top: 2px; padding: 3px 7px; background: #fff; border-radius: 5px; font-size: 12.5px; }
+
+/* Open from Drive */
+.modal { position: fixed; inset: 0; background: rgba(20, 24, 28, 0.35); display: grid; place-items: center; z-index: 50; padding: 24px; }
+.modal-card { background: var(--panel); border-radius: 12px; width: min(760px, 100%); max-height: 85vh; display: flex; flex-direction: column; padding: 18px 20px; box-shadow: 0 12px 40px rgba(0,0,0,0.18); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; }
+.modal-head h2 { margin: 0; font-size: 17px; }
+.modal-card > p { margin: 6px 0 10px; }
+.crumbs { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.crumbs a { color: var(--accent); text-decoration: none; }
+.drive-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 200px; }
+.drive-list li { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 6px; font-size: 13.5px; }
+.drive-list li:hover { background: var(--bg); }
+.d-folder { cursor: pointer; font-weight: 550; }
+.d-icon { width: 30px; flex: none; font-size: 10px; font-weight: 700; color: var(--muted); text-align: center; }
+.d-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-off .d-name { color: var(--muted); }
+.d-done { font-size: 11.5px; color: var(--ok); white-space: nowrap; }
+.btn.small { padding: 4px 10px; font-size: 12px; }
+.drive-status { font-size: 13px; padding-top: 8px; border-top: 1px solid var(--line); min-height: 26px; }
+.drive-status a { color: var(--accent); }
+#drive-open { margin-top: -4px; }

@@ -7,6 +7,7 @@
 import { Container, getContainer } from '@cloudflare/containers'
 import { Buffer } from 'node:buffer'
 import { translateHtml, sha256Hex } from '../server/translate.mjs'
+import { extractTasks, statementToHtml } from '../server/extract.mjs'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -155,6 +156,8 @@ function summary(t) {
     gradedAt: last ? last.at : null,
     stepErrors: steps.filter((r) => r.status === 'error').length,
     stepWarnings: steps.filter((r) => r.status === 'warn').length,
+    driveFileId: t.origin?.driveFileId || undefined,
+    driveNumber: t.origin?.number || undefined,
   }
 }
 
@@ -406,6 +409,57 @@ async function handleData(path, request, env) {
     await markInSync(fresh)
     await writeTask(env, fresh)
     return pair(fresh)
+  }
+
+  // a study file from the user's own Google Drive -> separate tasks (the browser reads the file and sends its content)
+  if (path === '/api/drive-import' && method === 'POST') {
+    const body = await request.json().catch(() => ({}))
+    const file = body.file || {}
+    if (!file.id || !file.name) return json({ error: 'No file.' }, 400)
+    const limit = Number(env.GUEST_IMPORTS_PER_DAY || 5)
+    if (!(await underDailyLimit(env, 'imports', limit))) return json({ error: `Daily limit of ${limit} files reached.` }, 429)
+    const found = await extractTasks({
+      name: file.name,
+      text: body.text,
+      pdfBase64: body.pdf,
+      image: body.image,
+      bilingual: env.isOwner, // English + Finnish for the owner; others get the statement as written
+      apiKey: env.ANTHROPIC_API_KEY,
+      model: env.CLAUDE_MODEL,
+    })
+    const have = new Set((await listTasks(env)).filter((t) => t.driveFileId === file.id).map((t) => t.driveNumber))
+    const created = []
+    let skipped = 0
+    for (const x of found) {
+      if (have.has(x.number)) {
+        skipped++
+        continue
+      }
+      const now = new Date().toISOString()
+      const task = {
+        id: now.slice(0, 10) + '-' + randomHex(3),
+        title: x.title,
+        subject: x.subject,
+        source: `${file.name.replace(/\.[a-z0-9]{1,5}$/i, '')} · ${x.number}`.slice(0, 200),
+        maxPoints: x.maxPoints,
+        promptHtml: statementToHtml(x.statement),
+        promptHtmlFi: statementToHtml(x.statementFi),
+        promptFiSourceHash: null,
+        promptFiHash: null,
+        guidelines: x.solution ? `From the file (${file.name}):\n${x.solution}` : '',
+        answerHtml: '',
+        answerText: '',
+        createdAt: now,
+        updatedAt: now,
+        lastCheck: null,
+        gradings: [],
+        origin: { driveFileId: file.id, name: file.name, link: typeof file.link === 'string' ? file.link.slice(0, 300) : null, number: x.number },
+      }
+      if (task.promptHtmlFi) await markInSync(task)
+      await writeTask(env, task)
+      created.push(summary(task))
+    }
+    return json({ found: found.length, created, skipped })
   }
 
   if (path === '/api/images' && method === 'POST') {

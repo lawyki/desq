@@ -97,6 +97,8 @@ Desq is free to use without signing in: the tasks are then kept in the visitor's
 
 Google ID tokens are only accepted when they were issued for `GOOGLE_CLIENT_ID` or for an audience listed in `GOOGLE_EXTRA_AUDS` (comma-separated).
 
+**Open from Drive** (signed in): browse your own Google Drive (read-only; Google shows an "unverified app" screen the first time) and pick a study file: PDF, Google Doc, Word, text, LaTeX, Markdown or an image. Claude splits it into separate tasks (English and Finnish statements for the owner; as written for others, `GUEST_IMPORTS_PER_DAY` files a day, default 5). Answers or solutions found in the file become the task's marking guidelines, each task links back to its file, and opening the same file again only adds tasks that are not in Desq yet.
+
 To keep a plain-file copy of your notebook, `GET /api/export` with a Google ID token (`Authorization: Bearer ...`) returns that user's tasks. From Google Apps Script: `UrlFetchApp.fetch(url + '/api/export', { headers: { Authorization: 'Bearer ' + ScriptApp.getIdentityToken() } })` (add the `openid` and `userinfo.email` scopes to the manifest). The token's audience is the OAuth client of the script's Google Cloud project: add it to `GOOGLE_EXTRA_AUDS`.
 
 A task JSON can carry the Finnish statement itself in `promptHtmlFi` (next to the English `promptHtml`); `promptFiSourceHash` and `promptFiHash` (SHA-256 of the English and the Finnish statement when they were last in sync) tell which one changed.

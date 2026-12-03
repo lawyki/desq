@@ -20,6 +20,7 @@
         <button type="button" data-space="physics" role="tab">Physics</button>
       </div>
       <button id="new-task" class="btn primary wide">New task</button>
+      <button id="drive-open" class="btn wide hidden" title="Make tasks from a file in your Google Drive">Open from Drive</button>
       <input id="search" class="search" type="search" placeholder="Search tasks" />
       <div id="subject-filter" class="chips"></div>
       <ul id="task-list" class="task-list"></ul>
@@ -58,6 +59,7 @@
               </select>
             </label>
             <label>Source <input id="source" placeholder="e.g. K2025 task 5" /></label>
+            <a id="origin-link" class="hint hidden" target="_blank" rel="noopener">Open file in Drive</a>
             <label>Max points <input id="max-points" type="number" min="1" max="60" /></label>
             <span class="save-state" id="save-state"></span>
             <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
@@ -101,6 +103,15 @@
       <div class="tab-body hidden" id="tab-grade"><p class="muted">No grading yet.</p></div>
       <div class="tab-body hidden" id="tab-history"><p class="muted">No gradings yet.</p></div>
     </aside>
+  </div>
+  <div class="modal hidden" id="drive-browser" role="dialog" aria-label="Open from Google Drive">
+    <div class="modal-card">
+      <div class="modal-head"><h2>Open from Google Drive</h2><button class="btn ghost" id="drive-close" aria-label="Close">✕</button></div>
+      <p class="muted small">Pick a file (PDF, Google Doc, Word, text, LaTeX or image). Its tasks become separate Desq tasks that link back to the file; answers in the file become the marking guidelines.</p>
+      <div class="crumbs" id="drive-crumbs"></div>
+      <ul class="drive-list" id="drive-list"></ul>
+      <div class="drive-status" id="drive-status"></div>
+    </div>
   </div>
   <script type="module" src="app.js"></script>
 </body>
