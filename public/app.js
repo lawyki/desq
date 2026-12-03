@@ -13,21 +13,140 @@ const state = {
   answerText: '',
   config: null,
   space: 'math',
+  lang: 'en', // task statement shown in English or Finnish (EN | FI toggle)
+  savedPromptHtml: null, // promptHtml as last saved, to notice when it changed
+  translateTimer: null,
+  translating: null, // id of the task being translated
 }
 
 // ---------------------------------------------------------------- api
 // '' at http://localhost:5180/, '/desq' at https://example.com/desq/
 const BASE = new URL('.', location.href).pathname.replace(/\/$/, '')
 
-async function api(method, url, body) {
-  const res = await fetch(BASE + url, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  })
+async function api(method, url, body, retried = false) {
+  const headers = body ? { 'Content-Type': 'application/json' } : {}
+  const token = auth.token()
+  if (token) headers.Authorization = 'Bearer ' + token
+  const res = await fetch(BASE + url, { method, headers, body: body ? JSON.stringify(body) : undefined })
+  if (res.status === 401 && url !== '/api/config') {
+    // the Google sign-in ran out: get a fresh one quietly and try once more, else show the sign-in screen
+    if (!retried && (await auth.refresh())) return api(method, url, body, true)
+    showSignIn()
+    throw new Error('Signed out: sign in again.')
+  }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || res.statusText)
   return data
+}
+
+// ---------------------------------------------------------------- Google sign-in (cloud version)
+// "Sign in with Google" (Google Identity Services). The ID token goes to the Worker as
+// "Authorization: Bearer"; a copy in the desq_gid cookie lets <img> requests (pasted images,
+// formulas) carry it too. Google ID tokens last an hour, so a fresh one is fetched quietly
+// (auto_select / One Tap) a few minutes before that.
+const TOKEN_KEY = 'desq-gid'
+const auth = {
+  refreshTimer: null,
+  waiting: [],
+  initialized: false,
+  token() {
+    try {
+      const t = localStorage.getItem(TOKEN_KEY)
+      return t && auth.expiry(t) > Date.now() + 30_000 ? t : null
+    } catch {
+      return null
+    }
+  },
+  expiry(t) {
+    try {
+      return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000
+    } catch {
+      return 0
+    }
+  },
+  email(t) {
+    try {
+      return String(JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email || '').toLowerCase()
+    } catch {
+      return ''
+    }
+  },
+  store(t) {
+    try {
+      if (t) localStorage.setItem(TOKEN_KEY, t)
+      else localStorage.removeItem(TOKEN_KEY)
+    } catch {}
+    const secure = location.protocol === 'https:' ? '; Secure' : ''
+    document.cookie = t
+      ? `desq_gid=${t}; Path=/; Max-Age=${Math.max(60, Math.floor((auth.expiry(t) - Date.now()) / 1000))}; SameSite=Lax${secure}`
+      : `desq_gid=; Path=/; Max-Age=0; SameSite=Lax${secure}`
+    clearTimeout(auth.refreshTimer)
+    if (t) auth.refreshTimer = setTimeout(() => auth.refresh(), Math.max(60_000, auth.expiry(t) - Date.now() - 5 * 60_000))
+  },
+  async init() {
+    if (auth.initialized || !state.config?.googleClientId) return
+    await loadGsi()
+    google.accounts.id.initialize({
+      client_id: state.config.googleClientId,
+      auto_select: true,
+      use_fedcm_for_prompt: true,
+      itp_support: true,
+      cancel_on_tap_outside: false,
+      callback: (r) => auth.onCredential(r.credential),
+    })
+    auth.initialized = true
+  },
+  onCredential(t) {
+    const before = state.config?.user
+    auth.store(t)
+    auth.waiting.splice(0).forEach((resolve) => resolve(t))
+    // first sign-in, or another account: start again with that notebook
+    if (!before || before !== auth.email(t)) {
+      if (state.dirty) flushSave().finally(() => location.reload())
+      else location.reload()
+    }
+  },
+  // a new ID token without a click if Google can give one (auto_select / One Tap); null if not
+  async refresh() {
+    if (!state.config?.googleClientId) return null
+    await auth.init()
+    return new Promise((resolve) => {
+      auth.waiting.push(resolve)
+      const done = (v) => {
+        const i = auth.waiting.indexOf(resolve)
+        if (i >= 0) {
+          auth.waiting.splice(i, 1)
+          resolve(v)
+        }
+      }
+      setTimeout(() => done(null), 15_000)
+      try {
+        google.accounts.id.prompt()
+      } catch {
+        done(null)
+      }
+    })
+  },
+  signOut() {
+    auth.store(null)
+    try {
+      google.accounts.id.disableAutoSelect()
+    } catch {}
+    if (state.config?.logoutUrl) location.href = BASE + state.config.logoutUrl
+    else location.reload()
+  },
+}
+
+async function showSignIn() {
+  document.body.classList.add('signed-out')
+  if (!state.config?.googleClientId) return
+  try {
+    await auth.init()
+    google.accounts.id.renderButton($('#signin-button'), { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill' })
+    google.accounts.id.prompt()
+  } catch (e) {
+    $('#signin-button').textContent = 'Could not load Google sign-in: ' + e.message
+  }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -176,7 +295,9 @@ function mountEditor(hostId, initialValue, onChange) {
     invalidImageSelector: 'img:not(img[src^="data"], img[src*="/math.svg?latex="], img[src*="/images/"])',
     onValueChange: onChange,
     getPasteSource: async (file) => {
-      const res = await fetch(BASE + '/api/images', { method: 'POST', headers: { 'Content-Type': file.type }, body: file })
+      const headers = { 'Content-Type': file.type }
+      if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
+      const res = await fetch(BASE + '/api/images', { method: 'POST', headers, body: file })
       return BASE + (await res.json()).src
     },
   })
@@ -200,10 +321,14 @@ async function openTask(id) {
   $('#max-points').value = t.maxPoints ?? 12
   $('#guidelines').value = t.guidelines || ''
   $('#guidelines-block').open = Boolean(t.guidelines)
+  state.savedPromptHtml = state.promptHtml
+  state.openedPromptHtml = state.promptHtml
   mountEditor('prompt-host', t.promptHtml, (a) => {
     state.promptHtml = a.answerHtml
     scheduleSave()
   })
+  renderLang()
+  scheduleTranslate(0)
   mountEditor('answer-host', t.answerHtml, (a) => {
     state.answerHtml = a.answerHtml
     state.answerText = a.answerText
@@ -244,6 +369,10 @@ async function flushSave() {
   try {
     const r = await api('PUT', `/api/tasks/${state.current.id}`, body)
     $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
+    if (body.promptHtml !== state.savedPromptHtml) {
+      state.savedPromptHtml = body.promptHtml
+      scheduleTranslate()
+    }
     const row = state.tasks.find((t) => t.id === state.current.id)
     if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, updatedAt: r.updatedAt })
     renderList()
@@ -251,6 +380,100 @@ async function flushSave() {
     state.dirty = true
     $('#save-state').textContent = 'Save failed: ' + e.message
   }
+}
+
+// ---------------------------------------------------------------- EN | FI task statement
+// The Finnish copy (promptHtmlFi) is made ahead of time, a few seconds after a changed English
+// statement is saved, so the toggle only swaps what is shown.
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s || '')))
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function scheduleTranslate(delay = 4000) {
+  clearTimeout(state.translateTimer)
+  state.translateTimer = setTimeout(translateIfNeeded, delay)
+}
+
+async function translateIfNeeded() {
+  const t = state.current
+  if (!t || state.translating === t.id) return
+  const source = state.savedPromptHtml ?? t.promptHtml ?? ''
+  const hash = await sha256Hex(source)
+  if (t.promptFiSourceHash === hash) return
+  // brought its own Finnish statement (imported without a hash): keep it until the English one is edited
+  if (t.promptHtmlFi && !t.promptFiSourceHash && source === state.openedPromptHtml) return
+  if (!source.trim() && !t.promptHtmlFi) return
+  state.translating = t.id
+  renderLang()
+  try {
+    const r = await api('POST', `/api/tasks/${t.id}/translate`)
+    t.promptHtmlFi = r.promptHtmlFi
+    t.promptFiSourceHash = r.promptFiSourceHash
+    t.translateError = null
+  } catch (e) {
+    t.translateError = e.message
+  } finally {
+    state.translating = null
+    if (state.current === t) {
+      renderLang()
+      // the English statement changed again while translating
+      if (!t.translateError && t.promptFiSourceHash !== (await sha256Hex(state.savedPromptHtml ?? ''))) scheduleTranslate(1000)
+    }
+  }
+}
+
+// model output is shown as HTML: keep only harmless markup
+function safeHtml(html) {
+  const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html')
+  doc.querySelectorAll('script, style, iframe, object, embed, link, meta, form, input, button, textarea, select').forEach((n) => n.remove())
+  for (const el of doc.body.querySelectorAll('*')) {
+    for (const a of [...el.attributes]) {
+      const v = a.value.trim().toLowerCase()
+      if (a.name.startsWith('on') || ((a.name === 'src' || a.name === 'href') && /^(javascript|vbscript|data:text)/.test(v))) {
+        el.removeAttribute(a.name)
+      }
+    }
+  }
+  return doc.body.firstChild.innerHTML
+}
+
+function renderLang() {
+  const fi = state.lang === 'fi'
+  document.querySelectorAll('#lang-toggle button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.lang === state.lang)
+    b.setAttribute('aria-pressed', b.dataset.lang === state.lang)
+  })
+  $('#prompt-host').classList.toggle('hidden', fi)
+  $('#prompt-fi').classList.toggle('hidden', !fi)
+  $('#prompt-hint').textContent = fi
+    ? 'Finnish version, made automatically from the English statement. Switch to EN to edit.'
+    : 'Paste or write the task statement. Formulas: Ctrl+E'
+  if (!fi) return
+  const t = state.current
+  const host = $('#prompt-fi')
+  if (t?.promptHtmlFi) {
+    const html = safeHtml(t.promptHtmlFi)
+    if (host.dataset.html !== html) {
+      host.innerHTML = html
+      host.dataset.html = html
+    }
+  } else {
+    host.dataset.html = ''
+    host.innerHTML = `<p class="muted">${
+      state.translating === t?.id ? 'Finnish version is being prepared…'
+      : t?.translateError ? 'No Finnish version yet: ' + esc(t.translateError)
+      : 'No Finnish version yet. It is made automatically after the English statement is saved.'
+    }</p>`
+  }
+}
+
+function setLang(lang) {
+  state.lang = lang === 'fi' ? 'fi' : 'en'
+  try {
+    localStorage.setItem('desq-lang', state.lang)
+  } catch {}
+  renderLang()
 }
 
 // ---------------------------------------------------------------- steps
@@ -457,6 +680,10 @@ function bind() {
   for (const id of ['title', 'subject', 'source', 'max-points', 'guidelines']) {
     $('#' + id).addEventListener('input', scheduleSave)
   }
+  $('#lang-toggle').onclick = (e) => {
+    const b = e.target.closest('button[data-lang]')
+    if (b) setLang(b.dataset.lang)
+  }
   $('#check-btn').onclick = () => runCheck()
   $('#grade-btn').onclick = runGrade
   document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)))
@@ -487,12 +714,28 @@ function bind() {
 async function init() {
   bind()
   setSpace(initialSpace())
+  try {
+    state.lang = localStorage.getItem('desq-lang') === 'fi' ? 'fi' : 'en'
+  } catch {}
+  if (!auth.token()) auth.store(null)
   state.config = await api('GET', '/api/config')
+  // cloud version without a sign-in: show the "Sign in with Google" screen (One Tap signs in by itself when it can)
+  if (state.config.googleClientId && !state.config.user) {
+    showSignIn()
+    return
+  }
+  const t = auth.token()
+  if (t) auth.store(t) // schedules the quiet refresh before the hour is up
+  if (state.config.googleClientId) auth.init().catch(() => {})
   if (state.config.user && state.config.user !== 'public') {
     $('#who').innerHTML =
       `<span title="Your tasks are only visible to you">${esc(state.config.user)}</span>` +
-      (state.config.logoutUrl ? ` · <a href="${esc(state.config.logoutUrl)}">Sign out</a>` : '')
+      (state.config.signedInWith === 'google' || state.config.logoutUrl ? ' · <a href="#" id="sign-out">Sign out</a>' : '')
     $('#who').classList.remove('hidden')
+    $('#sign-out')?.addEventListener('click', (e) => {
+      e.preventDefault()
+      auth.signOut()
+    })
   }
   if (state.config.googleClientId) driveInit()
   $('#model-line').textContent = state.config.hasApiKey
@@ -511,15 +754,20 @@ const drive = { token: null, tokenUntil: 0, settings: {}, syncing: false, client
 const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 
+let gsiLoading = null
 function loadGsi() {
-  if (window.google?.accounts?.oauth2) return Promise.resolve()
-  return new Promise((resolve, reject) => {
+  if (window.google?.accounts?.oauth2 && window.google?.accounts?.id) return Promise.resolve()
+  if (gsiLoading) return gsiLoading
+  return (gsiLoading = new Promise((resolve, reject) => {
     const sc = document.createElement('script')
     sc.src = 'https://accounts.google.com/gsi/client'
     sc.onload = resolve
-    sc.onerror = () => reject(new Error('Could not load Google sign-in'))
+    sc.onerror = () => {
+      gsiLoading = null
+      reject(new Error('Could not load Google sign-in'))
+    }
     document.head.appendChild(sc)
-  })
+  }))
 }
 
 async function driveToken(interactive) {
@@ -600,7 +848,7 @@ async function driveSync(interactive = false) {
     }
     for (const img of dump.images) {
       if (await gdFind(img.name, imagesId)) continue
-      const blob = await (await fetch(`${BASE}/images/${img.name}`)).blob()
+      const blob = await (await fetch(`${BASE}/images/${img.name}`, { headers: auth.token() ? { Authorization: 'Bearer ' + auth.token() } : {} })).blob()
       await gdPut(img.name, imagesId, blob, blob.type || 'image/png', null)
       changed++
     }

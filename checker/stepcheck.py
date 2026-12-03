@@ -42,6 +42,9 @@ signal.signal(signal.SIGALRM, _alarm)
 CONNECTIVE_TEXT = {
     "tai": "OR", "or": "OR", "eller": "OR",
     "ja": "AND", "and": "AND", "och": "AND",
+    # Finnish/English reasoning words inside a formula split it into steps, like ⇔ and ⇒
+    "eli": "IFF", "elikkä": "IFF", "i.e.": "IFF",
+    "joten": "IMP", "siis": "IMP", "niin": "IMP", "so": "IMP", "hence": "IMP", "thus": "IMP", "så": "IMP",
 }
 
 
@@ -521,9 +524,9 @@ def check(items):
             # a new sub-task ("b)", "2)", "Vastaus:") starts a fresh chain of conditions
             if re.search(r"(^|\s)([a-hA-H]|\d{1,2})\)\s*$|(^|\s)([a-hA-H]|\d{1,2})\)\s|^\s*(vastaus|answer|svar)\b", txt, re.I):
                 prev_cond = None
-            if re.search(r"⇔|<=>|\biff\b", txt):
+            if re.search(r"⇔|<=>|\biff\b|\beli\b", txt, re.I):
                 pending_connective = "IFF"
-            elif re.search(r"⇒|=>|\bjoten\b|\bsiis\b|\bhence\b|\bso\b", txt):
+            elif re.search(r"⇒|=>|\bjoten\b|\bsiis\b|\bhence\b|\bso\b|\bthus\b", txt, re.I):
                 pending_connective = "IMP"
             continue
         raw = item.get("value", "")

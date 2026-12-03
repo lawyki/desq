@@ -1,10 +1,12 @@
 // Desq in the cloud: a Cloudflare Worker in front of a container.
-// The Worker keeps tasks and images in R2 and checks the Cloudflare Access login.
+// The Worker keeps tasks and images in R2 and checks who is signed in (Google sign-in in the app,
+// or a Cloudflare Access login as a fallback). The page itself loads without signing in.
 // The container (Dockerfile at the repo root) runs the normal Desq server for the page,
 // the formula images, the SymPy step check and the Claude grading. It keeps no data,
 // so it can sleep when idle and start again on the next request.
 import { Container, getContainer } from '@cloudflare/containers'
 import { Buffer } from 'node:buffer'
+import { translateHtmlToFinnish, sha256Hex } from '../server/translate.mjs'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -19,7 +21,6 @@ export class DesqCompute extends Container {
       DATA_DIR: '/tmp/desq-data',
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY || '',
       CLAUDE_MODEL: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
-      GRADING_LANGUAGE: env.GRADING_LANGUAGE || 'English',
     }
   }
 }
@@ -65,28 +66,52 @@ async function verifyJwt(token, certsUrl, check) {
   }
 }
 
-// Who is asking? Returns a lower-case email, or null.
-// - normal use: the Cloudflare Access login (any email can sign in; each gets its own tasks)
-// - backups: a Google ID token (Apps Script ScriptApp.getIdentityToken()) as "Authorization: Bearer"
+// Google ID tokens are accepted only for our own OAuth client (the in-app "Sign in with Google")
+// and for the audiences listed in GOOGLE_EXTRA_AUDS (comma-separated, e.g. the Apps Script backup).
+const allowedGoogleAuds = (env) =>
+  [env.GOOGLE_CLIENT_ID, ...String(env.GOOGLE_EXTRA_AUDS || '').split(',')].map((a) => String(a || '').trim()).filter(Boolean)
+
+// Who is asking? Returns { email, via } with a lower-case email, or null.
+// - in-app Google sign-in: the ID token as "Authorization: Bearer" (fetch) or the desq_gid cookie (<img> requests)
+// - backups: a Google ID token from Apps Script (ScriptApp.getIdentityToken()) as "Authorization: Bearer"
+// - fallback: a Cloudflare Access login (cf-access-jwt-assertion header or CF_Authorization cookie)
 async function identify(request, env) {
+  const bearer = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)
+  const google = bearer ? bearer[1].trim() : readCookie(request, 'desq_gid')
+  if (google) {
+    const auds = allowedGoogleAuds(env)
+    const p = await verifyJwt(google, 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
+      ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified && auds.includes(x.aud),
+    )
+    if (p?.email) return { email: String(p.email).toLowerCase(), via: 'google' }
+    // TEMPORARY (aud discovery): until GOOGLE_EXTRA_AUDS is set, a valid Google token with another
+    // audience is still accepted, and its audience is noted in meta/google-auds-seen.json
+    if (!env.GOOGLE_EXTRA_AUDS) {
+      const q = await verifyJwt(google, 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
+        ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified,
+      )
+      if (q?.email) {
+        console.log('google token with other aud', JSON.stringify({ aud: q.aud, azp: q.azp, email: q.email, path: new URL(request.url).pathname }))
+        try {
+          const seen = (await (await env.DATA.get('meta/google-auds-seen.json'))?.json().catch(() => null)) || {}
+          seen[q.aud] = { azp: q.azp, email: q.email, last: new Date().toISOString(), path: new URL(request.url).pathname }
+          await env.DATA.put('meta/google-auds-seen.json', JSON.stringify(seen, null, 2))
+        } catch {}
+        return { email: String(q.email).toLowerCase(), via: 'google' }
+      }
+    }
+  }
   const team = env.ACCESS_TEAM_DOMAIN
   const aud = env.ACCESS_AUD
   const access = request.headers.get('cf-access-jwt-assertion') || readCookie(request, 'CF_Authorization')
   if (access && team && aud) {
     const p = await verifyJwt(access, `https://${team}/cdn-cgi/access/certs`, (x) => {
-      const auds = Array.isArray(x.aud) ? x.aud : [x.aud]
-      return auds.includes(aud) && x.iss === `https://${team}`
+      const a = Array.isArray(x.aud) ? x.aud : [x.aud]
+      return a.includes(aud) && x.iss === `https://${team}`
     })
-    if (p?.email) return String(p.email).toLowerCase()
+    if (p?.email) return { email: String(p.email).toLowerCase(), via: 'access' }
   }
-  const bearer = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)
-  if (bearer) {
-    const p = await verifyJwt(bearer[1], 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
-      ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified,
-    )
-    if (p?.email) return String(p.email).toLowerCase()
-  }
-  if (env.ALLOW_PUBLIC === '1') return ownerEmails(env)[0] || 'public'
+  if (env.ALLOW_PUBLIC === '1') return { email: ownerEmails(env)[0] || 'public', via: 'public' }
   return null
 }
 
@@ -214,7 +239,26 @@ async function callCompute(env, path, body) {
   return data
 }
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'guidelines', 'answerHtml', 'answerText']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
+
+// A Finnish statement that comes with the task (import, task-writing chats) counts as the translation
+// of the current English one, so it is not translated again until the English statement changes.
+async function adoptFinnish(task, body) {
+  if (typeof body.promptHtmlFi === 'string' && body.promptHtmlFi.trim()) {
+    task.promptHtmlFi = body.promptHtmlFi
+    task.promptFiSourceHash = await sha256Hex(task.promptHtml || '')
+  }
+}
+
+// guests share the owner's API key: small daily allowances, counted per user and per day
+async function underDailyLimit(env, kind, limit) {
+  if (env.isOwner) return true
+  const key = `meta/${kind}-${new Date().toISOString().slice(0, 10)}`
+  const used = Number((await (await env.DATA.get(key))?.text()) || 0)
+  if (used >= limit) return false
+  await env.DATA.put(key, String(used + 1))
+  return true
+}
 
 async function handleData(path, request, env) {
   const method = request.method
@@ -232,6 +276,8 @@ async function handleData(path, request, env) {
       source: body.source || '',
       maxPoints: body.maxPoints ?? 12,
       promptHtml: body.promptHtml || '',
+      promptHtmlFi: '',
+      promptFiSourceHash: null,
       guidelines: body.guidelines || '',
       answerHtml: '',
       answerText: '',
@@ -240,6 +286,7 @@ async function handleData(path, request, env) {
       lastCheck: null,
       gradings: [],
     }
+    await adoptFinnish(task, body)
     await writeTask(env, task)
     return json(task)
   }
@@ -254,7 +301,8 @@ async function handleData(path, request, env) {
       const t = await readTask(env, id)
       if (!t) return json({ error: 'not found' }, 404)
       const body = await request.json()
-      for (const k of EDITABLE) if (k in body) t[k] = body[k]
+      for (const k of EDITABLE) if (k in body && k !== 'promptHtmlFi') t[k] = body[k]
+      await adoptFinnish(t, body)
       t.updatedAt = new Date().toISOString()
       await writeTask(env, t)
       return json({ ok: true, updatedAt: t.updatedAt })
@@ -285,13 +333,9 @@ async function handleData(path, request, env) {
     const body = await request.json()
     const items = await inlineImages(env, body.items || [])
     const promptItems = await inlineImages(env, body.promptItems || [])
-    if (!env.isOwner) {
-      // other users share the owner's API key: a small daily allowance each
-      const limit = Number(env.GUEST_GRADES_PER_DAY || 10)
-      const key = `meta/grades-${new Date().toISOString().slice(0, 10)}`
-      const used = Number((await (await env.DATA.get(key))?.text()) || 0)
-      if (used >= limit) return json({ error: `Daily grading limit reached (${limit}). Step checks still work.` }, 429)
-      await env.DATA.put(key, String(used + 1))
+    const limit = Number(env.GUEST_GRADES_PER_DAY || 10)
+    if (!(await underDailyLimit(env, 'grades', limit))) {
+      return json({ error: `Daily grading limit reached (${limit}). Step checks still work.` }, 429)
     }
     const result = await callCompute(env, '/internal/grade', { task: t, items, promptItems })
     const entry = {
@@ -305,6 +349,29 @@ async function handleData(path, request, env) {
     t.gradings.push(entry)
     await writeTask(env, t)
     return json(entry)
+  }
+
+  // Finnish copy of the statement, made ahead of time after the English one is saved (never on the EN/FI click)
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/translate$/)) && method === 'POST') {
+    const t = await readTask(env, m[1])
+    if (!t) return json({ error: 'not found' }, 404)
+    const source = t.promptHtml || ''
+    const hash = await sha256Hex(source)
+    if (t.promptFiSourceHash === hash) return json({ promptHtmlFi: t.promptHtmlFi || '', promptFiSourceHash: hash, cached: true })
+    let fi = ''
+    if (source.trim()) {
+      const limit = Number(env.GUEST_TRANSLATIONS_PER_DAY || 20)
+      if (!(await underDailyLimit(env, 'translations', limit))) {
+        return json({ error: `Daily translation limit reached (${limit}).` }, 429)
+      }
+      fi = await translateHtmlToFinnish(source, { apiKey: env.ANTHROPIC_API_KEY, model: env.TRANSLATE_MODEL || env.CLAUDE_MODEL })
+    }
+    // read again just before writing, so an edit saved during the translation is not lost
+    const fresh = (await readTask(env, m[1])) || t
+    fresh.promptHtmlFi = fi
+    fresh.promptFiSourceHash = hash
+    await writeTask(env, fresh)
+    return json({ promptHtmlFi: fi, promptFiSourceHash: hash, stale: (await sha256Hex(fresh.promptHtml || '')) !== hash })
   }
 
   if (path === '/api/images' && method === 'POST') {
@@ -370,6 +437,8 @@ async function handleData(path, request, env) {
     let n = 0
     for (const t of body.tasks || []) {
       if (!t || !ID_RE.test(t.id || '')) continue
+      // a task that brings its own Finnish statement skips the translation
+      if (t.promptHtmlFi && !t.promptFiSourceHash) t.promptFiSourceHash = await sha256Hex(t.promptHtml || '')
       await writeTask(env, t)
       n++
     }
@@ -394,8 +463,25 @@ export default {
       return env.ASSETS.fetch(new Request(u, request))
     }
 
-    const email = await identify(request, env)
-    if (!email) return new Response('Desq: sign in first.', { status: 403 })
+    // container-only routes are never reachable from outside (they would skip the guest limits)
+    if (path.startsWith('/internal/')) return new Response('Not found', { status: 404 })
+    // the page, styles, editor bundle and privacy page load without signing in;
+    // the notebook itself (/api/*, pasted images, formula images) needs an identity
+    const needsIdentity = path.startsWith('/api/') || path.startsWith('/images/') || path === '/math.svg'
+    if (!needsIdentity && env.ASSETS && request.method === 'GET') {
+      const u = new URL(request.url)
+      u.pathname = path === '' ? '/' : path
+      const res = await env.ASSETS.fetch(new Request(u, request))
+      if (res.status !== 404) return res
+    }
+
+    const who = await identify(request, env)
+    const googleConfig = { googleClientId: env.GOOGLE_CLIENT_ID || null }
+    if (path === '/api/config' && !who) {
+      return json({ ...googleConfig, user: null, hasApiKey: Boolean(env.ANTHROPIC_API_KEY), model: env.CLAUDE_MODEL || 'claude-sonnet-5-5' })
+    }
+    if (!who) return json({ error: 'Sign in first.' }, 401)
+    const email = who.email
     const prefix = await prefixFor(email, env)
     const isOwner = prefix === ''
     // the rest of the code sees only this user's part of the bucket
@@ -403,12 +489,13 @@ export default {
 
     if (path === '/api/config') {
       return json({
+        ...googleConfig,
         hasApiKey: Boolean(env.ANTHROPIC_API_KEY),
         model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
         user: email,
         isOwner,
-        logoutUrl: env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
-        googleClientId: env.GOOGLE_CLIENT_ID || null,
+        signedInWith: who.via,
+        logoutUrl: who.via === 'access' && env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
       })
     }
 
@@ -418,13 +505,7 @@ export default {
     } catch (e) {
       return json({ error: String(e.message || e) }, 500)
     }
-    // page, styles and editor bundle: static files deployed with the Worker
-    if (env.ASSETS && request.method === 'GET' && path !== '/math.svg' && !path.startsWith('/internal/')) {
-      const u = new URL(request.url)
-      u.pathname = path === '' ? '/' : path
-      const res = await env.ASSETS.fetch(new Request(u, request))
-      if (res.status !== 404) return res
-    }
+    if (path.startsWith('/api/')) return json({ error: 'not found' }, 404)
     // formula images (MathJax) come from the container
     return compute(env).fetch(request)
   },

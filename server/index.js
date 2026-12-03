@@ -132,8 +132,10 @@ app.post('/api/tasks', (req, res) => {
     subject: req.body.subject || 'Mathematics (long)',
     source: req.body.source || '',
     maxPoints: req.body.maxPoints ?? 12,
-    promptHtml: '',
-    guidelines: '',
+    promptHtml: req.body.promptHtml || '',
+    promptHtmlFi: req.body.promptHtmlFi || '',
+    promptFiSourceHash: req.body.promptHtmlFi ? sha256(req.body.promptHtml || '') : null,
+    guidelines: req.body.guidelines || '',
     answerHtml: '',
     answerText: '',
     createdAt: now,
@@ -154,10 +156,16 @@ app.get('/api/tasks/:id', (req, res) => {
 })
 
 const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'guidelines', 'answerHtml', 'answerText']
+const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex')
 app.put('/api/tasks/:id', (req, res) => {
   try {
     const task = readTask(req.params.id)
     for (const k of EDITABLE) if (k in req.body) task[k] = req.body[k]
+    // a Finnish statement sent with the task counts as the translation of the current English one
+    if (typeof req.body.promptHtmlFi === 'string' && req.body.promptHtmlFi.trim()) {
+      task.promptHtmlFi = req.body.promptHtmlFi
+      task.promptFiSourceHash = sha256(task.promptHtml)
+    }
     task.updatedAt = new Date().toISOString()
     writeTask(task)
     res.json({ ok: true, updatedAt: task.updatedAt })
@@ -187,6 +195,27 @@ app.post('/api/tasks/:id/check', async (req, res) => {
     task.lastCheck = { at: new Date().toISOString(), items, results: out.results || [] }
     writeTask(task)
     res.json(task.lastCheck)
+  } catch (e) {
+    res.status(500).json({ error: String(e.message || e) })
+  }
+})
+
+// ---------- Finnish copy of the task statement (Claude API), made after the English one is saved
+app.post('/api/tasks/:id/translate', async (req, res) => {
+  try {
+    const task = readTask(req.params.id)
+    const hash = sha256(task.promptHtml)
+    if (task.promptFiSourceHash === hash) return res.json({ promptHtmlFi: task.promptHtmlFi || '', promptFiSourceHash: hash, cached: true })
+    const { translateHtmlToFinnish } = await import('./translate.mjs')
+    const fi = await translateHtmlToFinnish(task.promptHtml, {
+      apiKey: process.env.ANTHROPIC_API_KEY,
+      model: process.env.TRANSLATE_MODEL || process.env.CLAUDE_MODEL,
+    })
+    const fresh = readTask(req.params.id)
+    fresh.promptHtmlFi = fi
+    fresh.promptFiSourceHash = hash
+    writeTask(fresh)
+    res.json({ promptHtmlFi: fi, promptFiSourceHash: hash })
   } catch (e) {
     res.status(500).json({ error: String(e.message || e) })
   }

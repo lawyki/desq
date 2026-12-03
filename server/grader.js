@@ -71,7 +71,9 @@ If marking guidelines (hyvän vastauksen piirteet / pisteitysohje) are provided,
 
 The answer was written in the exam's math editor: formulas appear as $LaTeX$ inline, and images are screenshots the student attached (for example graphs from GeoGebra). An automated SymPy step check is included for reference; it can misread notation, so verify its flags yourself before relying on them.
 
-Quote the student's own steps when you point out issues. Write all comments in ${language}. Respond only by calling the submit_grade tool.`
+The answer may be written in Finnish or in English (or a mix of both), and the task statement may be in either language too. Only the mathematics counts: never award or deduct points for the language, spelling or grammar of the prose. Finnish connecting words between formulas (ja, eli, joten, siis, tai, Vastaus) are ordinary reasoning words, like ⇔ and ⇒.
+
+Quote the student's own steps when you point out issues (keep their wording, Finnish or English). Always write all of your own comments, verdicts and suggestions in ${language}, whatever the language of the answer. Respond only by calling the submit_grade tool.`
 }
 
 function itemsToText(items) {
@@ -112,7 +114,8 @@ function stepCheckSummary(task) {
 
 async function gradeAnswer({ task, items, promptItems, imgDir }) {
   const model = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5'
-  const language = process.env.GRADING_LANGUAGE || 'English'
+  // feedback is always in English, also when the answer is written in Finnish
+  const language = 'English'
   const maxPoints = Number(task.maxPoints) || 12
 
   // number images across prompt and answer so the text can refer to them

@@ -4,7 +4,8 @@ An exam-style math notebook that runs on your own computer. You write full solut
 
 - **Type math where your cursor is.** Press `Ctrl+E`, type `x^2`, `\frac`, `\sqrt` and it turns into math in place.
 - **Check steps.** SymPy compares every formula with the previous one and flags lost solutions, extra solutions and equalities that don't hold.
-- **Grade answer** (optional). Claude grades the whole answer against marking guidelines you paste in: points per criterion, the exact steps that lost points, and what would earn full points.
+- **Grade answer** (optional). Claude grades the whole answer against marking guidelines you paste in: points per criterion, the exact steps that lost points, and what would earn full points. Answers can be written in Finnish or English; the feedback is always in English.
+- **Tasks in English, Finnish one click away.** After you save a task statement, Desq makes a Finnish copy with the Finnish math terms (derivaatta, kulmakerroin, määrätty integraali …). The **EN | FI** switch above the statement swaps between them instantly. Formulas and images are kept as they are. A task that already has a Finnish statement (`promptHtmlFi`) is not translated.
 
 Everything stays on your computer: tasks, answers and grades are saved as JSON files in a folder you choose.
 
@@ -48,7 +49,7 @@ Other settings in `.env`:
 | Setting | What it does |
 |---|---|
 | `CLAUDE_MODEL` | `claude-sonnet-5-5` (default) or `claude-opus-5-5` for stricter, more expensive grading |
-| `GRADING_LANGUAGE` | Language of the feedback, e.g. `English` or `Finnish` |
+| `TRANSLATE_MODEL` | Model for the Finnish copy of task statements (default: `CLAUDE_MODEL`) |
 | `PORT` | Port Desq listens on (default 5180) |
 | `BASE_PATH` | Extra path the app is also served under, for a URL like `https://example.com/desq/` (default `/desq`; empty to turn off) |
 | `DATA_DIR` | Where your tasks are saved (default `./data`). Point it at a synced folder (Google Drive, iCloud, Dropbox) to back them up |
@@ -57,7 +58,7 @@ Other settings in `.env`:
 
 - `Ctrl+E` opens a formula, `Enter` inside a formula starts the next one on a new line, `Esc` closes it.
 - One step per formula. Chains like `f'(x) = 3x^2 - 3 = 0` work: the computation part is checked as an identity, the last part as the equation.
-- Text between formulas (`⇔`, `⇒`, `tai`, `a)`, `b)`, `Vastaus`) is taken into account; a label like `a)` starts a fresh chain.
+- Text between formulas (`⇔`, `⇒`, `tai`, `ja`, `eli`, `joten`, `siis`, `a)`, `b)`, `Vastaus`) is taken into account; a label like `a)` starts a fresh chain. Inside a formula, `\text{eli}` splits it like `⇔`, and `\text{joten}` / `\text{siis}` like `⇒`.
 - Define functions as `f(x) = ...`; later `f(2)`, `f'(x)` are expanded automatically.
 - Decimal commas, `\pm`, `∨`, degrees and `lg` are understood.
 - If a step is flagged and you don't see why, open **Read as** under it to see how the checker read your notation. Steps it can't verify are marked "Unverified", never "OK".
@@ -89,12 +90,16 @@ To use Desq without keeping your own computer on, run it on Cloudflare: a Worker
 1. In the Cloudflare dashboard, create an R2 bucket named `desq-data`.
 2. Create the Worker from this repository (Workers & Pages → Create → Import a repository). Workers Builds builds the container image for you, so you do not need Docker. Build command: `npm ci`, deploy command: `npx wrangler deploy`.
 3. Add a custom domain to the Worker (Settings → Domains & Routes), for example `desq.example.com`.
-4. Put a self-hosted Cloudflare Access application on that domain. Allow only your email for a private notebook, or "Everyone" to let anyone sign in with their own email.
-5. In the Worker's settings, add the variables `ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`), `ACCESS_AUD` (the Access application's Audience tag) and `OWNER_EMAIL` (your sign-in email; several, comma-separated, all open the same notebook), optionally `CLAUDE_MODEL`, `GRADING_LANGUAGE` and `GUEST_GRADES_PER_DAY` (default 10), and the secret `ANTHROPIC_API_KEY`.
+4. In Google Cloud, create an OAuth client of type "Web application" with your domain under Authorized JavaScript origins. People sign in inside the app with "Sign in with Google".
+5. In the Worker's settings, add the variables `GOOGLE_CLIENT_ID` (that OAuth client) and `OWNER_EMAIL` (your sign-in email; several, comma-separated, all open the same notebook), optionally `GOOGLE_EXTRA_AUDS`, `CLAUDE_MODEL`, `TRANSLATE_MODEL`, `GUEST_GRADES_PER_DAY` (default 10) and `GUEST_TRANSLATIONS_PER_DAY` (default 20), and the secret `ANTHROPIC_API_KEY`. A Cloudflare Access login also works as a fallback: add `ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `ACCESS_AUD` (the Access application's Audience tag).
 
-Every signed-in email gets its own notebook: the owner's tasks live at the bucket root, everyone else's under `u/<hash>/`, and nobody can see another person's tasks. Other users grade with your API key, limited to `GUEST_GRADES_PER_DAY` gradings a day each. The Worker checks the Access login itself and refuses every request without one. Deleted tasks go to `trash/`.
+The page loads without signing in; everything under `/api/` (except `/api/config`), pasted images and formula images need a sign-in. Every signed-in email gets its own notebook: the owner's tasks live at the bucket root, everyone else's under `u/<hash>/`, and nobody can see another person's tasks. Other users grade and translate with your API key, limited to `GUEST_GRADES_PER_DAY` gradings and `GUEST_TRANSLATIONS_PER_DAY` translations a day each. Deleted tasks go to `trash/`.
 
-To keep a plain-file copy of your notebook, `GET /api/export` with a Google ID token (`Authorization: Bearer ...`) returns that user's tasks; put a Bypass Access application on that one path. From Google Apps Script: `UrlFetchApp.fetch(url + '/api/export', { headers: { Authorization: 'Bearer ' + ScriptApp.getIdentityToken() } })` (add the `openid` and `userinfo.email` scopes to the manifest).
+Google ID tokens are only accepted when they were issued for `GOOGLE_CLIENT_ID` or for an audience listed in `GOOGLE_EXTRA_AUDS` (comma-separated).
+
+To keep a plain-file copy of your notebook, `GET /api/export` with a Google ID token (`Authorization: Bearer ...`) returns that user's tasks. From Google Apps Script: `UrlFetchApp.fetch(url + '/api/export', { headers: { Authorization: 'Bearer ' + ScriptApp.getIdentityToken() } })` (add the `openid` and `userinfo.email` scopes to the manifest). The token's audience is the OAuth client of the script's Google Cloud project: add it to `GOOGLE_EXTRA_AUDS`.
+
+A task JSON can carry the Finnish statement itself in `promptHtmlFi` (next to the English `promptHtml`); `promptFiSourceHash` records which English text it belongs to.
 
 ## How it's built
 

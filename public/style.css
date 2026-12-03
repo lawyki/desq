@@ -162,3 +162,20 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
 .who { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .who a { color: var(--accent); text-decoration: none; }
 .who a:hover { text-decoration: underline; }
+
+/* EN | FI toggle for the task statement */
+.lang-toggle { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--muted); }
+.lang-toggle button { border: 0; background: none; font: inherit; font-weight: 600; color: var(--muted); padding: 2px 5px; border-radius: 4px; cursor: pointer; }
+.lang-toggle button.active { color: #fff; background: var(--accent); }
+.prompt-fi { min-height: 90px; font-size: 16px; line-height: 1.65; }
+.prompt-fi img { vertical-align: middle; max-width: 100%; }
+
+/* sign-in screen (cloud version) */
+.signin { display: none; }
+body.signed-out .app { display: none; }
+body.signed-out .signin { display: grid; place-items: center; min-height: calc(100vh - 40px); margin-top: 40px; padding: 24px; }
+.signin-card { max-width: 440px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px 30px; }
+.signin-card h1 { font-size: 22px; margin: 14px 0 8px; }
+.signin-card p { line-height: 1.55; }
+.signin-button { margin: 20px 0 8px; min-height: 44px; }
+.small { font-size: 12px; }
