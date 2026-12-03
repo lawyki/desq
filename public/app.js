@@ -9,14 +9,18 @@ const state = {
   dirty: false,
   saveTimer: null,
   promptHtml: '',
+  promptHtmlFi: '',
   answerHtml: '',
   answerText: '',
   config: null,
   space: 'math',
   lang: 'en', // task statement shown in English or Finnish (EN | FI toggle)
-  savedPromptHtml: null, // promptHtml as last saved, to notice when it changed
+  saved: { en: '', fi: '' }, // statements as last saved, to notice which one changed
+  editedSide: 'en', // the statement edited last
+  pendingFrom: null, // 'en' or 'fi': that statement changed and the other one should follow
   translateTimer: null,
   translating: null, // id of the task being translated
+  signedIn: false,
 }
 
 // ---------------------------------------------------------------- api
@@ -31,7 +35,7 @@ async function api(method, url, body, retried = false) {
   if (res.status === 401 && url !== '/api/config') {
     // the Google sign-in ran out: get a fresh one quietly and try once more, else show the sign-in screen
     if (!retried && (await auth.refresh())) return api(method, url, body, true)
-    showSignIn()
+    showSignIn('Your Google sign-in ran out. Sign in again to keep saving to your account.')
     throw new Error('Signed out: sign in again.')
   }
   const data = await res.json().catch(() => ({}))
@@ -73,8 +77,10 @@ const auth = {
   },
   store(t) {
     try {
-      if (t) localStorage.setItem(TOKEN_KEY, t)
-      else localStorage.removeItem(TOKEN_KEY)
+      if (t) {
+        localStorage.setItem(TOKEN_KEY, t)
+        localStorage.setItem('desq-was-signed-in', '1')
+      } else localStorage.removeItem(TOKEN_KEY)
     } catch {}
     const secure = location.protocol === 'https:' ? '; Secure' : ''
     document.cookie = t
@@ -130,6 +136,9 @@ const auth = {
   signOut() {
     auth.store(null)
     try {
+      localStorage.removeItem('desq-was-signed-in')
+    } catch {}
+    try {
       google.accounts.id.disableAutoSelect()
     } catch {}
     if (state.config?.logoutUrl) location.href = BASE + state.config.logoutUrl
@@ -137,13 +146,15 @@ const auth = {
   },
 }
 
-async function showSignIn() {
-  document.body.classList.add('signed-out')
+// signed out on the cloud version: the notebook works in this browser; the box offers the Google sign-in
+async function showSignIn(message) {
+  const box = $('#signin-box')
+  box.classList.remove('hidden')
+  if (message) $('#signin-text').textContent = message
   if (!state.config?.googleClientId) return
   try {
     await auth.init()
-    google.accounts.id.renderButton($('#signin-button'), { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill' })
-    google.accounts.id.prompt()
+    google.accounts.id.renderButton($('#signin-button'), { theme: 'outline', size: 'medium', text: 'signin_with', shape: 'pill' })
   } catch (e) {
     $('#signin-button').textContent = 'Could not load Google sign-in: ' + e.message
   }
@@ -203,6 +214,164 @@ function extractItems(html) {
   return items
 }
 
+// ---------------------------------------------------------------- where the tasks live
+// Signed in (and the local server): on the server. Signed out on the cloud version: in this browser
+// (IndexedDB); step checks and a few free gradings a day still go through the server, which keeps nothing.
+const remoteStore = {
+  kind: 'server',
+  list: () => api('GET', '/api/tasks'),
+  get: (id) => api('GET', `/api/tasks/${id}`),
+  create: (body) => api('POST', '/api/tasks', body),
+  update: (id, body) => api('PUT', `/api/tasks/${id}`, body),
+  remove: (id) => api('DELETE', `/api/tasks/${id}`),
+  check: (id, items) => api('POST', `/api/tasks/${id}/check`, { items }),
+  grade: (id, items, promptItems) => api('POST', `/api/tasks/${id}/grade`, { items, promptItems }),
+  translate: (id, from) => api('POST', `/api/tasks/${id}/translate`, { from }),
+  async pasteImage(file) {
+    const headers = { 'Content-Type': file.type }
+    if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
+    const res = await fetch(BASE + '/api/images', { method: 'POST', headers, body: file })
+    return BASE + (await res.json()).src
+  },
+}
+
+const idb = {
+  db: null,
+  open() {
+    return (idb.db ||= new Promise((resolve, reject) => {
+      const r = indexedDB.open('desq', 1)
+      r.onupgradeneeded = () => {
+        for (const n of ['tasks', 'trash', 'moved']) r.result.createObjectStore(n, { keyPath: 'id' })
+      }
+      r.onsuccess = () => resolve(r.result)
+      r.onerror = () => reject(r.error)
+    }))
+  },
+  async run(name, mode, fn) {
+    const db = await idb.open()
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(name, mode)
+      const req = fn(tx.objectStore(name))
+      tx.oncomplete = () => resolve(req instanceof IDBRequest ? req.result : undefined)
+      tx.onerror = () => reject(tx.error)
+    })
+  },
+  all: (name) => idb.run(name, 'readonly', (os) => os.getAll()),
+  get: (name, id) => idb.run(name, 'readonly', (os) => os.get(id)),
+  put: (name, v) => idb.run(name, 'readwrite', (os) => os.put(v)),
+  del: (name, id) => idb.run(name, 'readwrite', (os) => os.delete(id)),
+}
+
+function taskSummary(t) {
+  const last = (t.gradings || []).at(-1)
+  const steps = t.lastCheck?.results || []
+  return {
+    id: t.id, title: t.title, subject: t.subject, source: t.source, maxPoints: t.maxPoints,
+    updatedAt: t.updatedAt, createdAt: t.createdAt,
+    lastScore: last ? last.result.points : null,
+    gradedAt: last ? last.at : null,
+    stepErrors: steps.filter((r) => r.status === 'error').length,
+    stepWarnings: steps.filter((r) => r.status === 'warn').length,
+  }
+}
+
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
+const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+const browserStore = {
+  kind: 'browser',
+  async list() {
+    return (await idb.all('tasks')).map(taskSummary).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+  },
+  async get(id) {
+    const t = await idb.get('tasks', id)
+    if (!t) throw new Error('Not found')
+    return t
+  },
+  async create(body) {
+    const now = new Date().toISOString()
+    const t = {
+      id: now.slice(0, 10) + '-' + randomHex(3), title: body.title || 'Untitled task',
+      subject: body.subject || 'Mathematics (long)', source: body.source || '', maxPoints: body.maxPoints ?? 12,
+      promptHtml: body.promptHtml || '', promptHtmlFi: body.promptHtmlFi || '', guidelines: body.guidelines || '',
+      answerHtml: '', answerText: '', createdAt: now, updatedAt: now, lastCheck: null, gradings: [],
+    }
+    await idb.put('tasks', t)
+    return t
+  },
+  async update(id, body) {
+    const t = await browserStore.get(id)
+    for (const k of EDITABLE) if (k in body) t[k] = body[k]
+    t.updatedAt = new Date().toISOString()
+    await idb.put('tasks', t)
+    return { ok: true, updatedAt: t.updatedAt }
+  },
+  async remove(id) {
+    const t = await browserStore.get(id)
+    await idb.put('trash', t)
+    await idb.del('tasks', id)
+  },
+  async check(id, items) {
+    const out = await api('POST', '/api/public/check', { items })
+    const t = await browserStore.get(id)
+    t.lastCheck = { at: new Date().toISOString(), items, results: out.results || [] }
+    await idb.put('tasks', t)
+    return t.lastCheck
+  },
+  async grade(id, items, promptItems) {
+    const t = await browserStore.get(id)
+    const { title, subject, source, maxPoints, guidelines, lastCheck } = t
+    const r = await api('POST', '/api/public/grade', { task: { title, subject, source, maxPoints, guidelines, lastCheck }, items, promptItems })
+    const entry = { at: r.at, model: r.model, answerSnapshot: t.answerHtml, usage: r.usage, result: r.result }
+    t.gradings = [...(t.gradings || []), entry]
+    await idb.put('tasks', t)
+    if (typeof r.freeLeft === 'number') {
+      $('#model-line').textContent = `Grading with ${state.config.model} · ${r.freeLeft} free ${r.freeLeft === 1 ? 'grading' : 'gradings'} left today`
+    }
+    return entry
+  },
+  translate: () => Promise.reject(new Error('Translation is only available to the notebook owner.')),
+  // pasted images stay inside the task as data: URLs
+  pasteImage: (file) =>
+    new Promise((resolve, reject) => {
+      const fr = new FileReader()
+      fr.onload = () => resolve(fr.result)
+      fr.onerror = () => reject(fr.error)
+      fr.readAsDataURL(file)
+    }),
+}
+
+let store = remoteStore
+
+// after signing in: tasks written in this browser while signed out can move into the account
+async function offerMove() {
+  let local = []
+  try {
+    local = await idb.all('tasks')
+  } catch {
+    return
+  }
+  if (!local.length) return
+  const el = $('#move-box')
+  el.classList.remove('hidden')
+  el.innerHTML = `${local.length} ${local.length === 1 ? 'task' : 'tasks'} saved in this browser · <a href="#" id="move-tasks">Move to my account</a>`
+  $('#move-tasks').onclick = async (e) => {
+    e.preventDefault()
+    el.textContent = 'Moving…'
+    try {
+      await api('POST', '/api/import', { tasks: local })
+      for (const t of local) {
+        await idb.put('moved', t)
+        await idb.del('tasks', t.id)
+      }
+      el.textContent = `Moved ${local.length} ${local.length === 1 ? 'task' : 'tasks'} to your account.`
+      await loadTasks()
+    } catch (err) {
+      el.textContent = 'Could not move the tasks: ' + err.message
+    }
+  }
+}
+
 // ---------------------------------------------------------------- sidebar
 const SUBJECTS = ['All', 'Mathematics (long)', 'Mathematics (short)', 'Physics', 'Chemistry', 'Biology', 'Other']
 
@@ -237,7 +406,7 @@ function initialSpace() {
 }
 
 async function loadTasks() {
-  state.tasks = await api('GET', '/api/tasks')
+  state.tasks = await store.list()
   renderList()
 }
 
@@ -294,21 +463,17 @@ function mountEditor(hostId, initialValue, onChange) {
     // keep formulas and our own pasted images, also under a path prefix such as /desq
     invalidImageSelector: 'img:not(img[src^="data"], img[src*="/math.svg?latex="], img[src*="/images/"])',
     onValueChange: onChange,
-    getPasteSource: async (file) => {
-      const headers = { 'Content-Type': file.type }
-      if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
-      const res = await fetch(BASE + '/api/images', { method: 'POST', headers, body: file })
-      return BASE + (await res.json()).src
-    },
+    getPasteSource: (file) => store.pasteImage(file),
   })
 }
 
 // ---------------------------------------------------------------- task view
 async function openTask(id) {
   await flushSave()
-  const t = await api('GET', `/api/tasks/${id}`)
+  const t = await store.get(id)
   state.current = t
   state.promptHtml = t.promptHtml || ''
+  state.promptHtmlFi = t.promptHtmlFi || ''
   state.answerHtml = t.answerHtml || ''
   state.answerText = t.answerText || ''
   $('#empty').classList.add('hidden')
@@ -321,12 +486,10 @@ async function openTask(id) {
   $('#max-points').value = t.maxPoints ?? 12
   $('#guidelines').value = t.guidelines || ''
   $('#guidelines-block').open = Boolean(t.guidelines)
-  state.savedPromptHtml = state.promptHtml
-  state.openedPromptHtml = state.promptHtml
-  mountEditor('prompt-host', t.promptHtml, (a) => {
-    state.promptHtml = a.answerHtml
-    scheduleSave()
-  })
+  state.saved = { en: state.promptHtml, fi: state.promptHtmlFi }
+  state.pendingFrom = null
+  mountPrompt('en')
+  mountPrompt('fi')
   renderLang()
   scheduleTranslate(0)
   mountEditor('answer-host', t.answerHtml, (a) => {
@@ -362,15 +525,19 @@ async function flushSave() {
     maxPoints: Number($('#max-points').value) || 12,
     guidelines: $('#guidelines').value,
     promptHtml: state.promptHtml,
+    promptHtmlFi: state.promptHtmlFi,
     answerHtml: state.answerHtml,
     answerText: state.answerText,
   }
   Object.assign(state.current, body)
   try {
-    const r = await api('PUT', `/api/tasks/${state.current.id}`, body)
+    const r = await store.update(state.current.id, body)
     $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
-    if (body.promptHtml !== state.savedPromptHtml) {
-      state.savedPromptHtml = body.promptHtml
+    const enChanged = body.promptHtml !== state.saved.en
+    const fiChanged = body.promptHtmlFi !== state.saved.fi
+    state.saved = { en: body.promptHtml, fi: body.promptHtmlFi }
+    if (enChanged || fiChanged) {
+      state.pendingFrom = enChanged && fiChanged ? state.editedSide : enChanged ? 'en' : 'fi'
       scheduleTranslate()
     }
     const row = state.tasks.find((t) => t.id === state.current.id)
@@ -383,42 +550,91 @@ async function flushSave() {
 }
 
 // ---------------------------------------------------------------- EN | FI task statement
-// The Finnish copy (promptHtmlFi) is made ahead of time, a few seconds after a changed English
-// statement is saved, so the toggle only swaps what is shown.
+// Both statements have their own editor; the toggle only shows one or the other, so it is instant.
+// For the owner the other language is made ahead of time, a few seconds after one of them is saved:
+// edit the English and the Finnish follows, edit the Finnish and the English follows.
 async function sha256Hex(s) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s || '')))
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+function mountPrompt(lang) {
+  if (lang === 'fi') {
+    mountEditor('prompt-fi-host', safeHtml(state.promptHtmlFi), (a) => {
+      if (a.answerHtml === state.promptHtmlFi) return
+      state.promptHtmlFi = a.answerHtml
+      state.editedSide = 'fi'
+      scheduleSave()
+    })
+  } else {
+    mountEditor('prompt-host', safeHtml(state.promptHtml), (a) => {
+      if (a.answerHtml === state.promptHtml) return
+      state.promptHtml = a.answerHtml
+      state.editedSide = 'en'
+      scheduleSave()
+    })
+  }
+}
+
 function scheduleTranslate(delay = 4000) {
   clearTimeout(state.translateTimer)
+  if (!state.config?.canTranslate) return
   state.translateTimer = setTimeout(translateIfNeeded, delay)
+}
+
+// which statement should the other one follow? null when they are in sync (or it can't be told)
+async function translationNeeded(t) {
+  const en = state.saved.en || ''
+  const fi = state.saved.fi || ''
+  const enInSync = t.promptFiSourceHash === (await sha256Hex(en))
+  const fiInSync = t.promptFiHash === (await sha256Hex(fi))
+  let from = state.pendingFrom
+  if (!from) {
+    // on opening: only when one is empty, or one was changed elsewhere (e.g. by a task-writing chat)
+    if (en.trim() && !fi.trim()) from = 'en'
+    else if (fi.trim() && !en.trim()) from = 'fi'
+    else if (!enInSync && fiInSync) from = 'en'
+    else if (!fiInSync && enInSync && t.promptFiHash) from = 'fi'
+  }
+  if (from === 'en' && (enInSync || !en.trim())) return null
+  if (from === 'fi' && (fiInSync || !fi.trim())) return null
+  return from
 }
 
 async function translateIfNeeded() {
   const t = state.current
-  if (!t || state.translating === t.id) return
-  const source = state.savedPromptHtml ?? t.promptHtml ?? ''
-  const hash = await sha256Hex(source)
-  if (t.promptFiSourceHash === hash) return
-  // brought its own Finnish statement (imported without a hash): keep it until the English one is edited
-  if (t.promptHtmlFi && !t.promptFiSourceHash && source === state.openedPromptHtml) return
-  if (!source.trim() && !t.promptHtmlFi) return
+  if (!t || state.translating === t.id || !state.config?.canTranslate) return
+  if (state.dirty) return scheduleTranslate(1500) // wait until the latest edit is saved
+  const from = await translationNeeded(t)
+  if (!from) return
+  const target = from === 'en' ? 'fi' : 'en'
+  state.pendingFrom = null
   state.translating = t.id
+  state.translatingTo = target
+  t.translateError = null
   renderLang()
+  const targetBefore = target === 'fi' ? state.promptHtmlFi : state.promptHtml
   try {
-    const r = await api('POST', `/api/tasks/${t.id}/translate`)
-    t.promptHtmlFi = r.promptHtmlFi
-    t.promptFiSourceHash = r.promptFiSourceHash
-    t.translateError = null
+    const r = await store.translate(t.id, from)
+    Object.assign(t, { promptFiSourceHash: r.promptFiSourceHash, promptFiHash: r.promptFiHash })
+    if (r.stale) state.pendingFrom = from
+    else if (state.current === t) {
+      const targetNow = target === 'fi' ? state.promptHtmlFi : state.promptHtml
+      // put the new text in the other editor, unless that one was edited meanwhile
+      if (targetNow === targetBefore) {
+        if (target === 'fi') state.promptHtmlFi = t.promptHtmlFi = r.promptHtmlFi
+        else state.promptHtml = t.promptHtml = r.promptHtml
+        state.saved[target] = target === 'fi' ? r.promptHtmlFi : r.promptHtml
+        mountPrompt(target)
+      }
+    }
   } catch (e) {
     t.translateError = e.message
   } finally {
     state.translating = null
     if (state.current === t) {
       renderLang()
-      // the English statement changed again while translating
-      if (!t.translateError && t.promptFiSourceHash !== (await sha256Hex(state.savedPromptHtml ?? ''))) scheduleTranslate(1000)
+      if (!t.translateError && state.pendingFrom) scheduleTranslate(1000)
     }
   }
 }
@@ -445,27 +661,15 @@ function renderLang() {
     b.setAttribute('aria-pressed', b.dataset.lang === state.lang)
   })
   $('#prompt-host').classList.toggle('hidden', fi)
-  $('#prompt-fi').classList.toggle('hidden', !fi)
-  $('#prompt-hint').textContent = fi
-    ? 'Finnish version, made automatically from the English statement. Switch to EN to edit.'
-    : 'Paste or write the task statement. Formulas: Ctrl+E'
-  if (!fi) return
+  $('#prompt-fi-host').classList.toggle('hidden', !fi)
   const t = state.current
-  const host = $('#prompt-fi')
-  if (t?.promptHtmlFi) {
-    const html = safeHtml(t.promptHtmlFi)
-    if (host.dataset.html !== html) {
-      host.innerHTML = html
-      host.dataset.html = html
-    }
-  } else {
-    host.dataset.html = ''
-    host.innerHTML = `<p class="muted">${
-      state.translating === t?.id ? 'Finnish version is being prepared…'
-      : t?.translateError ? 'No Finnish version yet: ' + esc(t.translateError)
-      : 'No Finnish version yet. It is made automatically after the English statement is saved.'
-    }</p>`
-  }
+  const auto = state.config?.canTranslate
+  $('#prompt-hint').textContent =
+    state.translating === t?.id ? (state.translatingTo === 'fi' ? 'Making the Finnish version…' : 'Making the English version…')
+    : t?.translateError ? 'Translation failed: ' + t.translateError
+    : auto ? (fi ? 'Finnish statement. Edit it and the English one follows. Formulas: Ctrl+E' : 'English statement. Edit it and the Finnish one follows. Formulas: Ctrl+E')
+    : fi ? 'Finnish statement (optional). Formulas: Ctrl+E'
+    : 'Paste or write the task statement. Formulas: Ctrl+E'
 }
 
 function setLang(lang) {
@@ -516,7 +720,7 @@ async function runCheck({ quiet } = {}) {
   btn.disabled = true
   btn.textContent = 'Checking…'
   try {
-    const check = await api('POST', `/api/tasks/${state.current.id}/check`, { items })
+    const check = await store.check(state.current.id, items)
     state.current.lastCheck = check
     renderSteps(check)
     if (!quiet) setTab('steps')
@@ -605,7 +809,7 @@ async function runGrade() {
     await runCheck({ quiet: true })
     const items = extractItems(state.answerHtml)
     const promptItems = extractItems(state.promptHtml)
-    const entry = await api('POST', `/api/tasks/${state.current.id}/grade`, { items, promptItems })
+    const entry = await store.grade(state.current.id, items, promptItems)
     state.current.gradings = [...(state.current.gradings || []), entry]
     renderGrade(entry)
     renderHistory()
@@ -631,7 +835,7 @@ function setTab(name) {
 async function newTask() {
   await flushSave()
   const subject = state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject
-  const t = await api('POST', '/api/tasks', { title: 'Untitled task', subject })
+  const t = await store.create({ title: 'Untitled task', subject })
   await loadTasks()
   await openTask(t.id)
   $('#title').select()
@@ -695,7 +899,7 @@ function bind() {
   }
   $('#delete-task').onclick = async () => {
     if (!state.current || !confirm(`Move “${state.current.title}” to the trash folder?`)) return
-    await api('DELETE', `/api/tasks/${state.current.id}`)
+    await store.remove(state.current.id)
     closeTask()
     loadTasks()
   }
@@ -719,14 +923,22 @@ async function init() {
   } catch {}
   if (!auth.token()) auth.store(null)
   state.config = await api('GET', '/api/config')
-  // cloud version without a sign-in: show the "Sign in with Google" screen (One Tap signs in by itself when it can)
-  if (state.config.googleClientId && !state.config.user) {
+  const cloud = Boolean(state.config.googleClientId)
+  state.signedIn = Boolean(state.config.user)
+  // cloud version without a sign-in: the notebook lives in this browser
+  store = cloud && !state.signedIn ? browserStore : remoteStore
+  if (cloud && !state.signedIn) {
     showSignIn()
-    return
+    let was = false
+    try {
+      was = localStorage.getItem('desq-was-signed-in') === '1'
+    } catch {}
+    // signed in here before: Google can sign in again by itself (auto_select)
+    if (was) auth.init().then(() => google.accounts.id.prompt()).catch(() => {})
   }
   const t = auth.token()
-  if (t) auth.store(t) // schedules the quiet refresh before the hour is up
-  if (state.config.googleClientId) auth.init().catch(() => {})
+  if (t && state.signedIn) auth.store(t) // schedules the quiet refresh before the hour is up
+  if (cloud && state.signedIn) auth.init().catch(() => {})
   if (state.config.user && state.config.user !== 'public') {
     $('#who').innerHTML =
       `<span title="Your tasks are only visible to you">${esc(state.config.user)}</span>` +
@@ -737,10 +949,15 @@ async function init() {
       auth.signOut()
     })
   }
-  if (state.config.googleClientId) driveInit()
-  $('#model-line').textContent = state.config.hasApiKey
-    ? `Grading with ${state.config.model}`
-    : 'Grading off: no API key in .env'
+  if (cloud && state.signedIn) {
+    driveInit()
+    offerMove()
+  }
+  $('#model-line').textContent = !state.config.hasApiKey
+    ? 'Grading off: no API key in .env'
+    : store === browserStore
+      ? `Grading with ${state.config.model} · ${state.config.freeGradesPerDay} free gradings a day`
+      : `Grading with ${state.config.model}`
   await loadTasks()
   const id = location.hash.slice(1)
   if (id && state.tasks.some((t) => t.id === id)) openTask(id)

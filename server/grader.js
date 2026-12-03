@@ -71,9 +71,9 @@ If marking guidelines (hyvän vastauksen piirteet / pisteitysohje) are provided,
 
 The answer was written in the exam's math editor: formulas appear as $LaTeX$ inline, and images are screenshots the student attached (for example graphs from GeoGebra). An automated SymPy step check is included for reference; it can misread notation, so verify its flags yourself before relying on them.
 
-The answer may be written in Finnish or in English (or a mix of both), and the task statement may be in either language too. Only the mathematics counts: never award or deduct points for the language, spelling or grammar of the prose. Finnish connecting words between formulas (ja, eli, joten, siis, tai, Vastaus) are ordinary reasoning words, like ⇔ and ⇒.
+The answer may be written in any language (often Finnish or English, sometimes a mix), and the task statement may be in Finnish or English. Only the mathematics counts: never award or deduct points for the language, spelling or grammar of the prose. Connecting words between formulas in any language (for example ja, eli, joten, siis, tai, Vastaus) are ordinary reasoning words, like ⇔ and ⇒.
 
-Quote the student's own steps when you point out issues (keep their wording, Finnish or English). Always write all of your own comments, verdicts and suggestions in ${language}, whatever the language of the answer. Respond only by calling the submit_grade tool.`
+Quote the student's own steps when you point out issues (keep their wording, in whatever language they wrote). Always write all of your own comments, verdicts and suggestions in ${language}, whatever the language of the answer. Respond only by calling the submit_grade tool.`
 }
 
 function itemsToText(items) {

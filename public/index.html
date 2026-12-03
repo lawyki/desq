@@ -9,15 +9,6 @@
   <script src="vendor/rich-text-editor-bundle.js" type="module"></script>
 </head>
 <body data-space="math">
-  <div class="signin" id="signin">
-    <div class="signin-card">
-      <div class="brand"><span class="logo">∂</span><span>Desq</span></div>
-      <h1>Your solution notebook</h1>
-      <p>Write full solutions in the exam's own math editor, check every step and get your answer graded. Sign in to open your own notebook: nobody else can see your tasks.</p>
-      <div id="signin-button" class="signin-button"></div>
-      <p class="muted small"><a href="privacy.html">Privacy</a></p>
-    </div>
-  </div>
   <div class="app">
     <aside class="sidebar">
       <div class="brand">
@@ -34,7 +25,13 @@
       <ul id="task-list" class="task-list"></ul>
       <div class="sidebar-foot">
         <div id="stats"></div>
+        <div id="signin-box" class="signin-box hidden">
+          <p id="signin-text">Free to use: your tasks are saved in this browser. Sign in with Google to keep them in your account on every device and back them up to Google Drive.</p>
+          <div id="signin-button" class="signin-button"></div>
+          <a class="small muted" href="privacy.html">Privacy</a>
+        </div>
         <div id="who" class="who hidden"></div>
+        <div id="move-box" class="who hidden"></div>
         <div id="drive" class="who hidden"></div>
       </div>
     </aside>
@@ -74,7 +71,7 @@
             </div>
             <span class="hint" id="prompt-hint">Paste or write the task statement. Formulas: Ctrl+E</span></div>
           <div id="prompt-host" class="editor-host prompt"></div>
-          <div id="prompt-fi" class="editor-host prompt prompt-fi hidden" lang="fi"></div>
+          <div id="prompt-fi-host" class="editor-host prompt hidden" lang="fi"></div>
         </section>
 
         <details class="block" id="guidelines-block">

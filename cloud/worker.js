@@ -6,7 +6,7 @@
 // so it can sleep when idle and start again on the next request.
 import { Container, getContainer } from '@cloudflare/containers'
 import { Buffer } from 'node:buffer'
-import { translateHtmlToFinnish, sha256Hex } from '../server/translate.mjs'
+import { translateHtml, sha256Hex } from '../server/translate.mjs'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -241,12 +241,19 @@ async function callCompute(env, path, body) {
 
 const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
 
+// The English (promptHtml) and Finnish (promptHtmlFi) statements are "in sync" when
+// promptFiSourceHash = sha256(promptHtml) and promptFiHash = sha256(promptHtmlFi): then neither is translated again.
+async function markInSync(task) {
+  task.promptFiSourceHash = await sha256Hex(task.promptHtml || '')
+  task.promptFiHash = await sha256Hex(task.promptHtmlFi || '')
+}
+
 // A Finnish statement that comes with the task (import, task-writing chats) counts as the translation
-// of the current English one, so it is not translated again until the English statement changes.
+// of the English one, so it is not translated again until one of them is edited.
 async function adoptFinnish(task, body) {
   if (typeof body.promptHtmlFi === 'string' && body.promptHtmlFi.trim()) {
     task.promptHtmlFi = body.promptHtmlFi
-    task.promptFiSourceHash = await sha256Hex(task.promptHtml || '')
+    await markInSync(task)
   }
 }
 
@@ -258,6 +265,41 @@ async function underDailyLimit(env, kind, limit) {
   if (used >= limit) return false
   await env.DATA.put(key, String(used + 1))
   return true
+}
+
+// ---------------------------------------------------------------- free use without signing in
+// The notebook itself then lives in the visitor's browser; the Worker only checks steps and grades
+// (FREE_GRADES_PER_DAY a day per visitor, counted by IP address, default 6).
+async function handlePublic(path, request, env) {
+  if (request.method !== 'POST') return null
+  if (path === '/api/public/check') {
+    const { items = [] } = await request.json().catch(() => ({}))
+    return json(await callCompute(env, '/internal/check', { items: items.slice(0, 400) }))
+  }
+  if (path === '/api/public/grade') {
+    const body = await request.json().catch(() => ({}))
+    const src = body.task || {}
+    const str = (v, n) => String(v ?? '').slice(0, n)
+    const task = {
+      title: str(src.title, 200) || 'Untitled task',
+      subject: str(src.subject, 60) || 'Mathematics (long)',
+      source: str(src.source, 200),
+      maxPoints: Math.max(1, Math.min(60, Number(src.maxPoints) || 12)),
+      guidelines: str(src.guidelines, 20000),
+      lastCheck: src.lastCheck && Array.isArray(src.lastCheck.results) ? { results: src.lastCheck.results.slice(0, 400) } : null,
+    }
+    const limit = Number(env.FREE_GRADES_PER_DAY || 6)
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown'
+    const key = `meta/free-grades/${new Date().toISOString().slice(0, 10)}/${(await sha256hex('desq-free:' + ip)).slice(0, 24)}`
+    const used = Number((await (await env.DATA.get(key))?.text()) || 0)
+    if (used >= limit) {
+      return json({ error: `You have used today's ${limit} free gradings. Sign in with Google (free) for more; step checks still work.` }, 429)
+    }
+    await env.DATA.put(key, String(used + 1))
+    const result = await callCompute(env, '/internal/grade', { task, items: body.items || [], promptItems: body.promptItems || [] })
+    return json({ at: new Date().toISOString(), model: result.model, usage: result.usage, result: result.grade, freeLeft: limit - used - 1 })
+  }
+  return null
 }
 
 async function handleData(path, request, env) {
@@ -278,6 +320,7 @@ async function handleData(path, request, env) {
       promptHtml: body.promptHtml || '',
       promptHtmlFi: '',
       promptFiSourceHash: null,
+      promptFiHash: null,
       guidelines: body.guidelines || '',
       answerHtml: '',
       answerText: '',
@@ -301,8 +344,12 @@ async function handleData(path, request, env) {
       const t = await readTask(env, id)
       if (!t) return json({ error: 'not found' }, 404)
       const body = await request.json()
-      for (const k of EDITABLE) if (k in body && k !== 'promptHtmlFi') t[k] = body[k]
-      await adoptFinnish(t, body)
+      const before = { en: t.promptHtml || '', fi: t.promptHtmlFi || '' }
+      for (const k of EDITABLE) if (k in body) t[k] = body[k]
+      // both statements sent changed in one request (e.g. a task-writing chat): they belong together
+      if ((t.promptHtml || '') !== before.en && (t.promptHtmlFi || '') !== before.fi && (t.promptHtmlFi || '').trim()) {
+        await markInSync(t)
+      }
       t.updatedAt = new Date().toISOString()
       await writeTask(env, t)
       return json({ ok: true, updatedAt: t.updatedAt })
@@ -351,27 +398,30 @@ async function handleData(path, request, env) {
     return json(entry)
   }
 
-  // Finnish copy of the statement, made ahead of time after the English one is saved (never on the EN/FI click)
+  // the other language's statement, made ahead of time after one of them is saved (never on the EN/FI click).
+  // Only for the owner. from: 'en' (English edited -> make the Finnish) or 'fi' (Finnish edited -> make the English)
   if ((m = path.match(/^\/api\/tasks\/([^/]+)\/translate$/)) && method === 'POST') {
+    if (!env.isOwner) return json({ error: 'Translation is only available to the notebook owner.' }, 403)
     const t = await readTask(env, m[1])
     if (!t) return json({ error: 'not found' }, 404)
-    const source = t.promptHtml || ''
+    const body = await request.json().catch(() => ({}))
+    const from = body.from === 'fi' ? 'fi' : 'en'
+    const source = (from === 'en' ? t.promptHtml : t.promptHtmlFi) || ''
     const hash = await sha256Hex(source)
-    if (t.promptFiSourceHash === hash) return json({ promptHtmlFi: t.promptHtmlFi || '', promptFiSourceHash: hash, cached: true })
-    let fi = ''
-    if (source.trim()) {
-      const limit = Number(env.GUEST_TRANSLATIONS_PER_DAY || 20)
-      if (!(await underDailyLimit(env, 'translations', limit))) {
-        return json({ error: `Daily translation limit reached (${limit}).` }, 429)
-      }
-      fi = await translateHtmlToFinnish(source, { apiKey: env.ANTHROPIC_API_KEY, model: env.TRANSLATE_MODEL || env.CLAUDE_MODEL })
-    }
+    const pair = (x, extra = {}) => json({ promptHtml: x.promptHtml || '', promptHtmlFi: x.promptHtmlFi || '', promptFiSourceHash: x.promptFiSourceHash, promptFiHash: x.promptFiHash, ...extra })
+    if ((from === 'en' ? t.promptFiSourceHash : t.promptFiHash) === hash) return pair(t, { cached: true })
+    const out = source.trim()
+      ? await translateHtml(source, { from, apiKey: env.ANTHROPIC_API_KEY, model: env.TRANSLATE_MODEL || env.CLAUDE_MODEL })
+      : ''
     // read again just before writing, so an edit saved during the translation is not lost
     const fresh = (await readTask(env, m[1])) || t
-    fresh.promptHtmlFi = fi
-    fresh.promptFiSourceHash = hash
+    const freshSource = (from === 'en' ? fresh.promptHtml : fresh.promptHtmlFi) || ''
+    if ((await sha256Hex(freshSource)) !== hash) return pair(fresh, { stale: true })
+    if (from === 'en') fresh.promptHtmlFi = out
+    else fresh.promptHtml = out
+    await markInSync(fresh)
     await writeTask(env, fresh)
-    return json({ promptHtmlFi: fi, promptFiSourceHash: hash, stale: (await sha256Hex(fresh.promptHtml || '')) !== hash })
+    return pair(fresh)
   }
 
   if (path === '/api/images' && method === 'POST') {
@@ -438,7 +488,7 @@ async function handleData(path, request, env) {
     for (const t of body.tasks || []) {
       if (!t || !ID_RE.test(t.id || '')) continue
       // a task that brings its own Finnish statement skips the translation
-      if (t.promptHtmlFi && !t.promptFiSourceHash) t.promptFiSourceHash = await sha256Hex(t.promptHtml || '')
+      if (t.promptHtmlFi && !t.promptFiSourceHash) await markInSync(t)
       await writeTask(env, t)
       n++
     }
@@ -469,9 +519,9 @@ export default {
 
     // container-only routes are never reachable from outside (they would skip the guest limits)
     if (path.startsWith('/internal/')) return new Response('Not found', { status: 404 })
-    // the page, styles, editor bundle and privacy page load without signing in;
-    // the notebook itself (/api/*, pasted images, formula images) needs an identity
-    const needsIdentity = path.startsWith('/api/') || path.startsWith('/images/') || path === '/math.svg'
+    // the page, styles, editor bundle, privacy page and formula images load without signing in;
+    // the stored notebook (/api/*, pasted images) needs an identity
+    const needsIdentity = path.startsWith('/api/') || path.startsWith('/images/')
     if (!needsIdentity && env.ASSETS && request.method === 'GET') {
       const u = new URL(request.url)
       u.pathname = path === '' ? '/' : path
@@ -479,11 +529,27 @@ export default {
       if (res.status !== 404) return res
     }
 
-    const who = await identify(request, env)
-    const googleConfig = { googleClientId: env.GOOGLE_CLIENT_ID || null }
-    if (path === '/api/config' && !who) {
-      return json({ ...googleConfig, user: null, hasApiKey: Boolean(env.ANTHROPIC_API_KEY), model: env.CLAUDE_MODEL || 'claude-sonnet-5-5' })
+    if (!needsIdentity) {
+      // formula images (MathJax) come from the container; nothing else of it is reachable
+      return path === '/math.svg' ? compute(env).fetch(request) : new Response('Not found', { status: 404 })
     }
+
+    if (path.startsWith('/api/public/')) {
+      try {
+        return (await handlePublic(path, request, env)) || json({ error: 'not found' }, 404)
+      } catch (e) {
+        return json({ error: String(e.message || e) }, 500)
+      }
+    }
+
+    const who = await identify(request, env)
+    const common = {
+      googleClientId: env.GOOGLE_CLIENT_ID || null,
+      hasApiKey: Boolean(env.ANTHROPIC_API_KEY),
+      model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+      freeGradesPerDay: Number(env.FREE_GRADES_PER_DAY || 6),
+    }
+    if (path === '/api/config' && !who) return json({ ...common, user: null, canTranslate: false })
     if (!who) return json({ error: 'Sign in first.' }, 401)
     const email = who.email
     const prefix = await prefixFor(email, env)
@@ -493,11 +559,10 @@ export default {
 
     if (path === '/api/config') {
       return json({
-        ...googleConfig,
-        hasApiKey: Boolean(env.ANTHROPIC_API_KEY),
-        model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+        ...common,
         user: email,
         isOwner,
+        canTranslate: isOwner && Boolean(env.ANTHROPIC_API_KEY),
         signedInWith: who.via,
         logoutUrl: who.via === 'access' && env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
       })
@@ -509,8 +574,6 @@ export default {
     } catch (e) {
       return json({ error: String(e.message || e) }, 500)
     }
-    if (path.startsWith('/api/')) return json({ error: 'not found' }, 404)
-    // formula images (MathJax) come from the container
-    return compute(env).fetch(request)
+    return json({ error: 'not found' }, 404)
   },
 }

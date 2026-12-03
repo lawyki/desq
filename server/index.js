@@ -135,6 +135,7 @@ app.post('/api/tasks', (req, res) => {
     promptHtml: req.body.promptHtml || '',
     promptHtmlFi: req.body.promptHtmlFi || '',
     promptFiSourceHash: req.body.promptHtmlFi ? sha256(req.body.promptHtml || '') : null,
+    promptFiHash: req.body.promptHtmlFi ? sha256(req.body.promptHtmlFi) : null,
     guidelines: req.body.guidelines || '',
     answerHtml: '',
     answerText: '',
@@ -155,16 +156,17 @@ app.get('/api/tasks/:id', (req, res) => {
   }
 })
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'guidelines', 'answerHtml', 'answerText']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
 const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex')
 app.put('/api/tasks/:id', (req, res) => {
   try {
     const task = readTask(req.params.id)
+    const before = { en: task.promptHtml || '', fi: task.promptHtmlFi || '' }
     for (const k of EDITABLE) if (k in req.body) task[k] = req.body[k]
-    // a Finnish statement sent with the task counts as the translation of the current English one
-    if (typeof req.body.promptHtmlFi === 'string' && req.body.promptHtmlFi.trim()) {
-      task.promptHtmlFi = req.body.promptHtmlFi
+    // both statements changed in one request (e.g. a task-writing chat): they belong together
+    if ((task.promptHtml || '') !== before.en && (task.promptHtmlFi || '') !== before.fi && (task.promptHtmlFi || '').trim()) {
       task.promptFiSourceHash = sha256(task.promptHtml)
+      task.promptFiHash = sha256(task.promptHtmlFi)
     }
     task.updatedAt = new Date().toISOString()
     writeTask(task)
@@ -200,22 +202,28 @@ app.post('/api/tasks/:id/check', async (req, res) => {
   }
 })
 
-// ---------- Finnish copy of the task statement (Claude API), made after the English one is saved
+// ---------- the task statement in the other language (Claude API), made after one of them is saved.
+// from: 'en' (English edited -> make the Finnish) or 'fi' (Finnish edited -> make the English)
 app.post('/api/tasks/:id/translate', async (req, res) => {
   try {
     const task = readTask(req.params.id)
-    const hash = sha256(task.promptHtml)
-    if (task.promptFiSourceHash === hash) return res.json({ promptHtmlFi: task.promptHtmlFi || '', promptFiSourceHash: hash, cached: true })
-    const { translateHtmlToFinnish } = await import('./translate.mjs')
-    const fi = await translateHtmlToFinnish(task.promptHtml, {
-      apiKey: process.env.ANTHROPIC_API_KEY,
-      model: process.env.TRANSLATE_MODEL || process.env.CLAUDE_MODEL,
-    })
+    const from = req.body?.from === 'fi' ? 'fi' : 'en'
+    const pair = (t, extra = {}) => ({ promptHtml: t.promptHtml || '', promptHtmlFi: t.promptHtmlFi || '', promptFiSourceHash: t.promptFiSourceHash, promptFiHash: t.promptFiHash, ...extra })
+    const source = (from === 'en' ? task.promptHtml : task.promptHtmlFi) || ''
+    const hash = sha256(source)
+    if ((from === 'en' ? task.promptFiSourceHash : task.promptFiHash) === hash) return res.json(pair(task, { cached: true }))
+    const { translateHtml } = await import('./translate.mjs')
+    const out = source.trim()
+      ? await translateHtml(source, { from, apiKey: process.env.ANTHROPIC_API_KEY, model: process.env.TRANSLATE_MODEL || process.env.CLAUDE_MODEL, baseUrl: process.env.ANTHROPIC_BASE_URL })
+      : ''
     const fresh = readTask(req.params.id)
-    fresh.promptHtmlFi = fi
-    fresh.promptFiSourceHash = hash
+    if (sha256((from === 'en' ? fresh.promptHtml : fresh.promptHtmlFi) || '') !== hash) return res.json(pair(fresh, { stale: true }))
+    if (from === 'en') fresh.promptHtmlFi = out
+    else fresh.promptHtml = out
+    fresh.promptFiSourceHash = sha256(fresh.promptHtml)
+    fresh.promptFiHash = sha256(fresh.promptHtmlFi)
     writeTask(fresh)
-    res.json({ promptHtmlFi: fi, promptFiSourceHash: hash })
+    res.json(pair(fresh))
   } catch (e) {
     res.status(500).json({ error: String(e.message || e) })
   }
@@ -225,6 +233,7 @@ app.post('/api/tasks/:id/translate', async (req, res) => {
 app.get('/api/config', (req, res) => {
   res.json({
     hasApiKey: Boolean(process.env.ANTHROPIC_API_KEY) || process.env.GRADER_MOCK === '1',
+    canTranslate: Boolean(process.env.ANTHROPIC_API_KEY),
     model: process.env.CLAUDE_MODEL || 'claude-sonnet-5-5',
   })
 })
