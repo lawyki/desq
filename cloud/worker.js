@@ -30,13 +30,14 @@ const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
 
 // ---------------------------------------------------------------- Cloudflare Access login check
-let certsCache = { at: 0, keys: [] }
+const certsCache = {}
 
-async function accessKeys(team) {
-  if (Date.now() - certsCache.at < 3600_000 && certsCache.keys.length) return certsCache.keys
-  const res = await fetch(`https://${team}/cdn-cgi/access/certs`)
+async function jwks(url) {
+  const c = certsCache[url]
+  if (c && Date.now() - c.at < 3600_000 && c.keys.length) return c.keys
+  const res = await fetch(url)
   const { keys = [] } = await res.json()
-  certsCache = { at: Date.now(), keys }
+  certsCache[url] = { at: Date.now(), keys }
   return keys
 }
 
@@ -48,26 +49,71 @@ function readCookie(request, name) {
   return m ? m[1] : null
 }
 
-async function loggedIn(request, env) {
-  if (env.ALLOW_PUBLIC === '1') return true
-  const team = env.ACCESS_TEAM_DOMAIN // e.g. yourteam.cloudflareaccess.com
-  const aud = env.ACCESS_AUD // the Application Audience (AUD) tag of the Access application
-  if (!team || !aud) return false
-  const token = request.headers.get('cf-access-jwt-assertion') || readCookie(request, 'CF_Authorization')
-  if (!token) return false
+async function verifyJwt(token, certsUrl, check) {
   try {
     const [h, p, sig] = token.split('.')
     const header = b64urlJson(h)
     const payload = b64urlJson(p)
-    const now = Math.floor(Date.now() / 1000)
-    const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud]
-    if (!auds.includes(aud) || payload.iss !== `https://${team}` || !(payload.exp > now)) return false
-    const jwk = (await accessKeys(team)).find((k) => k.kid === header.kid)
-    if (!jwk) return false
+    if (!(payload.exp > Math.floor(Date.now() / 1000)) || !check(payload)) return null
+    const jwk = (await jwks(certsUrl)).find((k) => k.kid === header.kid)
+    if (!jwk) return null
     const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
-    return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlBytes(sig), new TextEncoder().encode(`${h}.${p}`))
+    const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlBytes(sig), new TextEncoder().encode(`${h}.${p}`))
+    return ok ? payload : null
   } catch {
-    return false
+    return null
+  }
+}
+
+// Who is asking? Returns a lower-case email, or null.
+// - normal use: the Cloudflare Access login (any email can sign in; each gets its own tasks)
+// - backups: a Google ID token (Apps Script ScriptApp.getIdentityToken()) as "Authorization: Bearer"
+async function identify(request, env) {
+  const team = env.ACCESS_TEAM_DOMAIN
+  const aud = env.ACCESS_AUD
+  const access = request.headers.get('cf-access-jwt-assertion') || readCookie(request, 'CF_Authorization')
+  if (access && team && aud) {
+    const p = await verifyJwt(access, `https://${team}/cdn-cgi/access/certs`, (x) => {
+      const auds = Array.isArray(x.aud) ? x.aud : [x.aud]
+      return auds.includes(aud) && x.iss === `https://${team}`
+    })
+    if (p?.email) return String(p.email).toLowerCase()
+  }
+  const bearer = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)
+  if (bearer) {
+    const p = await verifyJwt(bearer[1], 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
+      ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified,
+    )
+    if (p?.email) return String(p.email).toLowerCase()
+  }
+  if (env.ALLOW_PUBLIC === '1') return (env.OWNER_EMAIL || 'public').toLowerCase()
+  return null
+}
+
+const sha256hex = async (s) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+
+// The owner's data stays at the bucket root (tasks/, images/, trash/); every other user gets u/<hash>/.
+async function prefixFor(email, env) {
+  if (env.OWNER_EMAIL && email === env.OWNER_EMAIL.toLowerCase()) return ''
+  return 'u/' + (await sha256hex(email)).slice(0, 24) + '/'
+}
+
+function scoped(bucket, prefix) {
+  return {
+    get: (k) => bucket.get(prefix + k),
+    put: (k, v, o) => bucket.put(prefix + k, v, o),
+    delete: (k) => bucket.delete(prefix + k),
+    async list(opts = {}) {
+      const page = await bucket.list({ ...opts, prefix: prefix + (opts.prefix || '') })
+      return {
+        truncated: page.truncated,
+        cursor: page.cursor,
+        objects: page.objects.map((o) => ({ key: o.key.slice(prefix.length), size: o.size, customMetadata: o.customMetadata })),
+      }
+    },
   }
 }
 
@@ -232,6 +278,14 @@ async function handleData(path, request, env) {
     const body = await request.json()
     const items = await inlineImages(env, body.items || [])
     const promptItems = await inlineImages(env, body.promptItems || [])
+    if (!env.isOwner) {
+      // other users share the owner's API key: a small daily allowance each
+      const limit = Number(env.GUEST_GRADES_PER_DAY || 10)
+      const key = `meta/grades-${new Date().toISOString().slice(0, 10)}`
+      const used = Number((await (await env.DATA.get(key))?.text()) || 0)
+      if (used >= limit) return json({ error: `Daily grading limit reached (${limit}). Step checks still work.` }, 429)
+      await env.DATA.put(key, String(used + 1))
+    }
     const result = await callCompute(env, '/internal/grade', { task: t, items, promptItems })
     const entry = {
       at: new Date().toISOString(),
@@ -303,23 +357,34 @@ async function handleData(path, request, env) {
 
 export default {
   async fetch(request, env) {
-    if (!(await loggedIn(request, env))) {
-      return new Response('Desq: sign in through Cloudflare Access first.', { status: 403 })
-    }
     const url = new URL(request.url)
     let path = url.pathname
     const BASE = '/desq'
     if (path === BASE) return Response.redirect(url.origin + BASE + '/' + url.search, 301)
     if (path.startsWith(BASE + '/')) path = path.slice(BASE.length)
 
+    const email = await identify(request, env)
+    if (!email) return new Response('Desq: sign in first.', { status: 403 })
+    const prefix = await prefixFor(email, env)
+    const isOwner = prefix === ''
+    // the rest of the code sees only this user's part of the bucket
+    const scopedEnv = { ...env, DATA: scoped(env.DATA, prefix), isOwner }
+
+    if (path === '/api/config') {
+      return json({
+        hasApiKey: Boolean(env.ANTHROPIC_API_KEY),
+        model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+        user: email,
+        isOwner,
+        logoutUrl: env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
+      })
+    }
+
     try {
-      const res = await handleData(path, request, env)
+      const res = await handleData(path, request, scopedEnv)
       if (res) return res
     } catch (e) {
       return json({ error: String(e.message || e) }, 500)
-    }
-    if (path === '/api/config') {
-      return json({ hasApiKey: Boolean(env.ANTHROPIC_API_KEY), model: env.CLAUDE_MODEL || 'claude-sonnet-5-5' })
     }
     // page, styles and editor bundle: static files deployed with the Worker
     if (env.ASSETS && request.method === 'GET' && path !== '/math.svg' && !path.startsWith('/internal/')) {
@@ -328,7 +393,7 @@ export default {
       const res = await env.ASSETS.fetch(new Request(u, request))
       if (res.status !== 404) return res
     }
-    // formula images (MathJax) and anything else come from the container
+    // formula images (MathJax) come from the container
     return compute(env).fetch(request)
   },
 }

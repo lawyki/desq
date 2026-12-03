@@ -488,6 +488,12 @@ async function init() {
   bind()
   setSpace(initialSpace())
   state.config = await api('GET', '/api/config')
+  if (state.config.user && state.config.user !== 'public') {
+    $('#who').innerHTML =
+      `<span title="Your tasks are only visible to you">${esc(state.config.user)}</span>` +
+      (state.config.logoutUrl ? ` · <a href="${esc(state.config.logoutUrl)}">Sign out</a>` : '')
+    $('#who').classList.remove('hidden')
+  }
   $('#model-line').textContent = state.config.hasApiKey
     ? `Grading with ${state.config.model}`
     : 'Grading off: no API key in .env'
