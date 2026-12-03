@@ -330,6 +330,22 @@ async function handleData(path, request, env) {
     })
   }
 
+  // where this user's Google Drive backup goes (set by the "Back up to Google Drive" button)
+  if (path === '/api/drive' && method === 'GET') {
+    const obj = await env.DATA.get('meta/drive.json')
+    return json(obj ? await obj.json() : {})
+  }
+  if (path === '/api/drive' && method === 'PUT') {
+    const body = await request.json()
+    const clean = {
+      folderId: typeof body.folderId === 'string' ? body.folderId.slice(0, 200) : null,
+      folderName: typeof body.folderName === 'string' ? body.folderName.slice(0, 200) : null,
+      lastSync: typeof body.lastSync === 'string' ? body.lastSync.slice(0, 40) : null,
+    }
+    await env.DATA.put('meta/drive.json', JSON.stringify(clean))
+    return json(clean)
+  }
+
   // everything, for copying to a folder (extras/sync-from-cloud.js)
   if (path === '/api/export' && method === 'GET') {
     const tasks = []
@@ -385,6 +401,7 @@ export default {
         user: email,
         isOwner,
         logoutUrl: env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
+        googleClientId: env.GOOGLE_CLIENT_ID || null,
       })
     }
 

@@ -494,12 +494,156 @@ async function init() {
       (state.config.logoutUrl ? ` · <a href="${esc(state.config.logoutUrl)}">Sign out</a>` : '')
     $('#who').classList.remove('hidden')
   }
+  if (state.config.googleClientId) driveInit()
   $('#model-line').textContent = state.config.hasApiKey
     ? `Grading with ${state.config.model}`
     : 'Grading off: no API key in .env'
   await loadTasks()
   const id = location.hash.slice(1)
   if (id && state.tasks.some((t) => t.id === id)) openTask(id)
+}
+
+// ---------------------------------------------------------------- Google Drive backup (cloud version)
+// Copies every task (one .json file each) and pasted image into a "Desq backup" folder in the
+// user's own Drive. Uses the drive.file scope: Desq can only see the files it made itself.
+// The folder can be moved anywhere in Drive afterwards; the backup keeps finding it.
+const drive = { token: null, tokenUntil: 0, settings: {}, syncing: false, client: null }
+const DRIVE_API = 'https://www.googleapis.com/drive/v3'
+const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
+
+function loadGsi() {
+  if (window.google?.accounts?.oauth2) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const sc = document.createElement('script')
+    sc.src = 'https://accounts.google.com/gsi/client'
+    sc.onload = resolve
+    sc.onerror = () => reject(new Error('Could not load Google sign-in'))
+    document.head.appendChild(sc)
+  })
+}
+
+async function driveToken(interactive) {
+  if (drive.token && Date.now() < drive.tokenUntil) return drive.token
+  await loadGsi()
+  return new Promise((resolve, reject) => {
+    drive.client = google.accounts.oauth2.initTokenClient({
+      client_id: state.config.googleClientId,
+      scope: 'https://www.googleapis.com/auth/drive.file',
+      hint: state.config.user || undefined,
+      callback: (r) => {
+        if (r.error) return reject(new Error(r.error))
+        drive.token = r.access_token
+        drive.tokenUntil = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000
+        resolve(drive.token)
+      },
+      error_callback: (e) => reject(new Error(e.type || 'popup closed')),
+    })
+    drive.client.requestAccessToken({ prompt: interactive ? 'consent' : '' })
+  })
+}
+
+async function gd(method, url, body, headers = {}) {
+  const res = await fetch(url, { method, headers: { Authorization: `Bearer ${drive.token}`, ...headers }, body })
+  if (!res.ok) throw new Error(`Drive ${res.status}: ${(await res.text()).slice(0, 200)}`)
+  return res.status === 204 ? null : res.json()
+}
+
+const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+
+async function gdFind(name, parent, folder = false) {
+  const query = [`name='${q(name)}'`, 'trashed=false', parent ? `'${parent}' in parents` : null,
+    folder ? "mimeType='application/vnd.google-apps.folder'" : null].filter(Boolean).join(' and ')
+  const r = await gd('GET', `${DRIVE_API}/files?q=${encodeURIComponent(query)}&fields=files(id,name,size,modifiedTime)&pageSize=10`)
+  return r.files[0] || null
+}
+
+async function gdFolder(name, parent) {
+  const found = await gdFind(name, parent, true)
+  if (found) return found.id
+  const meta = { name, mimeType: 'application/vnd.google-apps.folder', ...(parent ? { parents: [parent] } : {}) }
+  return (await gd('POST', `${DRIVE_API}/files?fields=id`, JSON.stringify(meta), { 'Content-Type': 'application/json' })).id
+}
+
+async function gdPut(name, parent, blob, type, existing) {
+  if (existing) {
+    return gd('PATCH', `${DRIVE_UPLOAD}/files/${existing.id}?uploadType=media&fields=id`, blob, { 'Content-Type': type })
+  }
+  const form = new FormData()
+  form.append('metadata', new Blob([JSON.stringify({ name, parents: [parent] })], { type: 'application/json' }))
+  form.append('file', new Blob([blob], { type }))
+  return gd('POST', `${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id`, form)
+}
+
+async function driveSync(interactive = false) {
+  if (drive.syncing) return
+  drive.syncing = true
+  renderDrive('Syncing…')
+  try {
+    await driveToken(interactive)
+    let folderId = drive.settings.folderId
+    if (folderId) {
+      // still there (not deleted or trashed)?
+      const ok = await gd('GET', `${DRIVE_API}/files/${folderId}?fields=id,trashed`).catch(() => null)
+      if (!ok || ok.trashed) folderId = null
+    }
+    if (!folderId) folderId = await gdFolder('Desq backup', null)
+    const imagesId = await gdFolder('images', folderId)
+    const dump = await api('GET', '/api/export')
+    let changed = 0
+    for (const t of dump.tasks) {
+      const name = `${t.id}.json`
+      const text = JSON.stringify(t, null, 2)
+      const existing = await gdFind(name, folderId)
+      if (existing && Number(existing.size) === new Blob([text]).size) continue
+      await gdPut(name, folderId, text, 'application/json', existing)
+      changed++
+    }
+    for (const img of dump.images) {
+      if (await gdFind(img.name, imagesId)) continue
+      const blob = await (await fetch(`${BASE}/images/${img.name}`)).blob()
+      await gdPut(img.name, imagesId, blob, blob.type || 'image/png', null)
+      changed++
+    }
+    drive.settings = { folderId, folderName: 'Desq backup', lastSync: new Date().toISOString() }
+    await api('PUT', '/api/drive', drive.settings)
+    renderDrive()
+  } catch (e) {
+    renderDrive(interactive ? `Drive: ${e.message}` : 'Drive: sign in again to sync')
+  } finally {
+    drive.syncing = false
+  }
+}
+
+function renderDrive(msg) {
+  const el = $('#drive')
+  el.classList.remove('hidden')
+  if (msg) {
+    el.innerHTML = `${esc(msg)}${msg.startsWith('Drive:') ? ' · <a href="#" data-drive="sync">Retry</a>' : ''}`
+    return
+  }
+  const s = drive.settings
+  if (!s.folderId) {
+    el.innerHTML = '<a href="#" data-drive="connect">Back up to Google Drive</a>'
+    return
+  }
+  const when = s.lastSync ? new Date(s.lastSync).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'
+  el.innerHTML = `<a href="https://drive.google.com/drive/folders/${esc(s.folderId)}" target="_blank" rel="noopener">Drive backup</a> · ${esc(when)} · <a href="#" data-drive="sync">Sync now</a>`
+}
+
+async function driveInit() {
+  drive.settings = await api('GET', '/api/drive').catch(() => ({}))
+  renderDrive()
+  $('#drive').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-drive]')
+    if (!a) return
+    e.preventDefault()
+    driveSync(true)
+  })
+  // after a sync, keep syncing quietly every 5 minutes while the Google sign-in is still valid (about an hour);
+  // the browser only allows the Google window after a click, so a fresh sign-in needs "Sync now"
+  setInterval(() => {
+    if (drive.settings.folderId && drive.token && Date.now() < drive.tokenUntil) driveSync(false)
+  }, 5 * 60 * 1000)
 }
 
 init()
