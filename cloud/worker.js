@@ -86,7 +86,7 @@ async function identify(request, env) {
     )
     if (p?.email) return String(p.email).toLowerCase()
   }
-  if (env.ALLOW_PUBLIC === '1') return (env.OWNER_EMAIL || 'public').toLowerCase()
+  if (env.ALLOW_PUBLIC === '1') return ownerEmails(env)[0] || 'public'
   return null
 }
 
@@ -96,8 +96,15 @@ const sha256hex = async (s) =>
     .join('')
 
 // The owner's data stays at the bucket root (tasks/, images/, trash/); every other user gets u/<hash>/.
+// OWNER_EMAIL may list several addresses (comma-separated) that all open the owner's notebook.
+const ownerEmails = (env) =>
+  String(env.OWNER_EMAIL || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+
 async function prefixFor(email, env) {
-  if (env.OWNER_EMAIL && email === env.OWNER_EMAIL.toLowerCase()) return ''
+  if (ownerEmails(env).includes(email)) return ''
   return 'u/' + (await sha256hex(email)).slice(0, 24) + '/'
 }
 

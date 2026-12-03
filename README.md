@@ -90,7 +90,7 @@ To use Desq without keeping your own computer on, run it on Cloudflare: a Worker
 2. Create the Worker from this repository (Workers & Pages → Create → Import a repository). Workers Builds builds the container image for you, so you do not need Docker. Build command: `npm ci`, deploy command: `npx wrangler deploy`.
 3. Add a custom domain to the Worker (Settings → Domains & Routes), for example `desq.example.com`.
 4. Put a self-hosted Cloudflare Access application on that domain. Allow only your email for a private notebook, or "Everyone" to let anyone sign in with their own email.
-5. In the Worker's settings, add the variables `ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`), `ACCESS_AUD` (the Access application's Audience tag) and `OWNER_EMAIL` (your sign-in email), optionally `CLAUDE_MODEL`, `GRADING_LANGUAGE` and `GUEST_GRADES_PER_DAY` (default 10), and the secret `ANTHROPIC_API_KEY`.
+5. In the Worker's settings, add the variables `ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`), `ACCESS_AUD` (the Access application's Audience tag) and `OWNER_EMAIL` (your sign-in email; several, comma-separated, all open the same notebook), optionally `CLAUDE_MODEL`, `GRADING_LANGUAGE` and `GUEST_GRADES_PER_DAY` (default 10), and the secret `ANTHROPIC_API_KEY`.
 
 Every signed-in email gets its own notebook: the owner's tasks live at the bucket root, everyone else's under `u/<hash>/`, and nobody can see another person's tasks. Other users grade with your API key, limited to `GUEST_GRADES_PER_DAY` gradings a day each. The Worker checks the Access login itself and refuses every request without one. Deleted tasks go to `trash/`.
 
