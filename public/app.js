@@ -510,6 +510,17 @@ async function openTask(id) {
   $('#save-state').textContent = `Saved ${fmtDate(t.updatedAt)}`
   location.hash = id
   renderList()
+  // on a phone the task gets the screen; "Tasks" brings the list back
+  if (isPhone()) setSidebar(false)
+}
+
+// ---------------------------------------------------------------- phone: the sidebar folds up to its top row
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches
+function setSidebar(open) {
+  document.body.classList.toggle('sidebar-collapsed', !open)
+  const b = $('#sidebar-toggle')
+  b.setAttribute('aria-expanded', String(open))
+  b.textContent = open ? 'Hide tasks' : `Tasks (${state.tasks.filter((t) => spaceOf(t.subject) === state.space).length})`
 }
 
 function scheduleSave() {
@@ -884,6 +895,7 @@ function closeTask() {
   state.current = null
   state.dirty = false
   renderConflict()
+  if (isPhone()) setSidebar(true)
   $('#editor-view').classList.add('hidden')
   $('#results').classList.add('hidden')
   $('#empty').classList.remove('hidden')
@@ -891,6 +903,7 @@ function closeTask() {
 }
 
 function bind() {
+  $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = newTask
   $('#new-task-2').onclick = newTask
   $('#task-list').onclick = (e) => {
