@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "The browser code is ES modules; this tells Node (npm test) the same. Not copied to the cloud assets."
+}

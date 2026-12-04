@@ -7,7 +7,8 @@ const ROOT = path.join(__dirname, '..')
 const OUT = path.join(ROOT, '.cloud-assets')
 
 fs.rmSync(OUT, { recursive: true, force: true })
-fs.cpSync(path.join(ROOT, 'public'), OUT, { recursive: true })
+// public/package.json only tells Node (npm test) that the browser code is ES modules
+fs.cpSync(path.join(ROOT, 'public'), OUT, { recursive: true, filter: (src) => src !== path.join(ROOT, 'public', 'package.json') })
 fs.mkdirSync(path.join(OUT, 'vendor'), { recursive: true })
 fs.copyFileSync(
   require.resolve('rich-text-editor/dist/rich-text-editor-bundle.js'),
