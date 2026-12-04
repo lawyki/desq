@@ -37,6 +37,8 @@ Desq/
   data/           <id>.json, the full task JSON, written one-way (replaces "Desq backup")
 ```
 
+With task sets (`docs/roadmap-sets-polish-lean.md`, part A), a set becomes a subfolder named after it, e.g. `Mathematics/MAA02 · polynomial inequalities/`, and also holds a `_set.md` with the set's title, course, description and task order. Ungrouped tasks stay directly in the subject folder. Moving a file between set folders in Drive moves the task between sets. Multi-part tasks use `## a) Task (EN)`, `## a) Answer` and so on.
+
 `<id8>` is the first 8 characters of the task id. It keeps names unique, and the file is matched by Drive file ID anyway, so the user may rename or move files inside `Desq/` freely.
 
 Scope note: under `drive.file`, Desq can read and write the files and folders it created, and Drive file IDs survive edits, renames and moves. So `Desq/` and everything Desq wrote in it stays reachable. `Inbox/` files are created by the user, so reading them needs `drive.readonly`. That is already granted when the user has used Open from Drive; otherwise ask for it the first time the Inbox has to be read.
