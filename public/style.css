@@ -211,3 +211,11 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
 .drive-status { font-size: 13px; padding-top: 8px; border-top: 1px solid var(--line); min-height: 26px; }
 .drive-status a { color: var(--accent); }
 #drive-open { margin-top: -4px; }
+
+/* Drive sync: sidebar status lines wrap; the conflict banner on top of a task */
+#drive { white-space: normal; }
+#drive > div + div { margin-top: 3px; }
+.drive-pick { display: flex; justify-content: flex-end; padding-top: 10px; }
+.drive-conflict { background: var(--warn-soft); color: var(--warn); border: 1px solid #ecd9a8; border-radius: var(--radius); padding: 8px 12px; margin-bottom: 12px; font-size: 13.5px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.drive-conflict a { color: inherit; font-weight: 600; }
+.drive-conflict .btn { margin-left: auto; }

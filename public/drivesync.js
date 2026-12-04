@@ -229,6 +229,8 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
   const root = state.folderId ? await drive.get(state.folderId) : null
   if (!root || root.trashed) {
     report.problems.push({ kind: 'root', message: root ? 'The Desq folder is in the Drive trash' : 'The Desq folder is no longer in Drive', link: root ? 'https://drive.google.com/drive/trash' : null })
+    state.problems = report.problems
+    await desq.saveState(state)
     return { state, report }
   }
 

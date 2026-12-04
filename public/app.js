@@ -408,6 +408,7 @@ function initialSpace() {
 async function loadTasks() {
   state.tasks = await store.list()
   renderList()
+  if (drive.sync) renderDrive() // the conflict count comes from the task list
 }
 
 function renderList() {
@@ -472,6 +473,7 @@ async function openTask(id) {
   await flushSave()
   const t = await store.get(id)
   state.current = t
+  renderConflict()
   state.promptHtml = t.promptHtml || ''
   state.promptHtmlFi = t.promptHtmlFi || ''
   state.answerHtml = t.answerHtml || ''
@@ -546,6 +548,7 @@ async function flushSave() {
     const row = state.tasks.find((t) => t.id === state.current.id)
     if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, updatedAt: r.updatedAt })
     renderList()
+    driveChanged()
   } catch (e) {
     state.dirty = true
     $('#save-state').textContent = 'Save failed: ' + e.message
@@ -620,6 +623,7 @@ async function translateIfNeeded() {
   try {
     const r = await store.translate(t.id, from)
     Object.assign(t, { promptFiSourceHash: r.promptFiSourceHash, promptFiHash: r.promptFiHash })
+    if (!r.stale) driveChanged()
     if (r.stale) state.pendingFrom = from
     else if (state.current === t) {
       const targetNow = target === 'fi' ? state.promptHtmlFi : state.promptHtml
@@ -725,6 +729,7 @@ async function runCheck({ quiet } = {}) {
   try {
     const check = await store.check(state.current.id, items)
     state.current.lastCheck = check
+    driveChanged()
     renderSteps(check)
     if (!quiet) setTab('steps')
     const row = state.tasks.find((t) => t.id === state.current.id)
@@ -843,6 +848,7 @@ async function runGrade() {
     const promptItems = extractItems(state.promptHtml)
     const entry = await store.grade(state.current.id, items, promptItems)
     state.current.gradings = [...(state.current.gradings || []), entry]
+    driveChanged()
     renderGrade(entry)
     renderHistory()
     const row = state.tasks.find((t) => t.id === state.current.id)
@@ -868,6 +874,7 @@ async function newTask() {
   await flushSave()
   const subject = state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject
   const t = await store.create({ title: 'Untitled task', subject })
+  driveChanged()
   await loadTasks()
   await openTask(t.id)
   $('#title').select()
@@ -876,6 +883,7 @@ async function newTask() {
 function closeTask() {
   state.current = null
   state.dirty = false
+  renderConflict()
   $('#editor-view').classList.add('hidden')
   $('#results').classList.add('hidden')
   $('#empty').classList.remove('hidden')
@@ -934,6 +942,7 @@ function bind() {
     await store.remove(state.current.id)
     closeTask()
     loadTasks()
+    driveChanged()
   }
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
@@ -996,13 +1005,18 @@ async function init() {
   if (id && state.tasks.some((t) => t.id === id)) openTask(id)
 }
 
-// ---------------------------------------------------------------- Google Drive backup (cloud version)
-// Copies every task (one .json file each) and pasted image into a "Desq backup" folder in the
-// user's own Drive. Uses the drive.file scope: Desq can only see the files it made itself.
-// The folder can be moved anywhere in Drive afterwards; the backup keeps finding it.
-const drive = { token: null, tokenUntil: 0, settings: {}, syncing: false, client: null }
+// ---------------------------------------------------------------- Google Drive sync (cloud version)
+// Two-way sync with a "Desq" folder in the user's own Drive (docs/drive-two-way-sync.md): one Markdown file per
+// task, edited on either side; new files in Desq/Inbox become tasks. It runs here in the open tab, 20 s after a
+// save, every 5 minutes while the Google permission lasts (about an hour) and on "Sync now". The pass itself is in
+// drivesync.js. Uses the drive.file scope (Desq sees only what it made) and, for the Inbox, drive.readonly.
+const drive = {
+  token: null, tokenUntil: 0, canRead: false, client: null,
+  sync: null, // meta/drive-sync.json
+  oldBackup: null, // meta/drive.json of the old one-way "Desq backup", if there was one
+  syncing: false, again: false, timer: null, report: null, error: null, needSignIn: false, notices: [],
+}
 const DRIVE_API = 'https://www.googleapis.com/drive/v3'
-const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 
 let gsiLoading = null
 function loadGsi() {
@@ -1020,12 +1034,14 @@ function loadGsi() {
   }))
 }
 
-// read: also the read-only permission for "Open from Drive" (the backup itself only needs drive.file)
-async function driveToken(interactive, read = false) {
-  if (drive.token && Date.now() < drive.tokenUntil && (!read || drive.canRead)) return drive.token
+// read: the read-only permission is required (Open from Drive, "Inbox: allow reading");
+// wantRead: ask for it too, but go on without it if the user leaves it out (setting up the sync)
+async function driveToken(interactive, read = false, { wantRead = false } = {}) {
+  if (drive.token && Date.now() < drive.tokenUntil && (!read || drive.canRead) && (!wantRead || drive.canRead)) return drive.token
   if (!interactive && read && !drive.canRead) throw new Error('sign in to Google Drive again')
+  if (!interactive && (!drive.token || Date.now() >= drive.tokenUntil)) throw new Error('sign in to Google Drive again')
   await loadGsi()
-  const scopes = ['https://www.googleapis.com/auth/drive.file', ...(read || drive.canRead ? [DRIVE_READ] : [])]
+  const scopes = ['https://www.googleapis.com/auth/drive.file', ...(read || wantRead || drive.canRead ? [DRIVE_READ] : [])]
   return new Promise((resolve, reject) => {
     drive.client = google.accounts.oauth2.initTokenClient({
       client_id: state.config.googleClientId,
@@ -1036,6 +1052,7 @@ async function driveToken(interactive, read = false) {
         drive.token = r.access_token
         drive.tokenUntil = Date.now() + (Number(r.expires_in || 3600) - 60) * 1000
         drive.canRead = google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_READ)
+        drive.needSignIn = false
         if (read && !drive.canRead) return reject(new Error('access_denied'))
         resolve(drive.token)
       },
@@ -1045,6 +1062,8 @@ async function driveToken(interactive, read = false) {
   })
 }
 
+const driveTokenValid = () => Boolean(drive.token && Date.now() < drive.tokenUntil)
+
 async function gd(method, url, body, headers = {}) {
   const res = await fetch(url, { method, headers: { Authorization: `Bearer ${drive.token}`, ...headers }, body })
   if (!res.ok) throw new Error(`Drive ${res.status}: ${(await res.text()).slice(0, 200)}`)
@@ -1053,99 +1072,320 @@ async function gd(method, url, body, headers = {}) {
 
 const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 
-async function gdFind(name, parent, folder = false) {
-  const query = [`name='${q(name)}'`, 'trashed=false', parent ? `'${parent}' in parents` : null,
-    folder ? "mimeType='application/vnd.google-apps.folder'" : null].filter(Boolean).join(' and ')
-  const r = await gd('GET', `${DRIVE_API}/files?q=${encodeURIComponent(query)}&fields=files(id,name,size,modifiedTime)&pageSize=10`)
-  return r.files[0] || null
-}
+// the sync code is loaded only when it is used
+let syncModule = null
+const loadSync = () => (syncModule ||= import('./drivesync.js').catch((e) => {
+  syncModule = null
+  throw e
+}))
 
-async function gdFolder(name, parent) {
-  const found = await gdFind(name, parent, true)
-  if (found) return found.id
-  const meta = { name, mimeType: 'application/vnd.google-apps.folder', ...(parent ? { parents: [parent] } : {}) }
-  return (await gd('POST', `${DRIVE_API}/files?fields=id`, JSON.stringify(meta), { 'Content-Type': 'application/json' })).id
-}
+const driveClientNow = (sync) => sync.driveClient((...a) => fetch(...a), () => drive.token)
 
-async function gdPut(name, parent, blob, type, existing) {
-  if (existing) {
-    return gd('PATCH', `${DRIVE_UPLOAD}/files/${existing.id}?uploadType=media&fields=id`, blob, { 'Content-Type': type })
+// the open task, updated from a Drive edit: the editors show the new text before it is saved,
+// so whatever is typed next already includes it
+function applyToEditor(fields) {
+  const t = state.current
+  Object.assign(t, fields)
+  if ('title' in fields) $('#title').value = t.title
+  if ('subject' in fields) {
+    $('#subject').value = t.subject
+    if (spaceOf(t.subject) !== state.space) setSpace(spaceOf(t.subject), { keepFilter: true })
   }
-  const form = new FormData()
-  form.append('metadata', new Blob([JSON.stringify({ name, parents: [parent] })], { type: 'application/json' }))
-  form.append('file', new Blob([blob], { type }))
-  return gd('POST', `${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id`, form)
+  if ('source' in fields) $('#source').value = t.source
+  if ('maxPoints' in fields) $('#max-points').value = t.maxPoints
+  if ('guidelines' in fields) {
+    $('#guidelines').value = t.guidelines
+    if (t.guidelines) $('#guidelines-block').open = true
+  }
+  if ('promptHtml' in fields) {
+    state.promptHtml = state.saved.en = t.promptHtml
+    mountPrompt('en')
+  }
+  if ('promptHtmlFi' in fields) {
+    state.promptHtmlFi = state.saved.fi = t.promptHtmlFi
+    mountPrompt('fi')
+  }
+  if ('answerHtml' in fields) {
+    state.answerHtml = t.answerHtml
+    state.answerText = t.answerText || ''
+    mountEditor('answer-host', t.answerHtml, (a) => {
+      state.answerHtml = a.answerHtml
+      state.answerText = a.answerText
+      scheduleSave()
+    })
+  }
+  if ('promptHtml' in fields || 'promptHtmlFi' in fields) scheduleTranslate(1000)
 }
 
-async function driveSync(interactive = false) {
-  if (drive.syncing) return
-  drive.syncing = true
-  renderDrive('Syncing…')
-  try {
-    await driveToken(interactive)
-    let folderId = drive.settings.folderId
-    if (folderId) {
-      // still there (not deleted or trashed)?
-      const ok = await gd('GET', `${DRIVE_API}/files/${folderId}?fields=id,trashed`).catch(() => null)
-      if (!ok || ok.trashed) folderId = null
-    }
-    if (!folderId) folderId = await gdFolder('Desq backup', null)
-    const imagesId = await gdFolder('images', folderId)
-    const dump = await api('GET', '/api/export')
-    let changed = 0
-    for (const t of dump.tasks) {
-      const name = `${t.id}.json`
-      const text = JSON.stringify(t, null, 2)
-      const existing = await gdFind(name, folderId)
-      if (existing && Number(existing.size) === new Blob([text]).size) continue
-      await gdPut(name, folderId, text, 'application/json', existing)
-      changed++
-    }
-    for (const img of dump.images) {
-      if (await gdFind(img.name, imagesId)) continue
-      const blob = await (await fetch(`${BASE}/images/${img.name}`, { headers: auth.token() ? { Authorization: 'Bearer ' + auth.token() } : {} })).blob()
-      await gdPut(img.name, imagesId, blob, blob.type || 'image/png', null)
-      changed++
-    }
-    drive.settings = { folderId, folderName: 'Desq backup', lastSync: new Date().toISOString() }
-    await api('PUT', '/api/drive', drive.settings)
+// Desq as the sync pass sees it (drivesync.js)
+function desqForSync() {
+  return {
+    exportAll: () => api('GET', '/api/export'),
+    async updateTask(id, fields) {
+      const open = state.current?.id === id
+      if (open && state.dirty) return { skipped: true } // being typed in: the next pass treats it as a conflict
+      if (open) applyToEditor(fields)
+      const r = await api('PUT', `/api/tasks/${id}`, fields)
+      if (state.current?.id === id) {
+        state.current.updatedAt = r.updatedAt
+        $('#save-state').textContent = `Updated from Drive ${fmtDate(r.updatedAt)}`
+      }
+      return r
+    },
+    async deleteTask(id) {
+      if (state.current?.id === id && state.dirty) return { skipped: true }
+      const r = await api('DELETE', `/api/tasks/${id}`)
+      if (state.current?.id === id) closeTask()
+      return r
+    },
+    async setConflict(id, conflict) {
+      const r = await api('PUT', `/api/tasks/${id}/drive-conflict`, conflict)
+      if (state.current?.id === id) {
+        state.current.driveConflict = r.driveConflict
+        renderConflict()
+      }
+      return r
+    },
+    async createTask(body) {
+      const { answerHtml, answerText, ...rest } = body
+      const t = await api('POST', '/api/tasks', rest)
+      if (answerHtml) await api('PUT', `/api/tasks/${t.id}`, { answerHtml, answerText })
+      return t
+    },
+    driveImport: (body) => api('POST', '/api/drive-import', body),
+    async uploadImage(bytes, type) {
+      const headers = { 'Content-Type': type }
+      if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
+      const res = await fetch(BASE + '/api/images', { method: 'POST', headers, body: bytes })
+      if (!res.ok) throw new Error(`image upload ${res.status}`)
+      return res.json()
+    },
+    async image(name) {
+      const res = await fetch(`${BASE}/images/${name}`, { headers: auth.token() ? { Authorization: 'Bearer ' + auth.token() } : {} })
+      if (!res.ok) throw new Error(`image ${name}: ${res.status}`)
+      return res.blob()
+    },
+    saveState: (s) => api('PUT', '/api/drive/sync-state', s),
+  }
+}
+
+// a pass a little later (after a save: 20 s, so a burst of edits is one pass)
+function schedulePass(delay = 20_000) {
+  if (!drive.sync?.folderId) return
+  clearTimeout(drive.timer)
+  drive.timer = setTimeout(() => runPass(), delay)
+}
+// something changed in this notebook: Drive follows
+const driveChanged = () => schedulePass()
+
+async function runPass({ interactive = false } = {}) {
+  if (!drive.sync?.folderId) return
+  if (drive.syncing) {
+    drive.again = true
+    return
+  }
+  if (!interactive && !driveTokenValid()) {
+    // the browser opens the Google window only after a click
+    drive.needSignIn = true
     renderDrive()
+    return
+  }
+  drive.syncing = true
+  renderDrive()
+  try {
+    await driveToken(interactive) // first, while the click still counts for the Google window
+    await flushSave()
+    const sync = await loadSync()
+    const pass = async () => {
+      // the latest state: another tab or device may have synced since
+      const saved = await api('GET', '/api/drive/sync-state')
+      if (!saved.folderId) return { state: saved, report: null }
+      return sync.syncPass({ drive: driveClientNow(sync), desq: desqForSync(), state: saved, canRead: drive.canRead })
+    }
+    // one pass at a time across this browser's tabs
+    const r = navigator.locks ? await navigator.locks.request('desq-drive-sync', pass) : await pass()
+    drive.sync = r.state
+    drive.report = r.report
+    drive.error = null
+    if (r.report) await afterPass(r.report)
   } catch (e) {
-    renderDrive(interactive ? `Drive: ${e.message}` : 'Drive: sign in again to sync')
+    if (/sign in to Google Drive again|Drive 401|popup|access_denied/.test(e.message)) {
+      drive.needSignIn = true
+      if (/Drive 401/.test(e.message)) drive.token = null
+    } else drive.error = e.message
   } finally {
     drive.syncing = false
+    renderDrive()
+    if (drive.again) {
+      drive.again = false
+      schedulePass(2000)
+    }
   }
 }
+
+async function afterPass(report) {
+  if (report.changedTasks.length || report.inbox.created || report.conflicts.length) await loadTasks()
+  // tasks made from Inbox files get their own file in Drive
+  if (report.inbox.created) schedulePass(3000)
+  if (drive.oldBackup?.folderId && !drive.sync.oldBackupNoticeShown && drive.sync.lastSync) {
+    drive.notices.push('Synced. The old “Desq backup” folder in your Drive is no longer updated; you can remove it by hand.')
+    drive.sync.oldBackupNoticeShown = true
+    api('PUT', '/api/drive/sync-state', drive.sync).catch(() => {})
+  }
+}
+
+// "Sync with Google Drive": the Desq folder goes into a folder the user picks (default My Drive)
+async function driveSetup() {
+  try {
+    await driveToken(true, false, { wantRead: true })
+  } catch (e) {
+    drive.error = /access_denied|popup/.test(e.message) ? 'Google Drive permission not given' : e.message
+    renderDrive()
+    return
+  }
+  // without the read permission Desq cannot list folders: straight to My Drive
+  if (drive.canRead) openDriveBrowser({ pick: true })
+  else await createSyncFolder(null, 'My Drive')
+}
+
+async function createSyncFolder(parentId, parentName) {
+  drive.syncing = true
+  drive.error = null
+  renderDrive('Setting up the Desq folder…')
+  try {
+    const sync = await loadSync()
+    const { state: s, fellBack } = await sync.setupFolder({ drive: driveClientNow(sync), parentId })
+    s.parentName = fellBack ? 'My Drive' : parentName || 'My Drive'
+    await api('PUT', '/api/drive/sync-state', s)
+    drive.sync = s
+    if (fellBack) {
+      drive.notices.push(`Google Drive did not let Desq make a folder in “${parentName}”, so the Desq folder is in My Drive. You can move it anywhere in Drive; syncing keeps working.`)
+    }
+  } catch (e) {
+    drive.error = e.message
+    return
+  } finally {
+    drive.syncing = false
+    renderDrive()
+  }
+  await runPass()
+}
+
+const timeShort = (iso) => {
+  const d = new Date(iso)
+  const today = new Date().toDateString() === d.toDateString()
+  return today
+    ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
 function renderDrive(msg) {
   const el = $('#drive')
   el.classList.remove('hidden')
-  if (msg) {
-    el.innerHTML = `${esc(msg)}${msg.startsWith('Drive:') ? ' · <a href="#" data-drive="sync">Retry</a>' : ''}`
+  if (msg || drive.syncing) {
+    el.innerHTML = esc(msg || 'Syncing…')
     return
   }
-  const s = drive.settings
+  const s = drive.sync || {}
+  const lines = []
   if (!s.folderId) {
-    el.innerHTML = '<a href="#" data-drive="connect">Back up to Google Drive</a>'
-    return
+    lines.push('<a href="#" data-drive="setup">Sync with Google Drive</a>')
+  } else {
+    const rootProblem = (s.problems || []).find((p) => p.kind === 'root')
+    if (rootProblem) {
+      lines.push(`Drive: <a href="${esc(rootProblem.link || folderUrl(s.folderId))}" target="_blank" rel="noopener">${esc(rootProblem.message)}</a> · <a href="#" data-drive="sync">Sync now</a> · <a href="#" data-drive="restart">Start again</a>`)
+    } else {
+      lines.push(`Drive · ${s.lastSync ? `synced ${esc(timeShort(s.lastSync))}` : 'not synced yet'} · <a href="#" data-drive="sync">Sync now</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>`)
+    }
+    const problems = []
+    if (drive.needSignIn) problems.push('<a href="#" data-drive="sync">Drive: sign in again</a>')
+    const conflicts = state.tasks.filter((t) => t.driveConflict)
+    if (conflicts.length) problems.push(`<a href="#" data-drive="conflict" title="${esc(conflicts.map((t) => t.title).join(', '))}">${plural(conflicts.length, 'conflict', 'conflicts')}</a>`)
+    const unreadable = s.unreadable || []
+    if (unreadable.length) {
+      problems.push(`<a href="${esc(unreadable[0].link)}" target="_blank" rel="noopener" title="${esc(unreadable.map((u) => `${u.name}: ${u.error}`).join('\n'))}">${plural(unreadable.length, 'file', 'files')} unreadable</a>`)
+    }
+    const inboxErrors = s.inboxErrors || []
+    if (inboxErrors.length) {
+      problems.push(`<a href="${esc(inboxErrors[0].link)}" target="_blank" rel="noopener" title="${esc(inboxErrors.map((u) => `${u.name}: ${u.error}`).join('\n'))}">${plural(inboxErrors.length, 'Inbox file', 'Inbox files')} not read</a>`)
+    }
+    for (const p of (s.problems || []).filter((p) => p.kind !== 'root')) {
+      problems.push(`<a href="${esc(p.link || folderUrl(s.folderId))}" target="_blank" rel="noopener">${esc(p.message)}</a>`)
+    }
+    if (drive.report?.needsRead && !drive.canRead) problems.push('<a href="#" data-drive="allow-read" title="Desq needs the read-only Drive permission to read files you put in Desq/Inbox">Inbox: allow reading</a>')
+    if (problems.length) lines.push(problems.join(' · '))
   }
-  const when = s.lastSync ? new Date(s.lastSync).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'
-  el.innerHTML = `<a href="https://drive.google.com/drive/folders/${esc(s.folderId)}" target="_blank" rel="noopener">Drive backup</a> · ${esc(when)} · <a href="#" data-drive="sync">Sync now</a>`
+  if (drive.error) lines.push(`Drive: ${esc(drive.error)}`)
+  drive.notices.forEach((n, i) => lines.push(`${esc(n)} <a href="#" data-drive="notice-ok" data-i="${i}">OK</a>`))
+  el.innerHTML = lines.map((l) => `<div>${l}</div>`).join('')
+}
+
+const folderUrl = (id) => `https://drive.google.com/drive/folders/${id}`
+
+// the banner on a task that was edited in Drive and in Desq between two passes
+function renderConflict() {
+  const el = $('#drive-conflict')
+  const c = state.current?.driveConflict
+  el.classList.toggle('hidden', !c)
+  if (!c) return
+  el.innerHTML = `Edited in Drive and in Desq at the same time; the Drive version was saved as a copy <a href="https://drive.google.com/file/d/${esc(c.fileId)}/view" target="_blank" rel="noopener">Open the Drive copy</a> <button class="btn small" id="conflict-dismiss">Dismiss</button>`
+  $('#conflict-dismiss').onclick = async () => {
+    const t = state.current
+    try {
+      await api('PUT', `/api/tasks/${t.id}/drive-conflict`, null)
+      delete t.driveConflict
+      const row = state.tasks.find((x) => x.id === t.id)
+      if (row) delete row.driveConflict
+      renderConflict()
+      renderDrive()
+    } catch (e) {
+      el.insertAdjacentText('beforeend', ' ' + e.message)
+    }
+  }
 }
 
 async function driveInit() {
-  drive.settings = await api('GET', '/api/drive').catch(() => ({}))
+  const [s, old] = await Promise.all([api('GET', '/api/drive/sync-state').catch(() => ({})), api('GET', '/api/drive').catch(() => ({}))])
+  drive.sync = s
+  drive.oldBackup = old
   renderDrive()
-  $('#drive').addEventListener('click', (e) => {
+  // ready before the first click: the browser lets the Google window open only right after a click
+  loadGsi().catch(() => {})
+  // set up: a first pass (without a valid Google permission it only shows "Drive: sign in again")
+  if (s.folderId) runPass()
+  $('#drive').addEventListener('click', async (e) => {
     const a = e.target.closest('a[data-drive]')
     if (!a) return
     e.preventDefault()
-    driveSync(true)
+    const what = a.dataset.drive
+    if (what === 'setup') driveSetup()
+    else if (what === 'sync') runPass({ interactive: true })
+    else if (what === 'allow-read') {
+      try {
+        await driveToken(true, true)
+        runPass()
+      } catch {
+        drive.error = 'the read permission was not given; files in Desq/Inbox are not read'
+        renderDrive()
+      }
+    } else if (what === 'conflict') {
+      const t = state.tasks.find((x) => x.driveConflict)
+      if (t) openTask(t.id)
+    } else if (what === 'restart') {
+      if (!confirm('Make a new Desq folder in Google Drive and fill it again? The old folder is left as it is.')) return
+      const keep = { inboxDone: drive.sync?.inboxDone || {}, oldBackupNoticeShown: drive.sync?.oldBackupNoticeShown }
+      await api('PUT', '/api/drive/sync-state', keep)
+      drive.sync = keep
+      driveSetup()
+    } else if (what === 'notice-ok') {
+      drive.notices.splice(Number(a.dataset.i), 1)
+      renderDrive()
+    }
   })
-  // after a sync, keep syncing quietly every 5 minutes while the Google sign-in is still valid (about an hour);
-  // the browser only allows the Google window after a click, so a fresh sign-in needs "Sync now"
+  // keep syncing quietly every 5 minutes while the Google permission is still valid (about an hour)
   setInterval(() => {
-    if (drive.settings.folderId && drive.token && Date.now() < drive.tokenUntil) driveSync(false)
+    if (drive.sync?.folderId && driveTokenValid()) runPass()
   }, 5 * 60 * 1000)
 }
 
@@ -1165,9 +1405,21 @@ const READABLE = {
 const FOLDER = 'application/vnd.google-apps.folder'
 const isTextFile = (f) => /^text\//.test(f.mimeType) || /\.(txt|md|tex|csv)$/i.test(f.name)
 const fileKind = (f) => (f.mimeType === FOLDER ? 'folder' : READABLE[f.mimeType] || (isTextFile(f) ? 'text' : null))
-const browser = { path: [], busy: false }
+// pick: choosing where the Desq sync folder goes (folders only, its own path, starts at My Drive)
+const browser = { path: [], pickPath: [], busy: false, pick: false }
+const browserPath = () => (browser.pick ? browser.pickPath : browser.path)
+const BROWSER_TEXT = {
+  open: ['Open from Google Drive', 'Pick a file (PDF, Google Doc, Word, text, LaTeX or image). Its tasks become separate Desq tasks that link back to the file; answers in the file become the marking guidelines.'],
+  pick: ['Where should the Desq folder go?', 'Desq makes a folder “Desq” here, with one Markdown file per task that you can edit in Drive. You can move the folder anywhere later.'],
+}
 
-async function openDriveBrowser() {
+async function openDriveBrowser({ pick = false } = {}) {
+  browser.pick = pick
+  const [title, help] = BROWSER_TEXT[pick ? 'pick' : 'open']
+  $('#drive-browser-title').textContent = title
+  $('#drive-browser').setAttribute('aria-label', title)
+  $('#drive-browser-help').textContent = help
+  $('#drive-pick').classList.toggle('hidden', !pick)
   $('#drive-browser').classList.remove('hidden')
   setBrowserStatus('Connecting to Google Drive…')
   try {
@@ -1176,7 +1428,8 @@ async function openDriveBrowser() {
     setBrowserStatus(`Google Drive: ${e.message}. ${/access_denied/.test(e.message) ? 'The read permission was not given.' : ''}`)
     return
   }
-  if (!browser.path.length) browser.path = await startFolder()
+  if (pick) browser.pickPath = [{ id: 'root', name: 'My Drive' }]
+  else if (!browser.path.length) browser.path = await startFolder()
   await renderBrowser()
 }
 
@@ -1204,12 +1457,15 @@ async function startFolder() {
 }
 
 async function renderBrowser() {
-  const here = browser.path.at(-1)
-  try {
-    localStorage.setItem('desq-drive-path', JSON.stringify(browser.path))
-  } catch {}
-  $('#drive-crumbs').innerHTML = browser.path
-    .map((p, i) => (i === browser.path.length - 1 ? `<span>${esc(p.name)}</span>` : `<a href="#" data-crumb="${i}">${esc(p.name)}</a>`))
+  const path = browserPath()
+  const here = path.at(-1)
+  if (!browser.pick) {
+    try {
+      localStorage.setItem('desq-drive-path', JSON.stringify(browser.path))
+    } catch {}
+  }
+  $('#drive-crumbs').innerHTML = path
+    .map((p, i) => (i === path.length - 1 ? `<span>${esc(p.name)}</span>` : `<a href="#" data-crumb="${i}">${esc(p.name)}</a>`))
     .join(' › ')
   $('#drive-list').innerHTML = '<li class="muted">Loading…</li>'
   setBrowserStatus('')
@@ -1217,7 +1473,7 @@ async function renderBrowser() {
   try {
     let pageToken = ''
     do {
-      const r = await gd('GET', `${DRIVE_API}/files?q=${encodeURIComponent(`'${here.id}' in parents and trashed=false`)}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=folder,name&pageSize=200${pageToken ? '&pageToken=' + pageToken : ''}`)
+      const r = await gd('GET', `${DRIVE_API}/files?q=${encodeURIComponent(`'${here.id}' in parents and trashed=false${browser.pick ? ` and mimeType='${FOLDER}'` : ''}`)}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=folder,name&pageSize=200${pageToken ? '&pageToken=' + pageToken : ''}`)
       files.push(...r.files)
       pageToken = r.nextPageToken || ''
     } while (pageToken && files.length < 1000)
@@ -1241,7 +1497,7 @@ async function renderBrowser() {
           ${kind ? `<button class="btn small" data-import="${esc(f.id)}">${n ? 'Check for new tasks' : 'Make tasks'}</button>` : '<span class="muted small">not readable</span>'}
         </li>`
       })
-      .join('') || '<li class="muted">This folder is empty.</li>'
+      .join('') || `<li class="muted">${browser.pick ? 'No folders in here.' : 'This folder is empty.'}</li>`
   browser.files = Object.fromEntries(files.map((f) => [f.id, f]))
 }
 
@@ -1319,6 +1575,7 @@ async function importDriveFile(id) {
     setBrowserStatus(`Finding the tasks in “${esc(f.name)}”… (this can take a minute)`)
     const r = await api('POST', '/api/drive-import', body)
     await loadTasks()
+    driveChanged()
     if (!r.found) setBrowserStatus(`No tasks found in “${esc(f.name)}”.`)
     else if (!r.created.length) setBrowserStatus(`All ${r.found} tasks of “${esc(f.name)}” are already in Desq.`)
     else {
@@ -1340,8 +1597,13 @@ async function importDriveFile(id) {
 
 function bindDriveBrowser() {
   $('#drive-open').classList.remove('hidden')
-  $('#drive-open').onclick = openDriveBrowser
+  $('#drive-open').onclick = () => openDriveBrowser()
   $('#drive-close').onclick = closeDriveBrowser
+  $('#drive-pick-here').onclick = () => {
+    const here = browser.pickPath.at(-1)
+    closeDriveBrowser()
+    createSyncFolder(here.id === 'root' ? null : here.id, here.name)
+  }
   $('#drive-browser').addEventListener('click', async (e) => {
     if (e.target.id === 'drive-browser') return closeDriveBrowser()
     const crumb = e.target.closest('[data-crumb]')
@@ -1350,12 +1612,14 @@ function bindDriveBrowser() {
     const open = e.target.closest('[data-open]')
     if (crumb) {
       e.preventDefault()
-      browser.path = browser.path.slice(0, Number(crumb.dataset.crumb) + 1)
+      const path = browserPath().slice(0, Number(crumb.dataset.crumb) + 1)
+      if (browser.pick) browser.pickPath = path
+      else browser.path = path
       renderBrowser()
     } else if (imp) {
       importDriveFile(imp.dataset.import)
     } else if (folder) {
-      browser.path.push({ id: folder.dataset.folder, name: folder.dataset.name })
+      browserPath().push({ id: folder.dataset.folder, name: folder.dataset.name })
       renderBrowser()
     } else if (open) {
       e.preventDefault()
