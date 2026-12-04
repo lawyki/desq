@@ -158,6 +158,7 @@ function summary(t) {
     stepWarnings: steps.filter((r) => r.status === 'warn').length,
     driveFileId: t.origin?.driveFileId || undefined,
     driveNumber: t.origin?.number || undefined,
+    driveConflict: t.driveConflict ? true : undefined,
   }
 }
 
@@ -351,6 +352,19 @@ async function handleData(path, request, env) {
     }
   }
 
+  // two-way Drive sync: the task was edited in Drive and in Desq between two passes, and the Drive version was
+  // saved as a copy ({ fileId, name, at }); null clears it ("Dismiss"). Sync bookkeeping, so updatedAt stays.
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/drive-conflict$/)) && method === 'PUT') {
+    const t = await readTask(env, m[1])
+    if (!t) return json({ error: 'not found' }, 404)
+    const body = await request.json().catch(() => null)
+    const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : null)
+    if (body && str(body.fileId, 200)) t.driveConflict = { fileId: str(body.fileId, 200), name: str(body.name, 300), at: str(body.at, 40) }
+    else delete t.driveConflict
+    await writeTask(env, t)
+    return json({ ok: true, driveConflict: t.driveConflict || null, updatedAt: t.updatedAt })
+  }
+
   if ((m = path.match(/^\/api\/tasks\/([^/]+)\/check$/)) && method === 'POST') {
     const t = await readTask(env, m[1])
     if (!t) return json({ error: 'not found' }, 404)
@@ -485,7 +499,26 @@ async function handleData(path, request, env) {
     })
   }
 
-  // where this user's Google Drive backup goes (set by the "Back up to Google Drive" button)
+  // two-way Drive sync state (docs/drive-two-way-sync.md): folder ids, one record per task file, Inbox files done
+  if (path === '/api/drive/sync-state' && method === 'GET') {
+    const obj = await env.DATA.get('meta/drive-sync.json')
+    return json(obj ? await obj.json() : {})
+  }
+  if (path === '/api/drive/sync-state' && method === 'PUT') {
+    const text = await request.text()
+    if (text.length > 4 * 1024 * 1024) return json({ error: 'sync state too large' }, 413)
+    let body
+    try {
+      body = JSON.parse(text)
+    } catch {
+      return json({ error: 'not JSON' }, 400)
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'not an object' }, 400)
+    await env.DATA.put('meta/drive-sync.json', JSON.stringify(body), { httpMetadata: { contentType: 'application/json' } })
+    return json({ ok: true })
+  }
+
+  // the old one-way backup ("Desq backup" folder); kept for one release after the two-way sync replaced it
   if (path === '/api/drive' && method === 'GET') {
     const obj = await env.DATA.get('meta/drive.json')
     return json(obj ? await obj.json() : {})
@@ -501,22 +534,25 @@ async function handleData(path, request, env) {
     return json(clean)
   }
 
-  // everything, for copying to a folder (extras/sync-from-cloud.js)
+  // everything, for copying to a folder (extras/sync-from-cloud.js) and for the Drive sync;
+  // trash lists the ids of deleted tasks (trash/<id>.json), so the sync can tell "deleted" from "missing"
   if (path === '/api/export' && method === 'GET') {
     const tasks = []
     const images = []
-    for (const prefix of ['tasks/', 'images/']) {
+    const trash = []
+    for (const prefix of ['tasks/', 'images/', 'trash/']) {
       let cursor
       do {
         const page = await env.DATA.list({ prefix, cursor })
         for (const o of page.objects) {
           if (prefix === 'tasks/') tasks.push(await (await env.DATA.get(o.key)).json())
-          else images.push({ name: o.key.slice(7), size: o.size })
+          else if (prefix === 'images/') images.push({ name: o.key.slice(7), size: o.size })
+          else if (/^trash\/[a-z0-9-]+\.json$/i.test(o.key)) trash.push(o.key.slice(6, -5))
         }
         cursor = page.truncated ? page.cursor : undefined
       } while (cursor)
     }
-    return json({ exportedAt: new Date().toISOString(), tasks, images })
+    return json({ exportedAt: new Date().toISOString(), tasks, images, trash })
   }
 
   // bring tasks over from a local Desq (same JSON as data/tasks/*.json)
