@@ -3845,6 +3845,14 @@ function paletteCommands() {
   act('New set', () => newSet(), { words: 'add create group sheet exam' })
   if (t && !$('#check-btn').disabled) act('Check steps', () => runCheck(), { words: 'sympy verify step check' })
   if (t && !$('#grade-btn').disabled) act('Grade answer', () => runGrade(), { words: 'grade score points claude' })
+  if (t && state.config?.canLean) {
+    // a plain task with an approved statement starts the check; otherwise the Lean tab opens at its next step
+    const ready = !state.parts?.length && t.lean?.approvedAt && !checksHeld()
+    act(ready ? 'Verify with Lean' : 'Open the Lean tab', () => {
+      setTab('lean')
+      if (ready) leanDo(null, 'run')
+    }, { words: 'lean mathlib proof formal verify theorem' })
+  }
   if (t) {
     const other = state.lang === 'fi' ? 'en' : 'fi'
     act(other === 'fi' ? 'Show the statement in Finnish' : 'Show the statement in English', () => setLang(other), { words: 'language toggle en fi suomi english finnish', keys: other.toUpperCase() })

@@ -185,8 +185,8 @@ textarea { width: 100%; font: inherit; font-size: var(--fs-md); border: 1px soli
 .step.error .badge { color: var(--err); }
 .step.info .badge, .step.unknown .badge { color: var(--info); }
 .step .parsed { font-size: var(--fs-2xs); color: var(--muted); margin-top: 4px; }
-.step-summary { display: flex; gap: 10px; margin-bottom: 12px; font-size: var(--fs-sm); }
-.pill { padding: 2px 8px; border-radius: 99px; font-weight: 600; font-size: var(--fs-sm); }
+.step-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 12px; font-size: var(--fs-sm); }
+.pill { padding: 2px 8px; border-radius: 99px; font-weight: 600; font-size: var(--fs-sm); white-space: nowrap; }
 .pill.ok { background: var(--ok-soft); color: var(--ok); }
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .pill.error { background: var(--err-soft); color: var(--err); }
