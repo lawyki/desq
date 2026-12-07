@@ -10,7 +10,7 @@
   "workers_dev": false,
   "preview_urls": false,
   // OWNER_EMAIL, GOOGLE_CLIENT_ID, GOOGLE_EXTRA_AUDS, ACCESS_TEAM_DOMAIN, ACCESS_AUD, CLAUDE_MODEL and the
-  // secret ANTHROPIC_API_KEY are set in the dashboard and kept across deploys
+  // secrets ANTHROPIC_API_KEY, GOOGLE_CLIENT_SECRET and DRIVE_TOKEN_KEY are set in the dashboard and kept across deploys
   "keep_vars": true,
   // page, styles and editor bundle are served by the Worker itself (built by cloud/build-assets.js)
   "build": { "command": "node cloud/build-assets.js" },
@@ -28,5 +28,8 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DesqCompute"] }],
   "r2_buckets": [{ "binding": "DATA", "bucket_name": "desq-data" }],
+  // Drive sync with no tab open (docs/drive-two-way-sync.md, phase 2): a pass every 10 minutes for each user who
+  // connected Drive; it does nothing until the secrets GOOGLE_CLIENT_SECRET and DRIVE_TOKEN_KEY are set
+  "triggers": { "crons": ["*/10 * * * *"] },
   "observability": { "enabled": true }
 }

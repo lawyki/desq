@@ -12,6 +12,8 @@ import {
   newSet, updateSet, importedSet, setTaskOps, applyTaskEdit, importedParts, partsTotal, taskStatus,
   gradeParts, recordGrading, checksLocked, protectScored, modeChange, effectiveMode, creationFields, gradingWaits, GRADING_WAITS,
 } from '../public/sets.js'
+import * as DriveToken from './drivetoken.mjs'
+import { driveClient, syncPass } from '../public/drivesync.js'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -136,6 +138,7 @@ async function prefixFor(email, env) {
 function scoped(bucket, prefix) {
   return {
     get: (k) => bucket.get(prefix + k),
+    head: (k) => bucket.head(prefix + k),
     put: (k, v, o) => bucket.put(prefix + k, v, o),
     delete: (k) => bucket.delete(prefix + k),
     async list(opts = {}) {
@@ -718,7 +721,43 @@ async function handleData(path, request, env) {
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'not an object' }, 400)
     await env.DATA.put('meta/drive-sync.json', JSON.stringify(body), { httpMetadata: { contentType: 'application/json' } })
+    // a pass that holds the sync lock keeps it while it saves its progress
+    const holder = request.headers.get('x-desq-lock')
+    if (holder) await DriveToken.takeLock(env.DATA, holder)
     return json({ ok: true })
+  }
+
+  // phase 2: the lasting Drive permission (cloud/drivetoken.mjs). The browser sends the one-time code from Google
+  // once; afterwards it asks here for access tokens, and the scheduled pass makes its own.
+  if (path.startsWith('/api/drive/') && ['connect', 'token', 'disconnect'].includes(path.slice(11))) {
+    if (!DriveToken.offlineReady(env)) return json({ error: 'Lasting Drive access is not set up on this server.' }, 501)
+    try {
+      if (path === '/api/drive/connect' && method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        return json(await DriveToken.connect(env, body.code, new URL(request.url).origin))
+      }
+      if (path === '/api/drive/token' && method === 'GET') {
+        const t = await DriveToken.accessToken(env, { fresh: new URL(request.url).searchParams.get('fresh') === '1' })
+        return t ? json(t) : json({ error: 'Drive is not connected.', code: 'not_connected' }, 404)
+      }
+      if (path === '/api/drive/disconnect' && method === 'POST') {
+        await DriveToken.disconnect(env)
+        return json({ ok: true })
+      }
+    } catch (e) {
+      if (e instanceof DriveToken.TokenError) return json({ error: e.message, code: e.code }, e.status)
+      throw e
+    }
+  }
+  // one pass at a time across tabs, devices and the scheduled pass
+  if (path === '/api/drive/lock' && method === 'POST') {
+    const body = await request.json().catch(() => ({}))
+    if (body.release) {
+      await DriveToken.dropLock(env.DATA, body.holder)
+      return json({ ok: true })
+    }
+    const ok = await DriveToken.takeLock(env.DATA, body.holder)
+    return json({ ok }, ok ? 200 : 409)
   }
 
   // the old one-way backup ("Desq backup" folder); kept for one release after the two-way sync replaced it
@@ -806,7 +845,94 @@ async function handleData(path, request, env) {
   return null
 }
 
+// ---------------------------------------------------------------- Drive sync with no tab open (phase 2)
+// Every 10 minutes (wrangler.jsonc "triggers"), one pass for each notebook with a lasting Drive permission, the same
+// pass the browser runs (public/drivesync.js) on the same state file. Desq is reached through the same routes the
+// browser uses (handleData), so every rule applies as it does there. Skipped while another pass holds the lock, and
+// while a browser has synced in the last 7 minutes: an open tab syncs every 5 minutes and keeps its editor in step.
+const BROWSER_ACTIVE_MS = 7 * 60 * 1000
+
+function internalDesq(env, holder) {
+  const call = async (method, path, body, raw) => {
+    const headers = { 'x-desq-lock': holder }
+    let payload
+    if (raw) {
+      payload = raw.bytes
+      headers['content-type'] = raw.type
+    } else if (body !== undefined) {
+      payload = JSON.stringify(body)
+      headers['content-type'] = 'application/json'
+    }
+    const res = await handleData(path, new Request('https://desq.internal' + path, { method, headers, body: payload }), env)
+    if (!res) throw new Error(`no route ${method} ${path}`)
+    if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`)
+    return res
+  }
+  const j = async (...a) => (await call(...a)).json()
+  return {
+    exportAll: () => j('GET', '/api/export'),
+    updateTask: (id, fields) => j('PUT', `/api/tasks/${id}`, fields),
+    deleteTask: (id) => j('DELETE', `/api/tasks/${id}`),
+    setConflict: (id, conflict) => j('PUT', `/api/tasks/${id}/drive-conflict`, conflict),
+    async createTask(body) {
+      const { answerHtml, answerText, ...rest } = body
+      const t = await j('POST', '/api/tasks', rest)
+      if (answerHtml) await j('PUT', `/api/tasks/${t.id}`, { answerHtml, answerText })
+      return t
+    },
+    driveImport: (body) => j('POST', '/api/drive-import', body),
+    uploadImage: (bytes, type) => j('POST', '/api/images', undefined, { bytes, type }),
+    image: async (name) => (await call('GET', `/images/${name}`)).blob(),
+    saveState: (s) => j('PUT', '/api/drive/sync-state', s), // also renews the lock (x-desq-lock)
+    setTasks: (id, ops) => j('POST', `/api/sets/${id}/tasks`, ops),
+  }
+}
+
+export async function serverPass(rootEnv, prefix, { force = false } = {}) {
+  const env = { ...rootEnv, DATA: scoped(rootEnv.DATA, prefix), isOwner: prefix === '', userPrefix: prefix, ROOT_DATA: rootEnv.DATA }
+  const readState = async () => {
+    const obj = await env.DATA.get('meta/drive-sync.json')
+    return obj ? obj.json() : {}
+  }
+  const state = await readState()
+  if (!state.folderId) return { skipped: 'no Desq folder' }
+  if (!force && state.lastPassBy === 'browser' && state.lastSync && Date.now() - Date.parse(state.lastSync) < BROWSER_ACTIVE_MS) {
+    return { skipped: 'a browser is syncing' }
+  }
+  const holder = 'server-' + randomHex(6)
+  if (!(await DriveToken.takeLock(env.DATA, holder))) return { skipped: 'another pass is running' }
+  try {
+    const t = await DriveToken.accessToken(env, { fresh: true })
+    if (!t) return { skipped: 'Drive not connected' }
+    // DEV_GOOGLE_URL (local tests only): a fake Google Drive instead of www.googleapis.com
+    const fetchImpl = env.DEV_GOOGLE_URL ? (url, init) => fetch(String(url).replace('https://www.googleapis.com', env.DEV_GOOGLE_URL), init) : (url, init) => fetch(url, init)
+    const drive = driveClient(fetchImpl, () => t.access_token)
+    const { report } = await syncPass({ drive, desq: internalDesq(env, holder), state: { ...state, lastPassBy: 'server', serverError: null }, canRead: t.canRead })
+    return { report }
+  } catch (e) {
+    // shown in the sidebar until a pass works again
+    const s = await readState()
+    s.serverError = { at: new Date().toISOString(), message: String(e.message || e).slice(0, 300) }
+    await env.DATA.put('meta/drive-sync.json', JSON.stringify(s), { httpMetadata: { contentType: 'application/json' } })
+    return { error: s.serverError.message }
+  } finally {
+    await DriveToken.dropLock(env.DATA, holder)
+  }
+}
+
 export default {
+  async scheduled(controller, env, ctx) {
+    if (!DriveToken.offlineReady(env)) return
+    ctx.waitUntil(
+      (async () => {
+        for (const u of await DriveToken.listDriveUsers(env.DATA)) {
+          const r = await serverPass(env, u.prefix).catch((e) => ({ error: String(e.message || e) }))
+          if (r.error) console.log('drive pass failed', u.prefix ? 'user' : 'owner', r.error)
+        }
+      })(),
+    )
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url)
     let path = url.pathname
@@ -863,7 +989,7 @@ export default {
     const prefix = await prefixFor(email, env)
     const isOwner = prefix === ''
     // the rest of the code sees only this user's part of the bucket
-    const scopedEnv = { ...env, DATA: scoped(env.DATA, prefix), isOwner }
+    const scopedEnv = { ...env, DATA: scoped(env.DATA, prefix), isOwner, userPrefix: prefix, ROOT_DATA: env.DATA }
 
     if (path === '/api/config') {
       return json({
@@ -872,6 +998,9 @@ export default {
         isOwner,
         canTranslate: isOwner && Boolean(env.ANTHROPIC_API_KEY),
         signedInWith: who.via,
+        // Drive sync with no tab open: set up on this server, and connected for this user
+        driveOffline: DriveToken.offlineReady(env),
+        driveConnected: DriveToken.offlineReady(env) && (await DriveToken.hasStoredToken(scopedEnv)),
         logoutUrl: who.via === 'access' && env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
       })
     }
