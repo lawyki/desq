@@ -111,13 +111,19 @@
             <a id="origin-link" class="hint hidden" target="_blank" rel="noopener">Open file in Drive</a>
             <label>Max points <input id="max-points" type="number" min="1" max="60" /></label>
             <label>Set <select id="task-set"><option value="">None</option></select></label>
+            <label>Grading
+              <select id="grading-mode">
+                <option value="drill">Drill</option>
+                <option value="scored">Scored</option>
+              </select>
+            </label>
             <span class="save-state" id="save-state"></span>
             <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
           </div>
         </header>
 
         <section class="block">
-          <div class="block-head"><h2>Task</h2>
+          <div class="block-head"><h2 id="prompt-title">Task</h2>
             <div class="lang-toggle" id="lang-toggle" role="group" aria-label="Language of the task statement">
               <button type="button" data-lang="en" class="active" aria-pressed="true">EN</button><span>|</span><button type="button" data-lang="fi" aria-pressed="false">FI</button>
             </div>
@@ -131,10 +137,13 @@
           <textarea id="guidelines" rows="7" placeholder="e.g. 2 p: derivative correct. 2 p: zeros of the derivative. 2 p: sign table and justification ..."></textarea>
         </details>
 
-        <section class="block answer-block">
+        <section class="block answer-block" id="answer-block">
           <div class="block-head"><h2>Answer</h2><span class="hint">Ctrl+E opens a formula. Write one step per formula so each step can be checked.</span></div>
           <div id="answer-host" class="editor-host answer"></div>
         </section>
+
+        <div id="parts" class="parts"></div>
+        <div class="part-add"><button type="button" class="btn" id="add-part" title="Long tasks have parts a), b), c), each with its own statement, answer and step check">Split into parts a), b)</button></div>
       </div>
     </main>
 
@@ -144,6 +153,7 @@
         <button class="btn primary" id="grade-btn">Grade answer</button>
       </div>
       <div class="model-line" id="model-line"></div>
+      <div class="score-line hidden" id="score-line"></div>
       <nav class="tabs">
         <button data-tab="steps" class="active">Steps</button>
         <button data-tab="grade">Grade</button>

@@ -30,6 +30,8 @@ const state = {
   selected: new Set(), // tasks picked in the sidebar (Ctrl/Shift+click)
   lastPicked: null,
   scroll: {}, // scroll position per task, kept while moving between tasks
+  parts: null, // the open task's parts a), b), ... (working copy), or null for a one-part task
+  partSaved: {}, // each part's statements as last saved, to notice which one changed
 }
 
 // ---------------------------------------------------------------- api
@@ -538,6 +540,9 @@ async function loadTasks() {
   if (state.current) {
     renderSetNav()
     renderTaskSetSelect()
+    renderModeSelect()
+    renderScoreLine()
+    updateCheckButtons()
   }
   if (state.setView) renderSetView()
   if (drive.sync) renderDrive() // the conflict count comes from the task list
@@ -1089,11 +1094,12 @@ async function openTask(id) {
   mountPrompt('fi')
   renderLang()
   scheduleTranslate(0)
-  mountEditor('answer-host', t.answerHtml, (a) => {
-    state.answerHtml = a.answerHtml
-    state.answerText = a.answerText
-    scheduleSave()
-  })
+  mountAnswer()
+  state.parts = t.parts?.length ? t.parts.map((p) => ({ ...p })) : null
+  state.partSaved = Object.fromEntries((state.parts || []).map((p) => [p.id, { en: p.promptHtml || '', fi: p.promptHtmlFi || '' }]))
+  renderParts()
+  renderModeSelect()
+  renderScoreLine()
   renderSteps(t.lastCheck)
   const last = (t.gradings || []).at(-1)
   renderGrade(last)
@@ -1109,6 +1115,278 @@ async function openTask(id) {
   for (const ms of [120, 400]) setTimeout(() => state.current?.id === id && main.scrollTop < y && (main.scrollTop = y), ms)
   // on a phone the task gets the screen; "Tasks" brings the list back
   if (isPhone()) setSidebar(false)
+}
+
+function mountAnswer() {
+  mountEditor('answer-host', state.answerHtml, (a) => {
+    if (a.answerHtml === state.answerHtml) return
+    state.answerHtml = a.answerHtml
+    state.answerText = a.answerText
+    scheduleSave()
+  })
+}
+
+// ---------------------------------------------------------------- multi-part tasks: a), b), c)
+// The task's own statement is the shared introduction; each part has its own statement (EN/FI), answer and step
+// check. maxPoints is the sum of the parts.
+function renderParts() {
+  const parts = state.parts || []
+  const has = parts.length > 0
+  $('#answer-block').classList.toggle('hidden', has)
+  $('#prompt-title').textContent = has ? 'Introduction' : 'Task'
+  $('#max-points').disabled = has
+  $('#max-points').title = has ? 'The sum of the parts' : ''
+  if (has) $('#max-points').value = Sets.partsTotal(parts)
+  const fi = state.lang === 'fi'
+  $('#parts').innerHTML = parts
+    .map(
+      (p) => `<section class="block part" data-part="${p.id}">
+        <div class="block-head"><h2>Part ${esc(p.label)})</h2>
+          <label class="hint">Points<input type="number" class="part-max" min="0" max="60" value="${Number(p.maxPoints) || 0}" aria-label="Points for part ${esc(p.label)}" /></label>
+          <span class="part-tools">
+            <button type="button" class="btn ghost part-check">Check steps</button>
+            <button type="button" class="btn ghost danger part-remove">Remove part</button>
+          </span>
+        </div>
+        <div id="part-${p.id}-en" class="editor-host prompt part-prompt${fi ? ' hidden' : ''}"></div>
+        <div id="part-${p.id}-fi" class="editor-host prompt part-prompt${fi ? '' : ' hidden'}" lang="fi"></div>
+        <h3>Answer ${esc(p.label)})</h3>
+        <div id="part-${p.id}-answer" class="editor-host answer part-answer"></div>
+      </section>`,
+    )
+    .join('')
+  for (const p of parts) mountPart(p)
+  $('#add-part').textContent = has ? `Add part ${Sets.PART_LABELS[parts.length] || ''})` : 'Split into parts a), b)'
+  updateCheckButtons()
+}
+function mountPart(p, which = ['en', 'fi', 'answer']) {
+  if (which.includes('en'))
+    mountEditor(`part-${p.id}-en`, safeHtml(p.promptHtml), (a) => {
+      if (a.answerHtml === p.promptHtml) return
+      p.promptHtml = a.answerHtml
+      p.editedSide = 'en'
+      scheduleSave()
+    })
+  if (which.includes('fi'))
+    mountEditor(`part-${p.id}-fi`, safeHtml(p.promptHtmlFi), (a) => {
+      if (a.answerHtml === p.promptHtmlFi) return
+      p.promptHtmlFi = a.answerHtml
+      p.editedSide = 'fi'
+      scheduleSave()
+    })
+  if (which.includes('answer'))
+    mountEditor(`part-${p.id}-answer`, p.answerHtml, (a) => {
+      if (a.answerHtml === p.answerHtml) return
+      p.answerHtml = a.answerHtml
+      p.answerText = a.answerText
+      scheduleSave()
+    })
+}
+const newPart = (label, maxPoints = 4) => ({ id: randomHex(4), label, maxPoints, promptHtml: '', promptHtmlFi: '', answerHtml: '', answerText: '', lastCheck: null })
+// labels follow the order (a, b, c ...) unless they were something else to begin with
+function relabel(parts) {
+  if (parts.every((p) => /^[a-z]$/.test(p.label))) parts.forEach((p, i) => (p.label = Sets.PART_LABELS[i]))
+}
+function addPart() {
+  if (!state.current) return
+  const parts = state.parts ? state.parts : []
+  if (!parts.length) {
+    // a one-part task becomes part a), taking its answer and points with it; part b) comes next
+    const a = newPart('a', Number($('#max-points').value) || 12)
+    Object.assign(a, { answerHtml: state.answerHtml || '', answerText: state.answerText || '' })
+    parts.push(a)
+    state.answerHtml = ''
+    state.answerText = ''
+    mountAnswer()
+  }
+  const p = newPart(Sets.PART_LABELS[parts.length] || String(parts.length + 1))
+  parts.push(p)
+  state.parts = parts
+  state.partSaved[p.id] = { en: '', fi: '' }
+  renderParts()
+  renderSteps(state.current.lastCheck)
+  scheduleSave()
+  document.querySelector(`#part-${p.id}-${state.lang === 'fi' ? 'fi' : 'en'} [contenteditable]`)?.focus()
+}
+function removePart(id) {
+  const taskId = state.current?.id
+  const parts = state.parts || []
+  const i = parts.findIndex((p) => p.id === id)
+  if (i < 0) return
+  const [p] = parts.splice(i, 1)
+  // the last part going: its answer becomes the task's answer again (the reverse of "Split into parts")
+  const movedBack = !parts.length && hasAnswer(p.answerHtml) && !hasAnswer(state.answerHtml)
+  if (movedBack) {
+    state.answerHtml = p.answerHtml
+    state.answerText = p.answerText
+    mountAnswer()
+  }
+  relabel(parts)
+  renderParts()
+  renderSteps(state.current.lastCheck)
+  scheduleSave()
+  toast(`Removed part ${p.label}).`, async () => {
+    if (state.current?.id === taskId && state.parts !== undefined) {
+      state.parts = state.parts || []
+      state.parts.splice(Math.min(i, state.parts.length), 0, p)
+      if (movedBack) {
+        state.answerHtml = ''
+        state.answerText = ''
+        mountAnswer()
+      }
+      relabel(state.parts)
+      renderParts()
+      renderSteps(state.current.lastCheck)
+      scheduleSave()
+    } else {
+      const t = await store.get(taskId)
+      const list = t.parts || []
+      list.splice(Math.min(i, list.length), 0, p)
+      await store.update(taskId, { parts: list, ...(movedBack ? { answerHtml: '', answerText: '' } : {}) })
+    }
+  })
+}
+const hasAnswer = (html) => Boolean(String(html || '').replace(/<br\s*\/?>|&nbsp;|\s/gi, '').length)
+
+async function checkParts(parts, { quiet } = {}) {
+  const todo = parts.filter((p) => extractItems(p.answerHtml).some((i) => i.kind === 'math'))
+  if (!todo.length) {
+    if (!quiet) {
+      renderSteps()
+      setTab('steps')
+    }
+    return null
+  }
+  const btn = $('#check-btn')
+  btn.disabled = true
+  btn.textContent = 'Checking…'
+  try {
+    for (const p of todo) p.lastCheck = await store.check(state.current.id, extractItems(p.answerHtml), p.id)
+    driveChanged()
+    renderSteps()
+    if (!quiet) setTab('steps')
+    const row = rowOf(state.current.id)
+    if (row) {
+      row.checked = true
+      row.stepErrors = todo.reduce((a, p) => a + p.lastCheck.results.filter((r) => r.status === 'error').length, 0)
+      renderList()
+    }
+    return todo.map((p) => p.lastCheck)
+  } catch (e) {
+    $('#tab-steps').innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    setTab('steps')
+  } finally {
+    btn.textContent = 'Check steps'
+    updateCheckButtons()
+  }
+}
+
+// the statement of each part follows in the other language too (the owner only), as the introduction does
+let partTranslateTimer = null
+function schedulePartTranslations(delay = 4000) {
+  clearTimeout(partTranslateTimer)
+  if (!state.config?.canTranslate || !state.parts?.length) return
+  partTranslateTimer = setTimeout(translateParts, delay)
+}
+async function translateParts() {
+  const t = state.current
+  if (!t || !state.parts) return
+  if (state.dirty) return schedulePartTranslations(1500)
+  for (const p of [...state.parts]) {
+    const saved = state.partSaved[p.id] || { en: '', fi: '' }
+    const en = p.promptHtml || ''
+    const fi = p.promptHtmlFi || ''
+    let from = null
+    if (en !== saved.en && fi !== saved.fi) from = p.editedSide || 'en'
+    else if (en !== saved.en) from = 'en'
+    else if (fi !== saved.fi) from = 'fi'
+    else if (en.trim() && !fi.trim()) from = 'en'
+    else if (fi.trim() && !en.trim()) from = 'fi'
+    state.partSaved[p.id] = { en, fi }
+    if (!from || !(from === 'en' ? en : fi).trim()) continue
+    const target = from === 'en' ? 'fi' : 'en'
+    const before = target === 'fi' ? fi : en
+    try {
+      const r = await store.translate(t.id, from, p.id)
+      if (r.stale || state.current !== t) continue
+      const now = state.parts?.find((x) => x.id === p.id)
+      if (!now || (target === 'fi' ? now.promptHtmlFi || '' : now.promptHtml || '') !== before) continue // edited meanwhile
+      if (target === 'fi') now.promptHtmlFi = r.promptHtmlFi
+      else now.promptHtml = r.promptHtml
+      state.partSaved[p.id] = { en: now.promptHtml || '', fi: now.promptHtmlFi || '' }
+      mountPart(now, [target])
+      driveChanged()
+    } catch {}
+  }
+}
+
+// ---------------------------------------------------------------- drill and scored tasks
+const isCloud = () => Boolean(state.config?.googleClientId)
+// in the cloud a scored task's step checks wait for its official grading (the local server keeps them)
+function checksHeld() {
+  const t = state.current
+  return Boolean(t && isCloud() && Sets.checksLocked(t, setOf(rowOf(t.id) || t)))
+}
+function updateCheckButtons() {
+  const held = checksHeld()
+  const title = held ? 'Scored task: step checks open after the official grading, as in the real exam' : ''
+  $('#check-btn').disabled = held
+  $('#check-btn').title = title
+  document.querySelectorAll('.part-check').forEach((b) => {
+    b.disabled = held
+    b.title = title
+  })
+}
+function renderModeSelect() {
+  const t = state.current
+  if (!t) return
+  const set = setOf(rowOf(t.id) || t)
+  const sel = $('#grading-mode')
+  const purple = set?.tier === 'purple'
+  const exam = set?.mode === 'exam'
+  sel.value = Sets.effectiveMode(t, set)
+  sel.disabled = purple || exam
+  sel.title = purple
+    ? 'University-level sets are always drill'
+    : exam
+      ? 'The tasks of an exam count as scored'
+      : 'Drill: grade as often as you like. Scored: the first grading is the official score and it locks.'
+  const opt = sel.querySelector('option[value="scored"]')
+  opt.disabled = t.gradingMode !== 'scored' && (t.gradings || []).length > 0
+  opt.textContent = opt.disabled ? 'Scored (only before the first grading)' : 'Scored'
+}
+async function changeMode(value) {
+  const t = state.current
+  if (!t) return
+  try {
+    const r = await store.update(t.id, { gradingMode: value })
+    t.gradingMode = r.gradingMode === 'scored' ? 'scored' : undefined
+    if (r.refused) toast(r.refused)
+    const row = rowOf(t.id)
+    if (row) row.gradingMode = t.gradingMode
+    renderList()
+    driveChanged()
+  } catch (e) {
+    toast('Could not change the grading mode: ' + e.message)
+  }
+  renderModeSelect()
+  renderScoreLine()
+  updateCheckButtons()
+  renderSteps(t.lastCheck)
+}
+// Official 7/12 · Best practice 12/12
+function renderScoreLine() {
+  const t = state.current
+  const el = $('#score-line')
+  if (!t) return el.classList.add('hidden')
+  const set = setOf(rowOf(t.id) || t)
+  const og = t.officialGrade
+  if (hideScores(set) || (!og && Sets.effectiveMode(t, set) !== 'scored')) return el.classList.add('hidden')
+  const best = Sets.bestPractice(t)
+  el.innerHTML = og
+    ? `${LOCK}<strong>Official ${og.points}/${og.max_points}</strong>${best ? ` · Best practice ${best.points}/${best.max}` : ''}`
+    : `${LOCK}Scored task: the first grading is the official score.`
+  el.classList.remove('hidden')
 }
 
 // ---------------------------------------------------------------- phone: the sidebar folds up to its top row
@@ -1142,9 +1420,23 @@ async function flushSave() {
     answerHtml: state.answerHtml,
     answerText: state.answerText,
   }
-  Object.assign(state.current, body)
+  const parts = state.parts
+  if (parts) {
+    body.parts = parts.map((p) => ({
+      id: p.id, label: p.label, maxPoints: Number(p.maxPoints) || 0,
+      promptHtml: p.promptHtml || '', promptHtmlFi: p.promptHtmlFi || '', answerHtml: p.answerHtml || '', answerText: p.answerText || '',
+    }))
+    if (parts.length) body.maxPoints = Sets.partsTotal(parts)
+  }
+  const { parts: _sent, ...plain } = body
+  Object.assign(state.current, plain)
   try {
     const r = await store.update(state.current.id, body)
+    if (parts && state.parts === parts) {
+      if (!parts.length) state.parts = null // every part removed: a one-part task again
+      state.current.parts = state.parts ? state.parts.map((p) => ({ ...p })) : undefined
+      schedulePartTranslations()
+    }
     $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
     const enChanged = body.promptHtml !== state.saved.en
     const fiChanged = body.promptHtmlFi !== state.saved.fi
@@ -1154,7 +1446,7 @@ async function flushSave() {
       scheduleTranslate()
     }
     const row = state.tasks.find((t) => t.id === state.current.id)
-    if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, updatedAt: r.updatedAt })
+    if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, updatedAt: r.updatedAt, partCount: state.parts?.length || undefined, answered: Sets.taskStatus({ answerHtml: body.answerHtml, parts: state.parts || [] }).answered })
     renderList()
     driveChanged()
   } catch (e) {
@@ -1277,6 +1569,10 @@ function renderLang() {
   })
   $('#prompt-host').classList.toggle('hidden', fi)
   $('#prompt-fi-host').classList.toggle('hidden', !fi)
+  for (const p of state.parts || []) {
+    document.getElementById(`part-${p.id}-en`)?.classList.toggle('hidden', fi)
+    document.getElementById(`part-${p.id}-fi`)?.classList.toggle('hidden', !fi)
+  }
   const t = state.current
   const auto = state.config?.canTranslate
   $('#prompt-hint').textContent =
@@ -1298,14 +1594,26 @@ function setLang(lang) {
 // ---------------------------------------------------------------- steps
 function renderSteps(check) {
   const host = $('#tab-steps')
-  if (!check || !check.results?.length) {
-    host.innerHTML = '<p class="muted">Run “Check steps” to verify each formula against the previous one. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
+  // a task in parts: the check of each part under its label
+  if (state.parts?.length) {
+    host.innerHTML = state.parts
+      .map((p) => `<h3 class="part-steps-head">Part ${esc(p.label)})</h3>${p.lastCheck?.results?.length ? stepsHtml(p.lastCheck) : '<p class="muted">Not checked yet.</p>'}`)
+      .join('')
     return
   }
+  if (!check || !check.results?.length) {
+    host.innerHTML = checksHeld()
+      ? '<p class="muted">Scored task: step checks open after the official grading, as in the real exam. The grading still checks the steps.</p>'
+      : '<p class="muted">Run “Check steps” to verify each formula against the previous one. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
+    return
+  }
+  host.innerHTML = stepsHtml(check)
+}
+function stepsHtml(check) {
   const counts = { ok: 0, warn: 0, error: 0 }
   for (const r of check.results) if (r.status in counts) counts[r.status]++
   const label = { ok: 'OK', warn: 'Check', error: 'Error', info: 'Start', unknown: 'Unverified' }
-  host.innerHTML =
+  return (
     `<div class="step-summary">
       <span class="pill ok">${counts.ok} OK</span>
       <span class="pill warn">${counts.warn} to check</span>
@@ -1321,11 +1629,13 @@ function renderSteps(check) {
         </div>`,
       )
       .join('')
+  )
 }
 
 async function runCheck({ quiet } = {}) {
-  if (!state.current) return
+  if (!state.current || checksHeld()) return null
   await flushSave()
+  if (state.parts?.length) return checkParts(state.parts, { quiet })
   const items = extractItems(state.answerHtml)
   if (!items.some((i) => i.kind === 'math')) {
     if (!quiet) $('#tab-steps').innerHTML = '<p class="muted">No formulas in the answer yet.</p>'
@@ -1369,11 +1679,25 @@ function renderGrade(entry) {
   const faLabel = !fa.stated ? 'No clear final answer' : fa.correct === true ? 'Final answer correct' : fa.correct === false ? 'Final answer wrong' : 'Final answer'
   const full = g.points >= g.max_points
   const quality = Number.isFinite(g.quality) ? Math.max(0, Math.min(100, g.quality)) : null
+  const t = state.current
+  const official = Boolean(entry.official || (entry.id && t?.officialGrade?.gradingId === entry.id))
+  const scoredTask = t?.officialGrade || (t && Sets.effectiveMode(t, setOf(rowOf(t.id) || t)) === 'scored')
+  const og = t?.officialGrade
+  const snapshot = official && og
+    ? og.parts?.length
+      ? og.parts.map((p) => `<h4>${esc(p.label)})</h4>${safeHtml(p.answerHtml)}`).join('')
+      : safeHtml(og.answerHtml)
+    : ''
   host.innerHTML = `
+    ${official ? `<div class="official-tag">${LOCK}Official grading</div>` : scoredTask ? '<div class="official-tag practice">Practice grading</div>' : ''}
+    ${official && snapshot ? `<details class="submitted"><summary>Answer as submitted</summary><div class="snap">${snapshot}</div></details>` : ''}
     <div class="score"><span class="num">${g.points}</span><span class="den">/ ${g.max_points}</span>
       ${quality != null ? `<span class="quality" title="How close the answer is to a model answer, mathematics and written reasoning together">quality ${quality}%</span>` : ''}</div>
     ${quality != null ? `<div class="qbar"><div style="width:${quality}%"></div></div>` : ''}
     <p class="verdict">${richText(g.verdict)}</p>
+    ${Array.isArray(g.parts) && g.parts.length ? `<div class="g-section"><h3>Points per part</h3>${g.parts
+      .map((p) => `<div class="crit"><span>Part ${esc(p.label)})</span><span class="pts">${p.points}/${p.max_points}</span><span class="c-comment">${richText(p.comments)}</span></div>`)
+      .join('')}</div>` : ''}
     <div class="fa ${faCls}"><strong>${faLabel}.</strong> ${richText(fa.comment)}</div>
     ${improvementsHtml(g, full)}
     <div class="g-section"><h3>Points</h3>
@@ -1434,7 +1758,10 @@ function renderHistory() {
     gs
       .map((g, i) => ({ g, i }))
       .reverse()
-      .map(({ g, i }) => `<div class="hist" data-i="${i}"><span>${fmtDate(g.at)}</span><span class="h-pts">${g.result.points}/${g.result.max_points}</span></div>`)
+      .map(({ g, i }) => {
+        const official = g.official || (g.id && state.current.officialGrade?.gradingId === g.id)
+        return `<div class="hist" data-i="${i}"><span>${fmtDate(g.at)}${official ? '<span class="h-tag">Official</span>' : ''}</span><span class="h-pts">${g.result.points}/${g.result.max_points}</span></div>`
+      })
       .join('')
 }
 
@@ -1445,6 +1772,8 @@ async function runGrade() {
     setTab('grade')
     return
   }
+  const t0 = state.current
+  if (Sets.effectiveMode(t0, setOf(rowOf(t0.id) || t0)) === 'scored' && !t0.officialGrade && !confirm("Scored task: your first grading counts and can't be redone.")) return
   const btn = $('#grade-btn')
   btn.disabled = true
   btn.textContent = 'Grading…'
@@ -1452,21 +1781,33 @@ async function runGrade() {
   $('#tab-grade').innerHTML = '<p class="muted">Checking steps and grading the whole answer…</p>'
   try {
     await runCheck({ quiet: true })
-    const items = extractItems(state.answerHtml)
-    const promptItems = extractItems(state.promptHtml)
-    const { after, ...entry } = await store.grade(state.current.id, items, promptItems, { lang: state.lang === 'fi' ? 'fi' : 'en' })
+    const parts = state.parts?.length ? state.parts : null
+    const items = parts ? [] : extractItems(state.answerHtml)
+    const promptItems = extractItems(state.promptHtml || state.promptHtmlFi)
+    const extra = { lang: state.lang === 'fi' ? 'fi' : 'en' }
+    if (parts) extra.parts = parts.map((p) => ({ id: p.id, items: extractItems(p.answerHtml), promptItems: extractItems(p.promptHtml || p.promptHtmlFi) }))
+    const { after, ...entry } = await store.grade(state.current.id, items, promptItems, extra)
     state.current.gradings = [...(state.current.gradings || []), entry]
     if ((state.current.guidelines || '').trim()) $('#guidelines-block').open = true
     if (after) {
       state.current.officialGrade = after.officialGrade || undefined
       if (after.lastCheck) state.current.lastCheck = after.lastCheck
+      for (const pc of after.partChecks || []) {
+        const p = state.parts?.find((x) => x.id === pc.id)
+        if (p && pc.lastCheck) p.lastCheck = pc.lastCheck
+      }
+      renderSteps(state.current.lastCheck)
+      renderScoreLine()
+      renderModeSelect()
+      updateCheckButtons()
     }
     driveChanged()
     renderGrade(entry)
     renderHistory()
     const row = state.tasks.find((t) => t.id === state.current.id)
     if (row) {
-      row.lastScore = entry.result.points
+      row.lastScore = state.current.officialGrade ? state.current.officialGrade.points : entry.result.points
+      row.officialPoints = state.current.officialGrade?.points
       renderList()
     }
   } catch (e) {
@@ -1570,6 +1911,23 @@ function bind() {
   $('#prev-task').onclick = () => stepTask(-1)
   $('#next-task').onclick = () => stepTask(1)
   $('#task-set').onchange = (e) => moveCurrentToSet(e.target.value)
+  $('#grading-mode').onchange = (e) => changeMode(e.target.value)
+  $('#add-part').onclick = addPart
+  $('#parts').addEventListener('click', (e) => {
+    const sec = e.target.closest('.part')
+    const p = sec && state.parts?.find((x) => x.id === sec.dataset.part)
+    if (!p) return
+    if (e.target.closest('.part-remove')) removePart(p.id)
+    else if (e.target.closest('.part-check')) checkParts([p])
+  })
+  $('#parts').addEventListener('input', (e) => {
+    if (!e.target.classList.contains('part-max')) return
+    const p = state.parts?.find((x) => x.id === e.target.closest('.part')?.dataset.part)
+    if (!p) return
+    p.maxPoints = Math.max(0, Math.min(60, Math.round(Number(e.target.value)) || 0))
+    $('#max-points').value = Sets.partsTotal(state.parts)
+    scheduleSave()
+  })
   document.addEventListener('keydown', (e) => {
     const editing = typing(document.activeElement)
     // Alt+↑/↓: move the focused (or open) task within its set
@@ -1705,9 +2063,18 @@ async function init() {
       ? `Grading with ${state.config.model} · ${state.config.freeGradesPerDay} free gradings a day`
       : `Grading with ${state.config.model}`
   await loadTasks()
+  followHash()
+  // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
+  window.addEventListener('hashchange', followHash)
+}
+
+function followHash() {
   const id = location.hash.slice(1)
-  if (id.startsWith('set=') && state.sets.some((s) => s.id === id.slice(4))) openSetView(id.slice(4))
-  else if (id && state.tasks.some((t) => t.id === id)) openTask(id)
+  if (id.startsWith('set=')) {
+    if (state.setView !== id.slice(4) && state.sets.some((s) => s.id === id.slice(4))) openSetView(id.slice(4))
+  } else if (id) {
+    if (state.current?.id !== id && state.tasks.some((t) => t.id === id)) openTask(id)
+  } else if (state.current || state.setView) closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)
@@ -1814,11 +2181,13 @@ function applyToEditor(fields) {
   if ('answerHtml' in fields) {
     state.answerHtml = t.answerHtml
     state.answerText = t.answerText || ''
-    mountEditor('answer-host', t.answerHtml, (a) => {
-      state.answerHtml = a.answerHtml
-      state.answerText = a.answerText
-      scheduleSave()
-    })
+    mountAnswer()
+  }
+  if ('parts' in fields) {
+    state.parts = t.parts?.length ? t.parts.map((p) => ({ ...p })) : null
+    state.partSaved = Object.fromEntries((state.parts || []).map((p) => [p.id, { en: p.promptHtml || '', fi: p.promptHtmlFi || '' }]))
+    renderParts()
+    renderSteps(t.lastCheck)
   }
   if ('promptHtml' in fields || 'promptHtmlFi' in fields) scheduleTranslate(1000)
 }

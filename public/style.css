@@ -299,3 +299,28 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
 .task-list li.drop-after { box-shadow: inset 0 -2px var(--accent); }
 /* views without the results column (empty screen, set view) use its width too */
 @media (min-width: 761px) { .app:has(.results.hidden) .main { grid-column: 2 / 4; } }
+
+/* multi-part tasks */
+.parts { display: flex; flex-direction: column; gap: 18px; }
+.parts:empty { display: none; }
+.part .block-head { flex-wrap: wrap; align-items: center; }
+.part .block-head h2 { margin-bottom: 0; }
+.part .part-max { width: 56px; font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; margin-left: 4px; }
+.part-tools { margin-left: auto; display: flex; gap: 4px; }
+.part-tools .btn { font-size: 12.5px; padding: 4px 10px; }
+.part .part-prompt { border-bottom: 1px dashed var(--line); margin: 6px 0 10px; padding-bottom: 6px; }
+.part .part-prompt [contenteditable] { min-height: 50px; }
+.part .part-answer [contenteditable] { min-height: 200px; }
+.part h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 4px; font-weight: 650; }
+.part-add { display: flex; justify-content: center; }
+.part-steps-head { font-size: 12.5px; font-weight: 700; margin: 14px 0 6px; color: var(--ink); }
+.part-steps-head:first-child { margin-top: 0; }
+/* drill and scored */
+.score-line { font-size: 12.5px; padding: 0 16px 8px; color: var(--ink); }
+.score-line strong { font-weight: 700; }
+.official-tag { display: inline-flex; align-items: center; gap: 2px; font-size: 11.5px; font-weight: 650; padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); margin-bottom: 8px; }
+.official-tag.practice { background: var(--info-soft); color: var(--info); }
+.submitted { margin: 10px 0; font-size: 13px; }
+.submitted summary { cursor: pointer; color: var(--accent); }
+.submitted .snap { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 6px; background: #fff; }
+.hist .h-tag { font-size: 10.5px; font-weight: 700; color: var(--accent); margin-left: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
