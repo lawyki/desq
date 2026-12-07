@@ -419,6 +419,7 @@ const browserStore = {
   async grade(id, items, promptItems, extra = {}) {
     const t0 = await browserStore.get(id)
     const set = t0.setId ? await idb.get('sets', t0.setId) : null
+    if (Sets.gradingWaits(set)) throw new Error(Sets.GRADING_WAITS)
     const { title, subject, source, maxPoints, guidelines } = t0
     const parts = Sets.gradeParts(t0, extra.parts)
     // a scored task's step checks wait for the official grading: the grader still gets one, made here
@@ -546,6 +547,7 @@ async function loadTasks() {
   }
   if (state.setView) renderSetView()
   if (drive.sync) renderDrive() // the conflict count comes from the task list
+  tickExam() // a running exam's timer (also one started in another tab)
 }
 
 function renderList() {
@@ -920,7 +922,272 @@ function renderSetView() {
     : ''
   renderExamPanel(set)
 }
-function renderExamPanel() {} // exam mode: see below
+// ---------------------------------------------------------------- exam mode
+// A set with mode "exam": "Start exam" starts a timer (the set's time limit, default 360 min) in the top bar. Step
+// checks are off unless allowed at the start, and nothing is graded until "Submit exam" (or the time is up). Then
+// every task is graded in one go, and the first grading of each is its official score. The result page shows the
+// total and the strongest and weakest tasks in the graders' own words; the table below it has the points per task.
+const exam = { timer: null, submitting: false, retryAt: 0, warned: null, grading: null, resultKey: null, result: null }
+
+const fmtMinutes = (min) => {
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`
+}
+const fmtClock = (d) => new Date(d).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+const fmtLeft = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000))
+  return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+const examOn = (set) => ['running', 'timeup'].includes(Sets.examPhase(set))
+const runningExam = () => state.sets.find(examOn)
+function replaceSet(next) {
+  const i = state.sets.findIndex((s) => s.id === next.id)
+  if (i >= 0) state.sets[i] = next
+  else state.sets.push(next)
+}
+
+function renderExamPanel(set) {
+  const host = $('#set-exam')
+  const phase = Sets.examPhase(set)
+  const on = examOn(set)
+  for (const id of ['#set-mode', '#set-time', '#set-purple']) $(id).disabled = on
+  if (phase === 'none') {
+    host.innerHTML = ''
+    return
+  }
+  const n = (set.taskIds || []).length
+  if (phase === 'ready') {
+    const max = tasksOf(set).reduce((a, t) => a + (Number(t.maxPoints) || 0), 0)
+    host.innerHTML = `<div class="exam-box">
+      <p><strong>Exam mode.</strong> ${n} ${n === 1 ? 'task' : 'tasks'}, ${max} points, ${fmtMinutes(Sets.examMinutes(set))}. The results stay hidden until you submit the exam; then every task is graded, and those gradings are the official scores.</p>
+      <div class="exam-actions">
+        <button class="btn primary" id="exam-start"${n ? '' : ' disabled'}>Start exam</button>
+        <label class="hint"><input type="checkbox" id="exam-allow-checks" /> Allow step checks during the exam (the real exam has none)</label>
+      </div>
+    </div>`
+    return
+  }
+  if (on) {
+    host.innerHTML = `<div class="exam-box running">
+      <p><strong>Exam in progress.</strong> Started ${fmtClock(set.exam.startedAt)}, ends ${fmtClock(Sets.examEndsAt(set))}. Step checks are ${set.exam.allowChecks ? 'on' : 'off'}.</p>
+      <div class="exam-actions">
+        <span class="exam-left" data-exam-left></span>
+        <button class="btn primary" id="exam-submit">Submit exam</button>
+        <button class="btn ghost" id="exam-cancel">Cancel exam</button>
+      </div>
+    </div>`
+    tickExam()
+    return
+  }
+  if (exam.grading?.setId === set.id) return renderExamProgress()
+  renderExamResult(set)
+}
+
+function renderExamProgress() {
+  const g = exam.grading
+  if (!g) return
+  const pct = g.total ? Math.round((100 * g.done) / g.total) : 0
+  const text = g.done < g.total ? `Grading task ${g.done + 1} of ${g.total}${g.title ? `: ${esc(g.title)}` : ''}…` : 'Finishing…'
+  if (state.setView === g.setId) {
+    $('#set-exam').innerHTML = `<div class="exam-box"><p><strong>Grading the exam.</strong> ${text}</p><div class="exam-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${g.total}" aria-valuenow="${g.done}"><div style="width:${pct}%"></div></div></div>`
+  }
+  tickExam()
+}
+
+async function renderExamResult(set) {
+  const host = $('#set-exam')
+  const key = set.id + ':' + set.taskIds.map((id) => rowOf(id)?.updatedAt || '').join(',')
+  if (exam.resultKey !== key) {
+    exam.resultKey = key
+    exam.result = null
+    host.innerHTML = '<div class="exam-box"><p class="muted">Loading the result…</p></div>'
+    const tasks = (await Promise.all(set.taskIds.map((id) => store.get(id).catch(() => null)))).filter(Boolean)
+    if (exam.resultKey !== key) return
+    exam.result = Sets.examResult(tasks)
+  }
+  if (state.setView !== set.id || !exam.result) return
+  const r = exam.result
+  const took = Math.round((Date.parse(set.exam.submittedAt) - Date.parse(set.exam.startedAt)) / 60000)
+  const item = (x, note) => `<li><a href="#${x.id}" data-open="${x.id}">${x.n}. ${esc(x.title)}</a> <span class="pts">${x.points}/${x.max}</span>${note ? `<div class="note">${richText(note)}</div>` : ''}</li>`
+  host.innerHTML = `<div class="exam-result">
+    <h2>Exam result</h2>
+    <div class="exam-total"><span class="num">${r.points}</span><span class="den">/ ${r.max}</span><span class="pct">${r.pct}%</span></div>
+    <p class="muted">Submitted ${fmtDate(set.exam.submittedAt)}${took > 0 ? ` after ${fmtMinutes(took)}` : ''} · ${r.graded} of ${r.total} ${r.total === 1 ? 'task' : 'tasks'} graded</p>
+    ${r.graded < r.total ? `<div class="exam-missing">${r.total - r.graded} ${r.total - r.graded === 1 ? 'task is' : 'tasks are'} not graded yet. <button class="btn" id="exam-grade-rest">Grade ${r.total - r.graded === 1 ? 'it' : 'them'} now</button></div>` : ''}
+    ${r.strongest.length || r.weakest.length ? `<div class="exam-cols">
+      <div><h3>Strongest</h3><ul class="plain">${r.strongest.map((x) => item(x, x.note)).join('') || '<li class="muted">None</li>'}</ul></div>
+      <div><h3>Weakest</h3><ul class="plain">${r.weakest.map((x) => item(x, x.note)).join('') || '<li class="muted">None: every task has full points.</li>'}</ul></div>
+    </div>` : ''}
+    ${r.issues.length ? `<h3>Where points went</h3><p class="exam-issues">${r.issues.map((i) => `${esc(i.label)} ${i.major + i.minor}${i.major ? ` <span class="muted">(${i.major} major)</span>` : ''}`).join(' · ')}</p>` : ''}
+    <p class="muted small">Points per task are in the table below. Open a task to read its official grading.</p>
+  </div>`
+}
+
+// the top bar: the running exam's timer, or the progress of its grading
+function tickExam() {
+  const bar = $('#topbar')
+  const g = exam.grading
+  if (g) {
+    bar.dataset.mode = 'grading'
+    bar.innerHTML = `<span>Grading the exam: ${Math.min(g.done + 1, g.total)} of ${g.total}</span>`
+    return
+  }
+  const set = runningExam()
+  if (!set) {
+    if (bar.dataset.mode) {
+      bar.innerHTML = ''
+      delete bar.dataset.mode
+    }
+    clearInterval(exam.timer)
+    exam.timer = null
+    return
+  }
+  if (!exam.timer) exam.timer = setInterval(tickExam, 1000)
+  const left = Sets.examEndsAt(set) - Date.now()
+  if (left <= 0) {
+    bar.dataset.mode = 'timeup'
+    bar.innerHTML = '<span class="timer low">Time is up: submitting the exam…</span>'
+    if (!exam.submitting && Date.now() >= exam.retryAt) submitExam(set.id, { auto: true })
+    return
+  }
+  if (bar.dataset.mode !== 'running:' + set.id) {
+    bar.dataset.mode = 'running:' + set.id
+    bar.innerHTML = `<a href="#set=${set.id}" class="exam-name" data-open-set="${set.id}">${esc(set.title)}</a><span class="timer" role="timer"></span><button type="button" class="btn primary" data-submit-exam="${set.id}">Submit exam</button>`
+  }
+  const txt = fmtLeft(left) + ' left'
+  const tm = bar.querySelector('.timer')
+  tm.textContent = txt
+  tm.classList.toggle('low', left < 10 * 60000)
+  document.querySelectorAll('[data-exam-left]').forEach((el) => (el.textContent = txt))
+  if (left < 10 * 60000 && exam.warned !== set.id) {
+    exam.warned = set.id
+    toast('10 minutes left in the exam.')
+  }
+}
+
+async function startExam() {
+  const set = state.sets.find((s) => s.id === state.setView)
+  if (!set || !set.taskIds.length) return
+  if (setSaveTimer) await saveSet()
+  const s = state.sets.find((x) => x.id === set.id)
+  const allowChecks = $('#exam-allow-checks')?.checked === true
+  if (!confirm(`Start the exam? The timer runs for ${fmtMinutes(Sets.examMinutes(s))}.`)) return
+  try {
+    const next = await store.updateSet(s.id, { exam: { startedAt: new Date().toISOString(), minutes: Sets.examMinutes(s), allowChecks } })
+    replaceSet(next)
+    exam.warned = null
+    renderList()
+    tickExam()
+    driveChanged()
+    await openTask(next.taskIds[0])
+  } catch (e) {
+    toast('Could not start the exam: ' + e.message)
+  }
+}
+
+async function cancelExam() {
+  const set = state.sets.find((s) => s.id === state.setView)
+  if (!set || !confirm('Cancel the exam? Nothing is graded and the timer stops. Your answers stay.')) return
+  try {
+    replaceSet(await store.updateSet(set.id, { exam: null }))
+    renderSetView()
+    renderList()
+    tickExam()
+    driveChanged()
+  } catch (e) {
+    toast('Could not cancel the exam: ' + e.message)
+  }
+}
+
+async function submitExam(setId, { auto = false } = {}) {
+  const set = state.sets.find((s) => s.id === setId)
+  if (exam.submitting || !set || !examOn(set)) return
+  if (!auto && !confirm('Submit the exam? Every task is graded now, and these gradings are the official scores.')) return
+  exam.submitting = true
+  try {
+    await flushSave()
+    const next = await store.updateSet(set.id, { exam: { ...set.exam, submittedAt: new Date().toISOString() } })
+    replaceSet(next)
+    if (auto) toast('Time is up: the exam was submitted.')
+    await gradeExam(next)
+  } catch (e) {
+    exam.retryAt = Date.now() + 30000
+    toast('Could not submit the exam: ' + e.message)
+  } finally {
+    exam.submitting = false
+  }
+}
+
+// grades every task of a submitted exam that has no official grading yet (all of them, or the rest after an
+// interruption); each grading is the task's official score
+async function gradeExam(set) {
+  const ids = [...set.taskIds]
+  exam.grading = { setId: set.id, done: 0, total: ids.length, title: '', failed: [] }
+  await openSetView(set.id)
+  renderList()
+  for (const id of ids) {
+    try {
+      const t = await store.get(id)
+      exam.grading.title = t.title
+      renderExamProgress()
+      if (!t.officialGrade) await gradeStored(t, set)
+    } catch (e) {
+      exam.grading.failed.push({ id, error: e.message })
+    }
+    exam.grading.done++
+    renderExamProgress()
+  }
+  const { failed } = exam.grading
+  exam.grading = null
+  exam.resultKey = null
+  await loadTasks()
+  tickExam()
+  driveChanged()
+  if (failed.length) toast(`${failed.length} ${failed.length === 1 ? 'task' : 'tasks'} could not be graded: ${failed[0].error}`)
+}
+
+// the grade request for a task as stored (the exam) or as in the editor (state)
+function gradeRequest(src) {
+  const parts = src.parts?.length ? src.parts : null
+  const extra = { lang: state.lang === 'fi' ? 'fi' : 'en' }
+  if (parts) extra.parts = parts.map((p) => ({ id: p.id, items: extractItems(p.answerHtml), promptItems: extractItems(p.promptHtml || p.promptHtmlFi) }))
+  return { items: parts ? [] : extractItems(src.answerHtml), promptItems: extractItems(src.promptHtml || src.promptHtmlFi), extra }
+}
+async function gradeStored(t, set) {
+  // the grader gets a step check: while checks are held the cloud and the browser notebook make it themselves
+  if (!(Sets.checksLocked(t, set) && (isCloud() || store === browserStore))) {
+    const lists = t.parts?.length ? t.parts.map((p) => [extractItems(p.answerHtml), p.id]) : [[extractItems(t.answerHtml)]]
+    for (const [items, partId] of lists) if (items.some((i) => i.kind === 'math')) await store.check(t.id, items, partId)
+  }
+  const { items, promptItems, extra } = gradeRequest(t)
+  return store.grade(t.id, items, promptItems, extra)
+}
+
+function bindExam() {
+  $('#set-exam').addEventListener('click', (e) => {
+    const b = e.target.closest('button, a[data-open]')
+    if (!b) return
+    if (b.dataset.open) {
+      e.preventDefault()
+      return openTask(b.dataset.open)
+    }
+    const set = state.sets.find((s) => s.id === state.setView)
+    if (b.id === 'exam-start') startExam()
+    else if (b.id === 'exam-submit' && set) submitExam(set.id)
+    else if (b.id === 'exam-cancel') cancelExam()
+    else if (b.id === 'exam-grade-rest' && set && !exam.grading) gradeExam(set)
+  })
+  $('#topbar').addEventListener('click', (e) => {
+    const sub = e.target.closest('[data-submit-exam]')
+    if (sub) return submitExam(sub.dataset.submitExam)
+    const open = e.target.closest('[data-open-set]')
+    if (open) {
+      e.preventDefault()
+      openSetView(open.dataset.openSet)
+    }
+  })
+}
 
 let setSaveTimer = null
 function scheduleSetSave() {
@@ -1322,20 +1589,33 @@ async function translateParts() {
 
 // ---------------------------------------------------------------- drill and scored tasks
 const isCloud = () => Boolean(state.config?.googleClientId)
-// in the cloud a scored task's step checks wait for its official grading (the local server keeps them)
+// in the cloud a scored task's step checks wait for its official grading (the local server keeps them); during an
+// exam they are off everywhere unless the exam was started with them
+const setOfCurrent = () => (state.current ? setOf(rowOf(state.current.id) || state.current) : null)
 function checksHeld() {
   const t = state.current
-  return Boolean(t && isCloud() && Sets.checksLocked(t, setOf(rowOf(t.id) || t)))
+  if (!t) return false
+  const set = setOfCurrent()
+  return Sets.examChecksOff(set) || (isCloud() && Sets.checksLocked(t, set))
 }
+const heldText = () =>
+  Sets.examChecksOff(setOfCurrent())
+    ? 'Step checks are off during the exam, as in the real exam.'
+    : 'Scored task: step checks open after the official grading, as in the real exam.'
 function updateCheckButtons() {
   const held = checksHeld()
-  const title = held ? 'Scored task: step checks open after the official grading, as in the real exam' : ''
+  const title = held ? heldText() : ''
   $('#check-btn').disabled = held
   $('#check-btn').title = title
   document.querySelectorAll('.part-check').forEach((b) => {
     b.disabled = held
     b.title = title
   })
+  // an exam's tasks are graded when it is submitted
+  const waits = Sets.gradingWaits(setOfCurrent())
+  const g = $('#grade-btn')
+  if (g.textContent !== 'Grading…') g.disabled = waits
+  g.title = waits ? 'Graded when you submit the exam' : ''
 }
 function renderModeSelect() {
   const t = state.current
@@ -1603,7 +1883,7 @@ function renderSteps(check) {
   }
   if (!check || !check.results?.length) {
     host.innerHTML = checksHeld()
-      ? '<p class="muted">Scored task: step checks open after the official grading, as in the real exam. The grading still checks the steps.</p>'
+      ? `<p class="muted">${heldText()} The grading still checks the steps.</p>`
       : '<p class="muted">Run “Check steps” to verify each formula against the previous one. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
     return
   }
@@ -1667,6 +1947,10 @@ async function runCheck({ quiet } = {}) {
 // ---------------------------------------------------------------- grading
 function renderGrade(entry) {
   const host = $('#tab-grade')
+  if (Sets.gradingWaits(setOfCurrent())) {
+    host.innerHTML = `<p class="muted">${Sets.GRADING_WAITS} Until then the results stay hidden.</p>`
+    return
+  }
   if (!entry) {
     host.innerHTML = state.config?.hasApiKey
       ? '<p class="muted">No grading yet. “Grade answer” sends the task, guidelines, your answer and the step check to Claude.</p>'
@@ -1748,6 +2032,10 @@ function improvementsHtml(g, full) {
 function renderHistory() {
   const host = $('#tab-history')
   const gs = state.current?.gradings || []
+  if (gs.length && Sets.gradingWaits(setOfCurrent())) {
+    host.innerHTML = '<p class="muted">Hidden until the exam is submitted.</p>'
+    return
+  }
   if (!gs.length) {
     host.innerHTML = '<p class="muted">No gradings yet. Every grading is kept here with a snapshot of the answer it graded.</p>'
     return
@@ -1773,7 +2061,12 @@ async function runGrade() {
     return
   }
   const t0 = state.current
-  if (Sets.effectiveMode(t0, setOf(rowOf(t0.id) || t0)) === 'scored' && !t0.officialGrade && !confirm("Scored task: your first grading counts and can't be redone.")) return
+  if (Sets.gradingWaits(setOfCurrent())) {
+    setTab('grade')
+    $('#tab-grade').innerHTML = `<p class="muted">${Sets.GRADING_WAITS}</p>`
+    return
+  }
+  if (Sets.effectiveMode(t0, setOfCurrent()) === 'scored' && !t0.officialGrade && !confirm("Scored task: your first grading counts and can't be redone.")) return
   const btn = $('#grade-btn')
   btn.disabled = true
   btn.textContent = 'Grading…'
@@ -1781,11 +2074,7 @@ async function runGrade() {
   $('#tab-grade').innerHTML = '<p class="muted">Checking steps and grading the whole answer…</p>'
   try {
     await runCheck({ quiet: true })
-    const parts = state.parts?.length ? state.parts : null
-    const items = parts ? [] : extractItems(state.answerHtml)
-    const promptItems = extractItems(state.promptHtml || state.promptHtmlFi)
-    const extra = { lang: state.lang === 'fi' ? 'fi' : 'en' }
-    if (parts) extra.parts = parts.map((p) => ({ id: p.id, items: extractItems(p.answerHtml), promptItems: extractItems(p.promptHtml || p.promptHtmlFi) }))
+    const { items, promptItems, extra } = gradeRequest(state)
     const { after, ...entry } = await store.grade(state.current.id, items, promptItems, extra)
     state.current.gradings = [...(state.current.gradings || []), entry]
     if ((state.current.guidelines || '').trim()) $('#guidelines-block').open = true
@@ -1815,6 +2104,7 @@ async function runGrade() {
   } finally {
     btn.disabled = false
     btn.textContent = 'Grade answer'
+    updateCheckButtons()
   }
 }
 
@@ -1846,6 +2136,7 @@ function closeTask() {
 }
 
 function bind() {
+  bindExam()
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
@@ -2068,12 +2359,16 @@ async function init() {
   window.addEventListener('hashchange', followHash)
 }
 
-function followHash() {
+async function followHash() {
   const id = location.hash.slice(1)
+  const known = () => (id.startsWith('set=') ? state.sets.some((s) => s.id === id.slice(4)) : state.tasks.some((t) => t.id === id))
+  // a task or set made elsewhere (another tab, the Drive sync) since the list was loaded
+  if (id && !known()) await loadTasks()
+  if (id !== location.hash.slice(1)) return
   if (id.startsWith('set=')) {
-    if (state.setView !== id.slice(4) && state.sets.some((s) => s.id === id.slice(4))) openSetView(id.slice(4))
+    if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
-    if (state.current?.id !== id && state.tasks.some((t) => t.id === id)) openTask(id)
+    if (state.current?.id !== id && known()) openTask(id)
   } else if (state.current || state.setView) closeTask()
 }
 

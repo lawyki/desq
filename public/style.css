@@ -324,3 +324,33 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
 .submitted summary { cursor: pointer; color: var(--accent); }
 .submitted .snap { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 6px; background: #fff; }
 .hist .h-tag { font-size: 10.5px; font-weight: 700; color: var(--accent); margin-left: 6px; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* exam mode */
+.set-exam:empty { display: none; }
+.exam-box { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--radius); padding: 12px 14px; display: grid; gap: 10px; }
+.exam-box p { margin: 0; }
+.exam-box.running { border-color: var(--warn); background: var(--warn-soft); }
+.exam-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.exam-left { font-weight: 700; font-variant-numeric: tabular-nums; }
+.exam-progress { height: 8px; border-radius: 99px; background: var(--panel); border: 1px solid var(--accent-line); overflow: hidden; }
+.exam-progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
+.exam-result { border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius); padding: 14px 16px; }
+.exam-result h2 { margin: 0 0 4px; font-size: 15px; }
+.exam-result h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 14px 0 6px; }
+.exam-total { display: flex; align-items: baseline; gap: 8px; }
+.exam-total .num { font-size: 40px; font-weight: 700; line-height: 1.1; }
+.exam-total .den { font-size: 18px; color: var(--muted); }
+.exam-total .pct { font-size: 16px; font-weight: 650; color: var(--accent); margin-left: 6px; }
+.exam-missing { margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--warn-soft); color: var(--warn); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.exam-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.exam-cols li { margin-bottom: 8px; }
+.exam-cols a { color: var(--ink); font-weight: 600; text-decoration: none; }
+.exam-cols a:hover { text-decoration: underline; }
+.exam-cols .pts { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.exam-cols .note { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.exam-issues { margin: 0; }
+.topbar .exam-name { color: var(--ink); font-weight: 600; text-decoration: none; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .exam-cols { grid-template-columns: 1fr; gap: 0; }
+  .topbar .exam-name { display: none; }
+}
