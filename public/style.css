@@ -290,6 +290,9 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
 .drive-status { font-size: var(--fs-md); padding-top: 8px; border-top: 1px solid var(--line); min-height: 26px; }
 .drive-status a { color: var(--accent-text); }
 #drive-open { margin-top: -4px; }
+.drive-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.gdrive-logo { flex: none; width: 18px; height: 18px; }
+#drive .gdrive-logo { width: 16px; height: 16px; vertical-align: -3px; margin-right: 6px; }
 
 /* Drive sync: sidebar status lines wrap; the conflict banner on top of a task */
 #drive { white-space: normal; }

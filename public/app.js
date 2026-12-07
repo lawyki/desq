@@ -688,7 +688,7 @@ function emptyList(narrowed) {
     return `<li class="empty-state"><strong>${head}</strong><span>Try another word, or <button type="button" class="link-btn" data-empty="clear">clear the search and filter</button>.</span></li>`
   }
   const drive = !$('#drive-open').classList.contains('hidden')
-  return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} tasks yet.</strong><span>Press New task to write or paste one${drive ? ', or Open from Drive to make tasks from a file' : ''}. New set groups tasks into a course session or a mock exam.</span></li>`
+  return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} tasks yet.</strong><span>Press New task to write or paste one${drive ? ', or Open from Google Drive to make tasks from a file' : ''}. New set groups tasks into a course session or a mock exam.</span></li>`
 }
 
 function renderList() {
@@ -3877,7 +3877,7 @@ function paletteCommands() {
     act('Previous task in the set', () => stepTask(-1), { keys: 'K' })
   }
   if (t || viewSet) act('Back to the notebook', () => closeTask(), { words: 'close home empty' })
-  if (!$('#drive-open').classList.contains('hidden')) act('Open from Drive', () => openDriveBrowser(), { words: 'google drive import file pdf' })
+  if (!$('#drive-open').classList.contains('hidden')) act('Open from Google Drive', () => openDriveBrowser(), { words: 'google drive import file pdf' })
   if (drive.sync?.folderId && !drive.sync.disconnected) act('Sync with Google Drive now', () => runPass({ interactive: true }), { words: 'drive sync now' })
   act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar' })
   if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
@@ -4684,26 +4684,28 @@ const timeShort = (iso) => {
 }
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
+// the official Google Drive logo, unchanged (only resized), before the sync line: Google's branding guidelines
+const GDRIVE_LOGO = '<img class="gdrive-logo" src="google-drive-logo.png" alt="" width="16" height="16" title="Google Drive" />'
 function renderDrive(msg) {
   const el = $('#drive')
   el.classList.remove('hidden')
   if (msg || drive.syncing) {
-    el.innerHTML = esc(msg || 'Syncing…')
+    el.innerHTML = `<div>${GDRIVE_LOGO}${esc(msg || 'Syncing…')}</div>`
     return
   }
   const s = drive.sync || {}
   const lines = []
   if (!s.folderId) {
-    lines.push('<a href="#" data-drive="setup">Sync with Google Drive</a>')
+    lines.push(`${GDRIVE_LOGO}<a href="#" data-drive="setup">Sync with Google Drive</a>`)
   } else {
     const rootProblem = (s.problems || []).find((p) => p.kind === 'root')
     if (s.disconnected) {
-      lines.push(`Drive · disconnected · <a href="#" data-drive="sync">Connect again</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>`)
+      lines.push(`${GDRIVE_LOGO}Google Drive · disconnected · <a href="#" data-drive="sync">Connect again</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>`)
     } else if (rootProblem) {
-      lines.push(`Drive: <a href="${esc(rootProblem.link || folderUrl(s.folderId))}" target="_blank" rel="noopener">${esc(rootProblem.message)}</a> · <a href="#" data-drive="sync">Sync now</a> · <a href="#" data-drive="restart">Start again</a>`)
+      lines.push(`${GDRIVE_LOGO}Google Drive: <a href="${esc(rootProblem.link || folderUrl(s.folderId))}" target="_blank" rel="noopener">${esc(rootProblem.message)}</a> · <a href="#" data-drive="sync">Sync now</a> · <a href="#" data-drive="restart">Start again</a>`)
     } else {
       const off = drive.connected ? ' · <a href="#" data-drive="disconnect" title="Desq forgets its Drive permission; the Desq folder stays in your Drive">Disconnect</a>' : ''
-      lines.push(`Drive · ${s.lastSync ? `synced ${esc(timeShort(s.lastSync))}` : 'not synced yet'} · <a href="#" data-drive="sync">Sync now</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>${off}`)
+      lines.push(`${GDRIVE_LOGO}Google Drive · ${s.lastSync ? `synced ${esc(timeShort(s.lastSync))}` : 'not synced yet'} · <a href="#" data-drive="sync">Sync now</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>${off}`)
     }
     const problems = []
     const offline = state.config.driveOffline
