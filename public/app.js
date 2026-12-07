@@ -648,6 +648,20 @@ async function loadTasks() {
   tickExam() // a running exam's timer (also one started in another tab)
 }
 
+// the sidebar with nothing to show: say why, and what to do next
+function emptyList(narrowed) {
+  const space = SPACE_NAME[state.space]
+  if (state.course) {
+    return `<li class="empty-state"><strong>No sets in the course ${esc(state.course)} here.</strong><span>Make one with New set, or <button type="button" class="link-btn" data-empty="courses">show all courses</button>.</span></li>`
+  }
+  if (narrowed) {
+    const head = state.query.trim() ? `Nothing matches “${esc(state.query.trim())}” in ${esc(space)}.` : `No ${esc(state.filter)} tasks here.`
+    return `<li class="empty-state"><strong>${head}</strong><span>Try another word, or <button type="button" class="link-btn" data-empty="clear">clear the search and filter</button>.</span></li>`
+  }
+  const drive = !$('#drive-open').classList.contains('hidden')
+  return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} tasks yet.</strong><span>Press New task to write or paste one${drive ? ', or Open from Drive to make tasks from a file' : ''}. New set groups tasks into a course session or a mock exam.</span></li>`
+}
+
 function renderList() {
   const inSpace = state.tasks.filter((t) => spaceOf(t.subject) === state.space)
   const present = new Set(inSpace.map((t) => t.subject))
@@ -655,7 +669,7 @@ function renderList() {
   $('#subject-filter').innerHTML =
     present.size > 1
       ? SUBJECTS.filter((s) => s === 'All' || present.has(s))
-          .map((s) => `<span class="chip ${s === state.filter ? 'active' : ''}" data-s="${esc(s)}">${esc(s)}</span>`)
+          .map((s) => `<button type="button" class="chip ${s === state.filter ? 'active' : ''}" data-s="${esc(s)}" aria-pressed="${s === state.filter}">${esc(s)}</button>`)
           .join('')
       : ''
   renderCourseFilter()
@@ -694,9 +708,11 @@ function renderList() {
     if (open) html += shown.map((t) => taskRow(t, s)).join('') || (narrowed ? '' : `<li class="set-empty" data-in-set="${s.id}">No tasks yet: drag tasks here</li>`)
   }
   const loose = state.course ? [] : inSpace.filter((t) => !(t.setId && setIds.has(t.setId)) && match(t))
-  if (groups.length && !state.course) html += `<li class="loose-head" data-loose="1">Not in a set</li>`
+  // "Not in a set" is also where tasks are dragged out of a set, so it stays unless a search hides everything
+  if (groups.length && !state.course && (loose.length || (!narrowed && html))) html += `<li class="loose-head" data-loose="1">Not in a set</li>`
   html += loose.map((t) => taskRow(t, null)).join('')
-  $('#task-list').innerHTML = html || `<li class="muted" style="cursor:default">${narrowed || state.course ? 'Nothing matches' : 'No tasks yet'}</li>`
+  $('#task-list').innerHTML = html || emptyList(narrowed)
+  $('#task-list').removeAttribute('aria-busy')
   renderSelectBar()
 
   const due = reviewItems().length
@@ -864,7 +880,8 @@ function toggleCollapse(id) {
   renderList()
 }
 
-// Alt+↑/↓: a task one place up or down in its set
+// Alt+↑/↓: a task one place up or down in its set. Presses close together are undone as one.
+let moveUndo = null
 async function moveInSet(id, delta) {
   const set = setOf(rowOf(id))
   if (!set) return
@@ -872,16 +889,32 @@ async function moveInSet(id, delta) {
   const i = order.indexOf(id)
   const j = i + delta
   if (i < 0 || j < 0 || j >= order.length) return
+  const now = Date.now()
+  const chained = moveUndo && moveUndo.setId === set.id && now - moveUndo.at < 3000 && toastUndo === moveUndo.undo
+  const before = chained ? moveUndo.order : [...order]
   order.splice(i, 1)
   order.splice(j, 0, id)
   Object.assign(set, { taskIds: order }) // at once, so repeated presses add up
   renderList()
   if (state.setView) renderSetView()
   renderSetNav()
+  const undo = async () => {
+    moveUndo = null
+    const cur = state.sets.find((s) => s.id === set.id)?.taskIds || []
+    const back = [...before.filter((x) => cur.includes(x)), ...cur.filter((x) => !before.includes(x))]
+    await store.setTasks(set.id, { order: back })
+    await loadTasks()
+    driveChanged()
+  }
+  moveUndo = { setId: set.id, order: before, at: now, undo }
+  const moved = JSON.stringify(order) !== JSON.stringify(before)
+  if (moved) toast(`Moved “${rowOf(id)?.title || 'Untitled task'}” ${delta < 0 ? 'up' : 'down'}.`, undo)
+  else toast('Back in the original order.')
   try {
     Object.assign(set, await store.setTasks(set.id, { order }))
     driveChanged()
   } catch (e) {
+    moveUndo = null
     toast('Could not move the task: ' + e.message)
     await loadTasks()
   }
@@ -1396,6 +1429,44 @@ async function moveCurrentToSet(setId) {
   renderSetNav()
 }
 
+// ---- theme (B9): light, dark or the system's; the inline script in index.html sets it before the first paint
+const THEME_NAME = { system: 'system', light: 'light', dark: 'dark' }
+const darkQuery = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null
+function themeChoice() {
+  try {
+    const t = localStorage.getItem('desq-theme')
+    return t === 'light' || t === 'dark' ? t : 'system'
+  } catch {
+    return 'system'
+  }
+}
+function applyTheme() {
+  const c = themeChoice()
+  const dark = c === 'dark' || (c === 'system' && Boolean(darkQuery?.matches))
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  const b = $('#theme-btn')
+  if (b) {
+    b.textContent = `Theme: ${THEME_NAME[c]}`
+    b.title = 'Change the theme: system, light or dark'
+  }
+}
+function setTheme(c) {
+  try {
+    if (c === 'system') localStorage.removeItem('desq-theme')
+    else localStorage.setItem('desq-theme', c)
+  } catch {}
+  applyTheme()
+}
+function bindTheme() {
+  const order = ['system', 'light', 'dark']
+  $('#theme-btn').onclick = () => setTheme(order[(order.indexOf(themeChoice()) + 1) % order.length])
+  darkQuery?.addEventListener?.('change', applyTheme)
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'desq-theme') applyTheme()
+  })
+  applyTheme()
+}
+
 // ---- undo toast
 let toastTimer = null
 let toastUndo = null
@@ -1425,11 +1496,28 @@ async function runToastUndo() {
 const typing = (el) => Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.closest?.('[contenteditable="true"]')))
 
 // ---------------------------------------------------------------- editors
+// what a screen reader calls each editor
+function editorLabel(hostId) {
+  if (hostId === 'prompt-host') return 'Task statement'
+  if (hostId === 'prompt-fi-host') return 'Task statement in Finnish'
+  if (hostId === 'answer-host') return 'Your answer'
+  const m = /^part-(.+)-(en|fi|answer)$/.exec(hostId)
+  const p = m && state.parts?.find((x) => x.id === m[1])
+  if (p) return `Part ${p.label}) ${m[2] === 'answer' ? 'answer' : m[2] === 'fi' ? 'statement in Finnish' : 'statement'}`
+  return 'Editor'
+}
 function mountEditor(hostId, initialValue, onChange) {
   const host = document.getElementById(hostId)
   host.innerHTML = ''
   const container = document.createElement('div')
   host.appendChild(container)
+  const name = editorLabel(hostId)
+  const label = () => {
+    const el = container.querySelector('.rich-text-editor')
+    el?.setAttribute('aria-label', name)
+    return Boolean(el)
+  }
+  queueMicrotask(() => label() || setTimeout(label, 50))
   return window.makeRichText({
     container,
     initialValue: initialValue || '',
@@ -2526,7 +2614,7 @@ async function runGrade() {
   btn.disabled = true
   btn.textContent = 'Grading…'
   setTab('grade')
-  $('#tab-grade').innerHTML = '<p class="muted">Checking steps and grading the whole answer…</p>'
+  $('#tab-grade').innerHTML = '<p class="muted" role="status">Checking steps and grading the whole answer…</p><div class="skel-block" aria-hidden="true"><span class="skel w40"></span><span class="skel w90"></span><span class="skel w75"></span><span class="skel w60"></span><span class="skel w85"></span></div>'
   try {
     await runCheck({ quiet: true })
     const { items, promptItems, extra } = gradeRequest(state)
@@ -2566,7 +2654,12 @@ async function runGrade() {
 
 // ---------------------------------------------------------------- tabs, events
 function setTab(name) {
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name))
+  document.querySelectorAll('.tabs button').forEach((b) => {
+    const on = b.dataset.tab === name
+    b.classList.toggle('active', on)
+    b.setAttribute('aria-selected', String(on))
+    b.tabIndex = on ? 0 : -1
+  })
   for (const t of ['steps', 'grade', 'history', 'versions']) $('#tab-' + t).classList.toggle('hidden', t !== name)
   if (name === 'versions') loadVersions()
 }
@@ -3520,6 +3613,10 @@ function paletteCommands() {
   }
   act(formulasOpen() ? 'Close the formula sheet' : 'Formula sheet', () => toggleFormulas(), { keys: 'F', words: 'formulas maol table tables taulukko taulukot kaava kaavat constants vakiot' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
+  const theme = themeChoice()
+  if (theme !== 'dark') act('Dark theme', () => setTheme('dark'), { words: 'theme dark night mode colours colors appearance' })
+  if (theme !== 'light') act('Light theme', () => setTheme('light'), { words: 'theme light day mode colours colors appearance' })
+  if (theme !== 'system') act('Theme: follow the system', () => setTheme('system'), { words: 'theme system auto automatic dark light mode appearance' })
 
   const setTitle = (id) => state.sets.find((s) => s.id === id)?.title || ''
   const tasks = [...state.tasks].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
@@ -3556,7 +3653,7 @@ function shortcutList() {
 const palette = createPalette({ commands: paletteCommands, shortcuts: shortcutList })
 
 function bindPalette() {
-  $('#palette-btn').textContent = `${modKey()} K`
+  $('#palette-btn').innerHTML = `<span class="sr-only">Commands, </span>${modKey()} K`
   $('#palette-btn').title = `Commands (${modKey()}+K)`
   $('#palette-btn').onclick = () => palette.open()
   // capture: works inside the editors too
@@ -3590,6 +3687,7 @@ function bindPalette() {
 function bind() {
   bindExam()
   bindPalette()
+  bindTheme()
   bindFormulas()
   bindPrint()
   bindSaving()
@@ -3598,6 +3696,18 @@ function bind() {
   $('#new-task-2').onclick = () => newTask()
   $('#new-set').onclick = newSet
   $('#task-list').onclick = (e) => {
+    const empty = e.target.closest('[data-empty]')?.dataset.empty
+    if (empty === 'courses') {
+      state.course = ''
+      return renderList()
+    }
+    if (empty === 'clear') {
+      state.query = ''
+      state.filter = 'All'
+      $('#search').value = ''
+      renderList()
+      return $('#search').focus()
+    }
     const tog = e.target.closest('[data-toggle]')
     if (tog) return toggleCollapse(tog.dataset.toggle)
     const head = e.target.closest('li.set-head')
@@ -3768,6 +3878,17 @@ function bind() {
   $('#check-btn').onclick = () => runCheck()
   $('#grade-btn').onclick = runGrade
   document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)))
+  // the tabs as a tab list: arrow keys move between them, Home and End go to the ends
+  $('.tabs').addEventListener('keydown', (e) => {
+    const tabs = [...document.querySelectorAll('.tabs button')]
+    const i = tabs.indexOf(document.activeElement)
+    if (i < 0) return
+    const j = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i - 1 + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1
+    if (j < 0) return
+    e.preventDefault()
+    setTab(tabs[j].dataset.tab)
+    tabs[j].focus()
+  })
   $('#tab-history').onclick = (e) => {
     const h = e.target.closest('.hist')
     if (!h) return

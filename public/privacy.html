@@ -4,12 +4,23 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Desq · Privacy</title>
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    // the same theme as the app: the saved choice, or the system's
+    try {
+      const t = localStorage.getItem('desq-theme')
+      document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    } catch (e) {}
+  </script>
   <style>
-    body { font: 16px/1.55 system-ui, -apple-system, sans-serif; color: #1c1c1a; max-width: 680px; margin: 48px auto; padding: 0 20px; }
+    :root { --bg: #ffffff; --ink: #1c1c1a; --muted: #5f656c; --link: #0b5f9e; color-scheme: light; }
+    :root[data-theme='dark'] { --bg: #121417; --ink: #e7e9ec; --muted: #9ba3ab; --link: #7dbdf0; color-scheme: dark; }
+    html { background: var(--bg); }
+    body { font: 16px/1.55 system-ui, -apple-system, sans-serif; color: var(--ink); max-width: 680px; margin: 48px auto; padding: 0 20px; }
     h1 { font-size: 26px; margin-bottom: 4px; }
     h2 { font-size: 17px; margin-top: 28px; }
-    .muted { color: #6b6b66; }
-    a { color: #0b5f9e; }
+    .muted { color: var(--muted); }
+    a { color: var(--link); }
   </style>
 </head>
 <body>

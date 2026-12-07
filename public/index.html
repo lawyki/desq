@@ -4,17 +4,25 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Desq</title>
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    // the theme before the first paint: the saved choice, or the system's (app.js keeps it up to date)
+    try {
+      const t = localStorage.getItem('desq-theme')
+      document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    } catch (e) {}
+  </script>
   <link rel="stylesheet" href="mathquill/mathquill.css" />
   <link rel="stylesheet" href="style.css" />
   <script src="vendor/rich-text-editor-bundle.js" type="module"></script>
 </head>
 <body data-space="math">
   <div class="app">
-    <aside class="sidebar" id="sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="Tasks and sets">
       <div class="brand">
         <span class="logo" id="logo">∂</span>
         <span>Desq</span>
-        <button type="button" id="palette-btn" class="palette-btn" aria-label="Commands" aria-keyshortcuts="Control+K Meta+K">Ctrl K</button>
+        <button type="button" id="palette-btn" class="palette-btn" aria-keyshortcuts="Control+K Meta+K"><span class="sr-only">Commands, </span>Ctrl K</button>
         <button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-expanded="true" aria-controls="sidebar">Hide tasks</button>
       </div>
       <div class="spaces" id="spaces" role="tablist">
@@ -25,13 +33,13 @@
       <button id="drive-open" class="btn wide hidden" title="Make tasks from a file in your Google Drive">Open from Drive</button>
       <input id="search" class="search" type="search" placeholder="Search tasks" aria-label="Search tasks: titles, statements, answers and guidelines" enterkeyhint="search" />
       <a href="#search" id="search-all" class="search-all hidden">Search all content</a>
-      <div id="subject-filter" class="chips"></div>
+      <div id="subject-filter" class="chips" role="group" aria-label="Subject"></div>
       <select id="course-filter" class="course-filter hidden" aria-label="Show the sets of one course"></select>
       <div id="select-bar" class="select-bar hidden" role="toolbar" aria-label="Selected tasks"></div>
-      <ul id="task-list" class="task-list" aria-label="Tasks"></ul>
+      <ul id="task-list" class="task-list" aria-label="Tasks" aria-busy="true"><li class="skeleton" aria-hidden="true"><span class="skel w75"></span><span class="skel w40"></span></li><li class="skeleton" aria-hidden="true"><span class="skel w60"></span><span class="skel w30"></span></li><li class="skeleton" aria-hidden="true"><span class="skel w85"></span><span class="skel w40"></span></li><li class="skeleton" aria-hidden="true"><span class="skel w50"></span><span class="skel w30"></span></li></ul>
       <div class="sidebar-foot">
         <div id="stats"></div>
-        <nav class="foot-links" aria-label="More"><a href="#review" id="review-link">Review</a><a href="#progress" id="progress-link">Progress</a><a href="#trash" id="trash-link">Trash</a></nav>
+        <nav class="foot-links" aria-label="More"><a href="#review" id="review-link">Review</a><a href="#progress" id="progress-link">Progress</a><a href="#trash" id="trash-link">Trash</a><button type="button" id="theme-btn" class="link-btn">Theme: system</button></nav>
         <div id="signin-box" class="signin-box hidden">
           <p id="signin-text">Free to use: your tasks are saved in this browser. Sign in with Google to keep them in your account on every device and sync them with Google Drive.</p>
           <div id="signin-button" class="signin-button"></div>
@@ -51,6 +59,7 @@
       </div>
 
       <div class="set-view hidden" id="set-view">
+        <h1 class="sr-only">Set</h1>
         <header class="task-head">
           <input id="set-title" class="title-input" placeholder="Set title, e.g. MAA02 · polynomial inequalities" aria-label="Set title" />
           <div class="meta-row">
@@ -78,7 +87,7 @@
         <textarea id="set-description" rows="2" placeholder="Description (optional)" aria-label="Set description"></textarea>
         <div id="set-exam" class="set-exam"></div>
         <table class="set-table">
-          <thead><tr><th>#</th><th>Task</th><th class="num">Max</th><th class="num">Score</th><th>Status</th><th class="bar-col"></th></tr></thead>
+          <thead><tr><th>#</th><th>Task</th><th class="num">Max</th><th class="num">Score</th><th>Status</th><th class="bar-col"><span class="sr-only">Score bar</span></th></tr></thead>
           <tbody id="set-rows"></tbody>
           <tfoot id="set-total"></tfoot>
         </table>
@@ -140,6 +149,7 @@
       </div>
 
       <div class="editor-view hidden" id="editor-view">
+        <h1 class="sr-only">Task</h1>
         <div id="drive-conflict" class="drive-conflict hidden" role="status"></div>
         <nav id="set-nav" class="set-nav hidden" aria-label="Tasks of this set">
           <a href="#" id="set-nav-title"></a><span id="set-nav-pos"></span>
@@ -171,10 +181,12 @@
                 <option value="scored">Scored</option>
               </select>
             </label>
-            <span class="save-state" id="save-state"></span>
-            <button class="btn ghost" id="print-task" title="Print the task or save it as PDF (Ctrl+P)">Print</button>
-            <button class="btn ghost" id="duplicate-task" title="A copy of this task with its answer (a scored task gives a drill copy)">Duplicate</button>
-            <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
+            <div class="meta-actions">
+              <span class="save-state" id="save-state"></span>
+              <button class="btn ghost" id="print-task" title="Print the task or save it as PDF (Ctrl+P)">Print</button>
+              <button class="btn ghost" id="duplicate-task" title="A copy of this task with its answer (a scored task gives a drill copy)">Duplicate</button>
+              <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
+            </div>
           </div>
         </header>
 
@@ -204,23 +216,23 @@
       </div>
     </main>
 
-    <aside class="results hidden" id="results">
+    <aside class="results hidden" id="results" aria-label="Checks and grading">
       <div class="actions">
         <button class="btn" id="check-btn">Check steps</button>
         <button class="btn primary" id="grade-btn">Grade answer</button>
       </div>
       <div class="model-line" id="model-line"></div>
       <div class="score-line hidden" id="score-line"></div>
-      <nav class="tabs">
-        <button data-tab="steps" class="active">Steps</button>
-        <button data-tab="grade">Grade</button>
-        <button data-tab="history">History</button>
-        <button data-tab="versions" title="Saved versions of this task: see what changed and restore one">Versions</button>
-      </nav>
-      <div class="tab-body" id="tab-steps"><p class="muted">Run “Check steps” to verify each formula against the previous one.</p></div>
-      <div class="tab-body hidden" id="tab-grade"><p class="muted">No grading yet.</p></div>
-      <div class="tab-body hidden" id="tab-history"><p class="muted">No gradings yet.</p></div>
-      <div class="tab-body hidden" id="tab-versions"></div>
+      <div class="tabs" role="tablist" aria-label="Checks, grading and history">
+        <button type="button" data-tab="steps" class="active" role="tab" id="tabbtn-steps" aria-controls="tab-steps" aria-selected="true">Steps</button>
+        <button type="button" data-tab="grade" role="tab" id="tabbtn-grade" aria-controls="tab-grade" aria-selected="false" tabindex="-1">Grade</button>
+        <button type="button" data-tab="history" role="tab" id="tabbtn-history" aria-controls="tab-history" aria-selected="false" tabindex="-1">History</button>
+        <button type="button" data-tab="versions" role="tab" id="tabbtn-versions" aria-controls="tab-versions" aria-selected="false" tabindex="-1" title="Saved versions of this task: see what changed and restore one">Versions</button>
+      </div>
+      <div class="tab-body" id="tab-steps" role="tabpanel" aria-labelledby="tabbtn-steps" tabindex="0"><p class="muted">Run “Check steps” to verify each formula against the previous one.</p></div>
+      <div class="tab-body hidden" id="tab-grade" role="tabpanel" aria-labelledby="tabbtn-grade" tabindex="0"><p class="muted">No grading yet.</p></div>
+      <div class="tab-body hidden" id="tab-history" role="tabpanel" aria-labelledby="tabbtn-history" tabindex="0"><p class="muted">No gradings yet.</p></div>
+      <div class="tab-body hidden" id="tab-versions" role="tabpanel" aria-labelledby="tabbtn-versions" tabindex="0"></div>
     </aside>
   </div>
   <div class="modal hidden" id="drive-browser" role="dialog" aria-label="Open from Google Drive">
