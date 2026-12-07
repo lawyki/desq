@@ -22,6 +22,7 @@ fs.mkdirSync(SET_DIR, { recursive: true })
 // task sets and multi-part tasks: the same rules as the cloud version and the browser (public/sets.js, an ES module)
 const setsLib = import('../public/sets.js')
 const versionsLib = import('../public/versions.js')
+const searchLib = import('../public/search.js')
 
 const app = express()
 
@@ -500,6 +501,15 @@ app.post(
     })
     if (back.length) next = await changeSetTasks(next, { add: back })
     res.json({ ok: true, set: next, tasks: back.length, left: ids.length - back.length })
+  }),
+)
+
+// ---------- the text of every task for searching (B3, public/search.js)
+app.get(
+  '/api/search-index',
+  route(async (req, res) => {
+    const { searchDoc } = await searchLib
+    res.json(fs.readdirSync(TASK_DIR).filter((f) => f.endsWith('.json')).map((f) => tryRead(f.slice(0, -5))).filter(Boolean).map(searchDoc))
   }),
 )
 

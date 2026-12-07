@@ -15,6 +15,7 @@ import {
 import * as DriveToken from './drivetoken.mjs'
 import { driveClient, syncPass } from '../public/drivesync.js'
 import { FIELDS as VERSION_FIELDS, KEY_RE, keyToIso, planSave, pruneKeys } from '../public/versions.js'
+import { searchDoc } from '../public/search.js'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -955,6 +956,23 @@ async function handleData(path, request, env) {
 
   // everything, for copying to a folder (extras/sync-from-cloud.js) and for the Drive sync;
   // trash lists the ids of deleted tasks (trash/<id>.json), so the sync can tell "deleted" from "missing"
+  // the text of every task for searching (B3, public/search.js): read in batches, the app keeps it until a task changes
+  if (path === '/api/search-index' && method === 'GET') {
+    const keys = []
+    let cursor
+    do {
+      const page = await env.DATA.list({ prefix: 'tasks/', cursor })
+      keys.push(...page.objects.map((o) => o.key))
+      cursor = page.truncated ? page.cursor : undefined
+    } while (cursor)
+    const docs = []
+    for (let i = 0; i < keys.length; i += 25) {
+      const batch = await Promise.all(keys.slice(i, i + 25).map(async (k) => (await env.DATA.get(k))?.json().catch(() => null)))
+      for (const t of batch) if (t?.id) docs.push(searchDoc(t))
+    }
+    return json(docs)
+  }
+
   if (path === '/api/export' && method === 'GET') {
     const tasks = []
     const images = []

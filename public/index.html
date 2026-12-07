@@ -23,7 +23,8 @@
       </div>
       <div class="new-row"><button id="new-task" class="btn primary">New task</button><button id="new-set" class="btn" title="An ordered group of tasks: a course session, a homework sheet, a mock exam">New set</button></div>
       <button id="drive-open" class="btn wide hidden" title="Make tasks from a file in your Google Drive">Open from Drive</button>
-      <input id="search" class="search" type="search" placeholder="Search tasks" />
+      <input id="search" class="search" type="search" placeholder="Search tasks" aria-label="Search tasks: titles, statements, answers and guidelines" enterkeyhint="search" />
+      <a href="#search" id="search-all" class="search-all hidden">Search all content</a>
       <div id="subject-filter" class="chips"></div>
       <select id="course-filter" class="course-filter hidden" aria-label="Show the sets of one course"></select>
       <div id="select-bar" class="select-bar hidden" role="toolbar" aria-label="Selected tasks"></div>
@@ -86,6 +87,32 @@
         </div>
       </div>
       <datalist id="course-list"></datalist>
+
+      <div class="search-view hidden" id="search-view">
+        <header class="page-head">
+          <h1>Search</h1>
+          <p class="muted">Titles, statements in English and Finnish, answers and marking guidelines. Formulas count as their LaTeX; “quoted words” go together.</p>
+        </header>
+        <input id="content-search" class="content-search" type="search" placeholder="e.g. derivative, ääriarvo, x^2" aria-label="Search in task content" enterkeyhint="search" autocomplete="off" />
+        <div class="search-filters" role="group" aria-label="Filters">
+          <label>Course <select id="sf-course"><option value="">Any</option></select></label>
+          <label>Set <select id="sf-set"><option value="">Any</option><option value="none">Not in a set</option></select></label>
+          <label>Status
+            <select id="sf-status">
+              <option value="">Any</option>
+              <option value="unanswered">Not answered</option>
+              <option value="answered">Answered, not graded</option>
+              <option value="graded">Graded</option>
+            </select>
+          </label>
+          <span class="score-range" role="group" aria-label="Score range in percent">Score
+            <input id="sf-min" type="number" min="0" max="100" step="5" placeholder="0" aria-label="Lowest score, percent" />
+            to <input id="sf-max" type="number" min="0" max="100" step="5" placeholder="100" aria-label="Highest score, percent" /> %</span>
+          <button type="button" class="btn ghost" id="sf-clear">Clear filters</button>
+        </div>
+        <p id="search-count" class="muted small" role="status"></p>
+        <ol id="search-results" class="search-results" aria-label="Results"></ol>
+      </div>
 
       <div class="trash-view hidden" id="trash-view">
         <header class="page-head">

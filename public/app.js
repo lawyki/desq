@@ -2,6 +2,7 @@
 import * as Sets from './sets.js'
 import { createPalette, modKey } from './palette.js'
 import * as Versions from './versions.js'
+import * as Search from './search.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -252,6 +253,7 @@ const remoteStore = {
   listTrash: () => api('GET', '/api/trash'),
   restoreTask: (id) => api('POST', `/api/trash/tasks/${id}/restore`),
   restoreSet: (id) => api('POST', `/api/trash/sets/${id}/restore`),
+  searchIndex: () => api('GET', '/api/search-index'),
   async pasteImage(file) {
     const headers = { 'Content-Type': file.type }
     if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
@@ -420,6 +422,7 @@ const browserStore = {
     await recordLocalVersion(t, prev, 'restore')
     return t
   },
+  searchIndex: async () => (await idb.all('tasks')).map(Search.searchDoc),
   async listTrash() {
     const newest = (a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || '')
     const tasks = (await idb.all('trash')).map((t) => ({ id: t.id, title: t.title || 'Untitled', subject: t.subject || '', setId: t.setId, deletedAt: t.deletedAt || t.updatedAt || '' }))
@@ -648,7 +651,16 @@ function renderList() {
       : ''
   renderCourseFilter()
   const q = state.query.toLowerCase()
-  const match = (t) => (state.filter === 'All' || t.subject === state.filter) && (!q || `${t.title} ${t.source}`.toLowerCase().includes(q))
+  // the title, or the content once the search index is here (search.js)
+  const terms = Search.parseQuery(state.query)
+  const inContent = (t) => {
+    const d = searchUi.docs?.get(t.id)
+    return Boolean(d && terms.length && Search.matchDoc(d, terms))
+  }
+  const match = (t) => (state.filter === 'All' || t.subject === state.filter) && (!q || `${t.title} ${t.source}`.toLowerCase().includes(q) || inContent(t))
+  const all = $('#search-all')
+  all.classList.toggle('hidden', !state.query.trim())
+  if (state.query.trim()) all.textContent = `Search all content for “${state.query.trim()}”`
   const narrowed = Boolean(q) || state.filter !== 'All'
   const byId = new Map(state.tasks.map((t) => [t.id, t]))
   const setIds = new Set(state.sets.map((s) => s.id))
@@ -945,8 +957,11 @@ function showView(name) {
   $('#results').classList.toggle('hidden', name !== 'task')
   $('#set-view').classList.toggle('hidden', name !== 'set')
   $('#trash-view').classList.toggle('hidden', name !== 'trash')
+  $('#search-view').classList.toggle('hidden', name !== 'search')
   if (name !== 'set') state.setView = null
   state.trashView = name === 'trash'
+  state.searchView = name === 'search'
+  if (name !== 'task') clearHighlights()
 }
 
 async function openSetView(id, { focusTitle = false } = {}) {
@@ -1418,6 +1433,7 @@ function mountEditor(hostId, initialValue, onChange) {
 async function openTask(id) {
   await flushSave()
   const t = await store.get(id)
+  clearHighlights()
   if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
   state.current = t
   renderConflict()
@@ -1812,6 +1828,10 @@ async function flushSave() {
     }
     const row = state.tasks.find((t) => t.id === state.current.id)
     if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, updatedAt: r.updatedAt, partCount: state.parts?.length || undefined, answered: Sets.taskStatus({ answerHtml: body.answerHtml, parts: state.parts || [] }).answered })
+    if (searchUi.docs) {
+      searchUi.docs.set(state.current.id, Search.searchDoc({ ...state.current, parts: state.parts || [] }))
+      searchUi.stamp = indexStamp()
+    }
     renderList()
     driveChanged()
   } catch (e) {
@@ -2346,6 +2366,154 @@ async function restoreVersion(key) {
   }
 }
 
+// ---------------------------------------------------------------- search across content (B3, search.js)
+// The text of every task (an index from the server, or from IndexedDB) stays here until a task changes; matching,
+// filters and snippets happen in the browser, so typing gives results at once.
+const searchUi = { docs: null, stamp: '', at: 0, loading: null, token: 0, timer: null, terms: [] }
+const indexStamp = () => `${state.tasks.length}|${state.tasks.reduce((m, t) => (String(t.updatedAt || '') > m ? String(t.updatedAt) : m), '')}`
+function searchIndex() {
+  const stamp = indexStamp()
+  if (searchUi.docs && searchUi.stamp === stamp && Date.now() - searchUi.at < 120000) return Promise.resolve(searchUi.docs)
+  searchUi.loading ||= store
+    .searchIndex()
+    .then((docs) => {
+      searchUi.docs = new Map(docs.map((d) => [d.id, d]))
+      searchUi.stamp = stamp
+      searchUi.at = Date.now()
+      return searchUi.docs
+    })
+    .finally(() => (searchUi.loading = null))
+  return searchUi.loading
+}
+async function openSearch(q = '') {
+  await flushSave()
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView('search')
+  if (location.hash !== '#search') location.hash = 'search'
+  renderList()
+  renderSearchFilters()
+  const input = $('#content-search')
+  if (q || !input.value) input.value = q
+  $('#main').scrollTop = 0
+  if (isPhone()) setSidebar(false)
+  input.focus()
+  await runSearch()
+}
+function renderSearchFilters() {
+  const keep = (id, html) => {
+    const el = $('#' + id)
+    const v = el.value
+    el.innerHTML = html
+    el.value = [...el.options].some((o) => o.value === v) ? v : ''
+  }
+  const courses = [...new Set(state.sets.map((s) => (s.course || '').trim()).filter(Boolean))].sort()
+  keep('sf-course', `<option value="">Any</option>${courses.map((c) => `<option>${esc(c)}</option>`).join('')}`)
+  keep('sf-set', `<option value="">Any</option><option value="none">Not in a set</option>${state.sets.map((s) => `<option value="${esc(s.id)}">${esc(s.title || 'Untitled set')}</option>`).join('')}`)
+}
+function scheduleSearch(ms = 120) {
+  clearTimeout(searchUi.timer)
+  searchUi.timer = setTimeout(runSearch, ms)
+}
+async function runSearch() {
+  clearTimeout(searchUi.timer)
+  const token = ++searchUi.token
+  const terms = Search.parseQuery($('#content-search').value)
+  searchUi.terms = terms
+  const f = { course: $('#sf-course').value, set: $('#sf-set').value, status: $('#sf-status').value, min: $('#sf-min').value.trim(), max: $('#sf-max').value.trim() }
+  const filtering = Boolean(f.course || f.set || f.status || f.min || f.max)
+  $('#sf-clear').classList.toggle('hidden', !filtering)
+  const list = $('#search-results')
+  if (!terms.length && !filtering) {
+    list.innerHTML = ''
+    $('#search-count').textContent = 'Type a word, or choose a filter to list tasks.'
+    return
+  }
+  let docs = searchUi.docs
+  if (!docs || searchUi.stamp !== indexStamp()) {
+    if (!docs) {
+      $('#search-count').textContent = 'Reading your tasks…'
+      list.innerHTML = '<li class="skeleton-list" aria-hidden="true"><div></div><div></div><div></div></li>'
+    }
+    try {
+      docs = await searchIndex()
+    } catch (e) {
+      if (token === searchUi.token) list.innerHTML = `<li class="error-box">${esc(e.message)}</li>`
+      return
+    }
+  }
+  if (token !== searchUi.token) return
+  const rows = []
+  for (const t of state.tasks) {
+    const set = setOf(t)
+    if (f.course && (set?.course || '').trim() !== f.course) continue
+    if (f.set === 'none' ? Boolean(set) : f.set && t.setId !== f.set) continue
+    const hidden = hideScores(set)
+    if (f.status === 'unanswered' && t.answered) continue
+    if (f.status === 'answered' && (!t.answered || t.lastScore != null)) continue
+    if (f.status === 'graded' && t.lastScore == null) continue
+    const pct = t.lastScore != null && !hidden ? Math.round((100 * t.lastScore) / (t.maxPoints || 12)) : null
+    if (f.min || f.max) {
+      if (pct == null) continue
+      if (f.min && pct < Number(f.min)) continue
+      if (f.max && pct > Number(f.max)) continue
+    }
+    const doc = docs.get(t.id) || Search.searchDoc(t) // made since the index was read: its title for now
+    const m = Search.matchDoc(doc, terms)
+    if (m) rows.push({ t, set, doc, m, pct })
+  }
+  rows.sort((a, b) => b.m.score - a.m.score || String(b.t.updatedAt || '').localeCompare(String(a.t.updatedAt || '')))
+  const shown = rows.slice(0, 100)
+  $('#search-count').textContent = rows.length
+    ? `${plural(rows.length, 'task', 'tasks')}${rows.length > shown.length ? `, the first ${shown.length} shown` : ''}`
+    : terms.length
+      ? `Nothing found for ${terms.map((x) => `“${x}”`).join(' and ')}${filtering ? ' with these filters' : ''}. Try fewer words, or another spelling.`
+      : 'No task matches these filters.'
+  list.innerHTML = shown
+    .map(({ t, set, doc, m, pct }) => {
+      const status = pct != null ? `${pct}%` : t.lastScore != null ? 'graded' : t.answered ? 'answered' : 'not answered'
+      const meta = [t.subject, set ? set.title || 'Untitled set' : '', set?.course, status].filter(Boolean).map(esc).join(' · ')
+      const snips = Search.FIELDS.filter((k) => k !== 'title' && m.hits[k])
+        .slice(0, 3)
+        .map((k) => `<div class="sr-snip"><span class="sr-field">${Search.FIELD_LABEL[k]}</span> ${Search.snippets(doc[k], m.hits[k]).join(' ')}</div>`)
+        .join('')
+      return `<li class="search-result${set?.tier === 'purple' ? ' purple' : ''}"><a href="#${esc(t.id)}" data-id="${esc(t.id)}" class="sr-title">${Search.markHtml(doc.title || t.title || 'Untitled task', m.hits.title || [])}</a>
+        <div class="sr-meta muted small">${meta}</div>${snips}</li>`
+    })
+    .join('')
+}
+async function openFromSearch(id) {
+  const terms = searchUi.terms
+  await openTaskAnywhere(id)
+  // the words found, marked in the open task (CSS Custom Highlight API; ignored where it is missing)
+  setTimeout(() => highlightTerms(terms), 60)
+}
+function highlightTerms(terms) {
+  if (!window.CSS?.highlights || typeof Highlight === 'undefined') return
+  CSS.highlights.delete('desq-search')
+  if (!terms.length || !state.current) return
+  const ranges = []
+  const walker = document.createTreeWalker($('#editor-view'), NodeFilter.SHOW_TEXT)
+  let n
+  while ((n = walker.nextNode()) && ranges.length < 400) {
+    const text = Search.fold(n.data)
+    for (const term of terms) {
+      for (let i = text.indexOf(term); i >= 0 && ranges.length < 400; i = text.indexOf(term, i + term.length)) {
+        const r = new Range()
+        r.setStart(n, i)
+        r.setEnd(n, i + term.length)
+        ranges.push(r)
+      }
+    }
+  }
+  if (ranges.length) CSS.highlights.set('desq-search', new Highlight(...ranges))
+}
+function clearHighlights() {
+  if (window.CSS?.highlights) CSS.highlights.delete('desq-search')
+}
+
 // ---------------------------------------------------------------- the trash (B2)
 async function openTrash() {
   await flushSave()
@@ -2492,6 +2660,7 @@ function paletteCommands() {
   act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar' })
   if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
   act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
+  act('Search in content', () => openSearch(''), { keys: '/', words: 'find statement answer guidelines filter course score' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
 
   const setTitle = (id) => state.sets.find((s) => s.id === id)?.title || ''
@@ -2512,6 +2681,7 @@ function shortcutList() {
   return [
     [`${m}+K`, 'Command palette: open a task or set, or run a command'],
     ['?', 'This list'],
+    ['/', 'Search in statements, answers and guidelines'],
     ['Ctrl+E', 'New formula in the editor'],
     [`${m}+S`, 'Save now (Desq also saves by itself)'],
     ['J / Ctrl+→', 'Next task in the set'],
@@ -2540,6 +2710,9 @@ function bindPalette() {
       } else if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement) && !palette.isOpen()) {
         e.preventDefault()
         palette.openSheet()
+      } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement) && !palette.isOpen()) {
+        e.preventDefault()
+        openSearch(state.query)
       }
     },
     true,
@@ -2682,7 +2855,38 @@ function bind() {
   $('#search').oninput = (e) => {
     state.query = e.target.value
     renderList()
+    // content matches join the list as soon as the index is loaded
+    if (state.query.trim() && !searchUi.docs) searchIndex().then(() => renderList(), () => {})
   }
+  $('#search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      openSearch(state.query)
+    }
+  })
+  $('#search-all').onclick = (e) => {
+    e.preventDefault()
+    openSearch(state.query)
+  }
+  $('#content-search').addEventListener('input', () => scheduleSearch())
+  $('#content-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      runSearch()
+    }
+  })
+  for (const id of ['sf-course', 'sf-set', 'sf-status', 'sf-min', 'sf-max']) $('#' + id).addEventListener(id.startsWith('sf-m') ? 'input' : 'change', () => scheduleSearch(150))
+  $('#sf-clear').onclick = () => {
+    for (const id of ['sf-course', 'sf-set', 'sf-status', 'sf-min', 'sf-max']) $('#' + id).value = ''
+    runSearch()
+  }
+  $('#search-results').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-id]')
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
+    e.preventDefault()
+    openFromSearch(a.dataset.id)
+  })
+  $('#editor-view').addEventListener('input', clearHighlights)
   for (const id of ['title', 'subject', 'source', 'max-points', 'guidelines']) {
     $('#' + id).addEventListener('input', scheduleSave)
   }
@@ -2792,6 +2996,10 @@ async function followHash() {
     if (!state.trashView) openTrash()
     return
   }
+  if (id === 'search') {
+    if (!state.searchView) openSearch(state.query)
+    return
+  }
   const known = () => (id.startsWith('set=') ? state.sets.some((s) => s.id === id.slice(4)) : state.tasks.some((t) => t.id === id))
   // a task or set made elsewhere (another tab, the Drive sync) since the list was loaded
   if (id && !known()) await loadTasks()
@@ -2800,7 +3008,7 @@ async function followHash() {
     if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
     if (state.current?.id !== id && known()) openTask(id)
-  } else if (state.current || state.setView || state.trashView) closeTask()
+  } else if (state.current || state.setView || state.trashView || state.searchView) closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)
