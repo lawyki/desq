@@ -59,6 +59,10 @@ Exam mode (a set with `mode: exam`):
 - Grading results stay hidden until "Submit exam". Then every task is graded in one go (with a progress bar), and a result page shows points per task, the total, and the strongest and weakest topics from the graders' comments.
 - Step checks stay available during the exam as an option, off by default, because the real exam has none.
 
+### Purple sets (added 7 Dec)
+
+A set has an optional `tier: "purple"` for university-level sets (see `purple-sections.md` in the Project and in Drive). They are shown with a purple accent (`#7c3aed`, also checked in dark mode) on the set title, in the sidebar group and in the set view. Purple sets are always `drill` and are counted separately on the progress page ("Purple"). Course chats can send `tier` with a set in `/api/import`.
+
 ### Multi-part tasks
 
 Long YO and olympiad tasks have parts a), b), c). A task gets an optional `parts`:
