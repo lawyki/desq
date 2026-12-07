@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   setTaskOps, cleanParts, applyTaskEdit, newSet, updateSet, taskStatus, effectiveMode, modeChange, checksLocked, recordGrading,
-  protectScored, countingScore, bestPractice,
+  protectScored, countingScore, bestPractice, examPhase, examEndsAt, gradingWaits, examChecksOff, examResult,
 } from '../public/sets.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,7 +36,51 @@ test('sets: only known fields, exam state cleaned, time limit sane', () => {
   assert.equal(s.evil, undefined)
   const u = updateSet(s, { timeLimitMin: '', exam: { startedAt: '2026-12-07T10:00:00.000Z', submittedAt: 'soon', allowChecks: 'yes' } })
   assert.equal(u.timeLimitMin, null)
-  assert.deepEqual(u.exam, { startedAt: '2026-12-07T10:00:00.000Z', submittedAt: null, allowChecks: false, result: null })
+  assert.deepEqual(u.exam, { startedAt: '2026-12-07T10:00:00.000Z', minutes: null, allowChecks: false, submittedAt: null })
+})
+
+test('exam mode: phases, the time limit, what is locked while it runs, the result page', () => {
+  const at = '2026-12-07T10:00:00.000Z'
+  const t0 = Date.parse(at)
+  let s = newSet({ title: 'Mock exam', mode: 'exam', timeLimitMin: 90 })
+  assert.equal(examPhase(s), 'ready')
+  assert.equal(examPhase(newSet({ title: 'Sheet' })), 'none')
+  assert.ok(gradingWaits(s), 'nothing is graded before the exam is submitted')
+  assert.ok(examChecksOff(s))
+  s = updateSet(s, { exam: { startedAt: at, minutes: s.timeLimitMin, allowChecks: true } })
+  assert.equal(examEndsAt(s), t0 + 90 * 60000)
+  assert.equal(examPhase(s, t0 + 60000), 'running')
+  assert.equal(examPhase(s, t0 + 91 * 60000), 'timeup')
+  assert.equal(examChecksOff(s), false, 'step checks when the exam was started with them')
+  // while it runs, mode, time limit and tier stay; cancelling (exam: null) frees them
+  const kept = updateSet(s, { mode: 'practice', timeLimitMin: 600, tier: 'purple' })
+  assert.deepEqual([kept.mode, kept.timeLimitMin, kept.tier], ['exam', 90, undefined])
+  assert.equal(updateSet(s, { exam: null, mode: 'practice' }).mode, 'practice')
+  // submitted: stays as it was, and grading opens
+  s = updateSet(s, { exam: { ...s.exam, submittedAt: '2026-12-07T11:20:00.000Z' } })
+  assert.equal(examPhase(s), 'submitted')
+  assert.equal(gradingWaits(s), false)
+  assert.deepEqual(updateSet(s, { exam: null }).exam, s.exam, 'a submitted exam cannot be cleared')
+  assert.equal(updateSet(s, { exam: { startedAt: at, submittedAt: null } }).exam.submittedAt, s.exam.submittedAt)
+
+  // the result: points per task, total, strongest and weakest with the graders' words, kinds of mistakes
+  const graded = (id, title, points, max, extra) => ({
+    id, title, maxPoints: max, officialGrade: { points, max_points: max, gradingId: 'g' + id },
+    gradings: [{ id: 'x' }, { id: 'g' + id, result: { points, max_points: max, strengths: ['Clear ' + title], criteria: [], issues: [], ...extra } }],
+  })
+  const tasks = [
+    graded('1', 'Cubic', 12, 12),
+    graded('2', 'Vectors', 4, 12, { criteria: [{ criterion: 'Dot product', awarded: 0, possible: 4 }, { criterion: 'Angle', awarded: 2, possible: 3 }], issues: [{ type: 'calculation', severity: 'major', explanation: 'Wrong sign' }, { type: 'justification', severity: 'minor' }] }),
+    graded('3', 'Probability', 9, 12, { issues: [{ type: 'justification', severity: 'major', explanation: 'No reason given' }] }),
+    { id: '4', title: 'Not graded', maxPoints: 12, gradings: [] },
+  ]
+  const r = examResult(tasks)
+  assert.deepEqual([r.points, r.max, r.pct, r.graded, r.total], [25, 48, 52, 3, 4])
+  assert.deepEqual(r.rows.map((x) => [x.n, x.points, x.max]), [[1, 12, 12], [2, 4, 12], [3, 9, 12], [4, null, 12]])
+  assert.deepEqual(r.strongest.map((x) => [x.title, x.note]), [['Cubic', 'Clear Cubic']])
+  assert.deepEqual(r.weakest.map((x) => [x.title, x.note]), [['Vectors', 'Dot product (0/4)']])
+  assert.deepEqual(r.issues.map((x) => [x.label, x.major, x.minor]), [['Justification', 1, 1], ['Calculation', 1, 0]])
+  assert.equal(r.rows[0].result, undefined, 'the rows carry no grading text')
 })
 
 test('parts: merged by id, server-side fields kept, maxPoints is the sum', () => {
@@ -257,11 +301,27 @@ test('scored tasks over the routes: the official grade locks', async () => {
   assert.equal((await call('GET', `/api/tasks/${t.id}`)).officialGrade.points, 9)
 })
 
-test('exam sets make their tasks scored; purple sets keep them drill', async () => {
+test('exam sets make their tasks scored and grade them after submitting; purple sets keep them drill', async () => {
   const a = await call('POST', '/api/tasks', { title: 'Exam task' })
   const b = await call('POST', '/api/tasks', { title: 'Purple task', gradingMode: 'scored' })
-  await call('POST', '/api/sets', { title: 'Mock exam', mode: 'exam', taskIds: [a.id] })
+  const ex = await call('POST', '/api/sets', { title: 'Mock exam', mode: 'exam', taskIds: [a.id] })
   await call('POST', '/api/sets', { title: 'Topology', tier: 'purple', taskIds: [b.id] })
+  const tryGrade = () => fetch(base + `/api/tasks/${a.id}/grade`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: [], promptItems: [] }) })
+  assert.equal((await tryGrade()).status, 403, 'not before the exam starts')
+  const startedAt = new Date().toISOString()
+  await call('PUT', `/api/sets/${ex.id}`, { exam: { startedAt, minutes: 360 } })
+  const r = await tryGrade()
+  assert.equal(r.status, 403, 'not while it runs')
+  assert.match((await r.json()).error, /graded when you submit the exam/)
+  // during the exam the mode stays exam
+  assert.equal((await call('PUT', `/api/sets/${ex.id}`, { mode: 'practice' })).mode, 'exam')
+  if (CLOUD) {
+    const c = await fetch(base + `/api/tasks/${a.id}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: math('x=1') }) })
+    assert.equal(c.status, 403, 'step checks are off during the exam unless it allows them')
+  }
+  const sub = await call('PUT', `/api/sets/${ex.id}`, { exam: { startedAt, minutes: 360, submittedAt: new Date().toISOString() } })
+  assert.ok(sub.exam.submittedAt)
+  assert.equal((await call('PUT', `/api/sets/${ex.id}`, { exam: null })).exam.submittedAt, sub.exam.submittedAt, 'a submitted exam stays')
   assert.equal((await call('POST', `/api/tasks/${a.id}/grade`, { items: [], promptItems: [] })).official, true)
   const gb = await call('POST', `/api/tasks/${b.id}/grade`, { items: [], promptItems: [] })
   assert.equal(gb.official, undefined)

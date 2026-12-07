@@ -457,9 +457,10 @@ app.get('/api/config', (req, res) => {
 
 app.post('/api/tasks/:id/grade', async (req, res) => {
   try {
-    const { gradeParts, recordGrading, effectiveMode } = await setsLib
+    const { gradeParts, recordGrading, effectiveMode, gradingWaits, GRADING_WAITS } = await setsLib
     const task = readTask(req.params.id)
     const set = task.setId ? readSet(task.setId) : null
+    if (gradingWaits(set)) return res.status(403).json({ error: GRADING_WAITS })
     const lang = req.body.lang === 'fi' ? 'fi' : 'en'
     const items = req.body.items || []
     const promptItems = req.body.promptItems || []

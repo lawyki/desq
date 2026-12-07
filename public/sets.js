@@ -26,25 +26,101 @@ function cleanFields(body = {}, base = {}) {
     const n = Math.round(Number(body.timeLimitMin))
     out.timeLimitMin = body.timeLimitMin == null || body.timeLimitMin === '' || !(n > 0) ? null : Math.min(n, 24 * 60)
   }
-  if ('exam' in body) out.exam = cleanExam(body.exam)
+  if ('exam' in body) out.exam = cleanExam(body.exam, base.exam)
   // tier 'purple': a university-level set (purple accent); always drill, so never an exam
   if ('tier' in body) {
     if (body.tier === 'purple') out.tier = 'purple'
     else delete out.tier
   }
   if (out.tier === 'purple') out.mode = 'practice'
+  // while an exam runs its mode, time and tier stay (cancel the exam first)
+  if (base.mode === 'exam' && base.exam?.startedAt && !base.exam?.submittedAt && out.exam?.startedAt) {
+    out.mode = 'exam'
+    out.timeLimitMin = base.timeLimitMin ?? null
+    if (base.tier) out.tier = base.tier
+    else delete out.tier
+  }
   return out
 }
 
-// exam mode state: when it started and was submitted, whether step checks are allowed meanwhile, and the result
-function cleanExam(e) {
-  if (!e || typeof e !== 'object') return null
-  let result = null
-  if (e.result && typeof e.result === 'object') {
-    const json = JSON.stringify(e.result)
-    if (json.length < 100000) result = JSON.parse(json)
+// exam mode state: { startedAt, minutes, allowChecks, submittedAt }. minutes is the time limit when it started;
+// allowChecks lets step checks run during the exam (off by default: the real exam has none). A submitted exam
+// stays as it was: its gradings are the official scores.
+function cleanExam(e, old) {
+  if (old?.submittedAt) return old
+  if (!e || typeof e !== 'object' || !isoOrNull(e.startedAt)) return null
+  const minutes = Math.round(Number(e.minutes))
+  return {
+    startedAt: isoOrNull(e.startedAt),
+    minutes: minutes > 0 ? Math.min(minutes, 24 * 60) : null,
+    allowChecks: e.allowChecks === true,
+    submittedAt: isoOrNull(e.submittedAt),
   }
-  return { startedAt: isoOrNull(e.startedAt), submittedAt: isoOrNull(e.submittedAt), allowChecks: e.allowChecks === true, result }
+}
+
+// ---------------------------------------------------------------- exam mode
+// none (not an exam), ready (not started), running, timeup (time over, not yet submitted), submitted
+export function examPhase(set, now = Date.now()) {
+  if (set?.exam?.submittedAt) return 'submitted'
+  if (!set || set.mode !== 'exam') return 'none'
+  if (!set.exam?.startedAt) return 'ready'
+  return now >= examEndsAt(set) ? 'timeup' : 'running'
+}
+export const examMinutes = (set) => set?.exam?.minutes || set?.timeLimitMin || EXAM_MINUTES
+export const examEndsAt = (set) => Date.parse(set.exam.startedAt) + 60000 * examMinutes(set)
+// the tasks of an exam are graded when it is submitted, not before (the results stay hidden until then)
+export const gradingWaits = (set) => Boolean(set && set.mode === 'exam' && !set.exam?.submittedAt)
+export const GRADING_WAITS = 'Exam: the tasks are graded when you submit the exam.'
+// step checks during an exam: only when it was started with them allowed
+export const examChecksOff = (set) => gradingWaits(set) && !set.exam?.allowChecks
+
+const ISSUE_LABELS = {
+  calculation: 'Calculation', reasoning: 'Reasoning', justification: 'Justification', notation: 'Notation',
+  units: 'Units', missing_step: 'Missing steps', final_answer: 'Final answer', other: 'Other',
+}
+// The result page of a submitted exam, from its tasks (full tasks, in the set's order) and their official
+// gradings: points per task, the total, the strongest and weakest tasks with the graders' own words, and the
+// kinds of mistakes that cost points. No extra call to Claude.
+export function examResult(tasks) {
+  const rows = tasks.map((t, i) => {
+    const og = t.officialGrade
+    const g = og ? (t.gradings || []).find((x) => x.id === og.gradingId) : null
+    const max = og ? Number(og.max_points) || 0 : Number(t.maxPoints) || 0
+    return { n: i + 1, id: t.id, title: t.title || 'Untitled task', max, points: og ? og.points : null, pct: og && max ? Math.round((100 * og.points) / max) : og ? 0 : null, result: g?.result || null }
+  })
+  const graded = rows.filter((r) => r.points != null)
+  const points = graded.reduce((a, r) => a + r.points, 0)
+  const max = rows.reduce((a, r) => a + r.max, 0)
+  const byPct = [...graded].sort((a, b) => b.pct - a.pct || a.n - b.n)
+  const k = Math.min(3, Math.floor(graded.length / 2))
+  const brief = (r) => ({ n: r.n, id: r.id, title: r.title, points: r.points, max: r.max })
+  const strongest = byPct.slice(0, k).map((r) => ({ ...brief(r), note: r.result?.strengths?.[0] || '' }))
+  const weakest = byPct
+    .slice(byPct.length - k)
+    .reverse()
+    .filter((r) => r.pct < 100)
+    .map((r) => ({ ...brief(r), note: costliest(r.result) }))
+  const kinds = {}
+  for (const r of graded) {
+    for (const i of r.result?.issues || []) {
+      const k2 = ISSUE_LABELS[i.type] ? i.type : 'other'
+      kinds[k2] = kinds[k2] || { type: k2, label: ISSUE_LABELS[k2], major: 0, minor: 0 }
+      kinds[k2][i.severity === 'major' ? 'major' : 'minor']++
+    }
+  }
+  const issues = Object.values(kinds).sort((a, b) => 2 * b.major + b.minor - (2 * a.major + a.minor))
+  return {
+    rows: rows.map(({ result, ...r }) => r),
+    points, max, pct: max ? Math.round((100 * points) / max) : 0,
+    graded: graded.length, total: rows.length, strongest, weakest, issues,
+  }
+}
+// what cost the most points in one grading, in the grader's words
+function costliest(result) {
+  const lost = (result?.criteria || []).filter((c) => c.possible > c.awarded).sort((a, b) => b.possible - b.awarded - (a.possible - a.awarded))
+  if (lost.length) return `${lost[0].criterion} (${lost[0].awarded}/${lost[0].possible})`
+  const major = (result?.issues || []).find((i) => i.severity === 'major') || (result?.issues || [])[0]
+  return major ? major.explanation : ''
 }
 
 export function newSet(body = {}, now = new Date().toISOString()) {

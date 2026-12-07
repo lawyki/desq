@@ -10,7 +10,7 @@ import { translateHtml, sha256Hex } from '../server/translate.mjs'
 import { extractTasks, statementToHtml } from '../server/extract.mjs'
 import {
   newSet, updateSet, importedSet, setTaskOps, applyTaskEdit, importedParts, partsTotal, taskStatus,
-  gradeParts, recordGrading, checksLocked, protectScored, modeChange, effectiveMode, creationFields,
+  gradeParts, recordGrading, checksLocked, protectScored, modeChange, effectiveMode, creationFields, gradingWaits, GRADING_WAITS,
 } from '../public/sets.js'
 
 export class DesqCompute extends Container {
@@ -535,6 +535,7 @@ async function handleData(path, request, env) {
     const body = await request.json()
     const lang = body.lang === 'fi' ? 'fi' : 'en'
     const set = t.setId ? await readSet(env, t.setId) : null
+    if (gradingWaits(set)) return json({ error: GRADING_WAITS }, 403)
     const parts = gradeParts(t, body.parts)
     const limit = Number(env.GUEST_GRADES_PER_DAY || 10)
     if (!(await underDailyLimit(env, 'grades', limit))) {
