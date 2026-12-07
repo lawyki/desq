@@ -790,12 +790,13 @@ function taskRow(t, set) {
   const scored = Sets.effectiveMode(t, set) === 'scored'
   const sc = !hide && t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
   const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : ''
+  const grading = gradingNow.has(t.id)
   const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && 'purple-task']
     .filter(Boolean)
     .join(' ')
   return `<li data-id="${t.id}" ${set ? `data-in-set="${set.id}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
     <span class="t-title">${scored ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${t.partCount} parts</span>` : ''}</span>
-    <span class="t-score ${cls}">${sc}</span>
+    <span class="t-score ${grading ? 'grading' : cls}">${grading ? 'Grading…' : sc}</span>
     <span class="t-meta">${esc(t.source || t.subject)} · ${fmtDate(t.updatedAt)}</span>
   </li>`
 }
@@ -1499,17 +1500,26 @@ function bindTheme() {
 // ---- undo toast
 let toastTimer = null
 let toastUndo = null
-function toast(message, undo) {
+// open: the whole toast is a button that runs it (a grading that finished on another task opens that task)
+function toast(message, undo, { open } = {}) {
   const el = $('#toast')
   clearTimeout(toastTimer)
   toastUndo = undo || null
-  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">Undo</button>' : ''}`
+  el.innerHTML = open
+    ? `<button type="button" class="toast-open"><span>${esc(message)}</span><span class="toast-go">Open</span></button>`
+    : `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">Undo</button>' : ''}`
   el.classList.remove('hidden')
   if (undo) $('#toast-undo').onclick = runToastUndo
+  if (open)
+    el.querySelector('.toast-open').onclick = () => {
+      clearTimeout(toastTimer)
+      el.classList.add('hidden')
+      open()
+    }
   toastTimer = setTimeout(() => {
     el.classList.add('hidden')
     toastUndo = null
-  }, 9000)
+  }, open ? 15000 : 9000)
 }
 async function runToastUndo() {
   const undo = toastUndo
@@ -1606,10 +1616,12 @@ async function openTask(id) {
   renderScoreLine()
   renderSteps(t.lastCheck)
   const last = (t.gradings || []).at(-1)
-  renderGrade(last)
+  const grading = gradingNow.has(t.id)
+  if (grading) $('#tab-grade').innerHTML = GRADE_BUSY
+  else renderGrade(last)
   renderHistory()
   leanUi.err = {}
-  setTab(last ? 'grade' : 'steps')
+  setTab(last || grading ? 'grade' : 'steps')
   $('#save-state').textContent = `Saved ${fmtDate(t.updatedAt)}`
   renderSaveState()
   location.hash = id
@@ -1754,35 +1766,71 @@ function removePart(id) {
 }
 const hasAnswer = (html) => Boolean(String(html || '').replace(/<br\s*\/?>|&nbsp;|\s/gi, '').length)
 
-async function checkParts(parts, { quiet } = {}) {
-  const todo = parts.filter((p) => extractItems(p.answerHtml).some((i) => i.kind === 'math'))
+// Step checks and gradings that are running, by task id. Each keeps going when another task is opened, and its result
+// goes to the task it was started for: shown if that task is open, in its sidebar row in any case ("Grading…" meanwhile).
+const checkingNow = new Map() // task id -> number of checks running
+const gradingNow = new Map() // task id -> { title }
+// the open copy of a task, if it is open now (closing a task and opening it again gives a new copy)
+const openCopy = (id) => (state.current?.id === id ? state.current : null)
+const taskShown = (id) => Boolean(openCopy(id)) && !$('#editor-view').classList.contains('hidden')
+
+// what a check works on, taken when it starts: the task and the answers in its editors (all parts, or some)
+function checkJob(only) {
+  const parts = state.parts?.length ? only || state.parts : null
+  return {
+    t: state.current,
+    inParts: Boolean(parts),
+    lists: parts ? parts.map((p) => ({ partId: p.id, items: extractItems(p.answerHtml) })) : [{ partId: null, items: extractItems(state.answerHtml) }],
+  }
+}
+async function checkTask({ t, inParts, lists }, { quiet } = {}) {
+  const id = t.id
+  const todo = lists.filter((x) => x.items.some((i) => i.kind === 'math'))
   if (!todo.length) {
-    if (!quiet) {
-      renderSteps()
-      setTab('steps')
+    if (!quiet && openCopy(id)) {
+      if (inParts) {
+        renderSteps()
+        setTab('steps')
+      } else $('#tab-steps').innerHTML = '<p class="muted">No formulas in the answer yet.</p>'
     }
     return null
   }
-  const btn = $('#check-btn')
-  btn.disabled = true
-  btn.textContent = 'Checking…'
+  checkingNow.set(id, (checkingNow.get(id) || 0) + 1)
+  updateCheckButtons()
   try {
-    for (const p of todo) p.lastCheck = await store.check(state.current.id, extractItems(p.answerHtml), p.id)
+    const checks = []
+    for (const { partId, items } of todo) {
+      const check = await store.check(id, items, partId || undefined)
+      checks.push(check)
+      const open = openCopy(id)
+      if (open && partId) {
+        const p = state.parts?.find((x) => x.id === partId)
+        if (p) p.lastCheck = check
+      } else if (open) open.lastCheck = check
+      else if (!partId) t.lastCheck = check
+    }
     driveChanged()
-    renderSteps()
-    if (!quiet) setTab('steps')
-    const row = rowOf(state.current.id)
+    const row = rowOf(id)
     if (row) {
       row.checked = true
-      row.stepErrors = todo.reduce((a, p) => a + p.lastCheck.results.filter((r) => r.status === 'error').length, 0)
+      row.stepErrors = checks.reduce((a, c) => a + c.results.filter((r) => r.status === 'error').length, 0)
       renderList()
     }
-    return todo.map((p) => p.lastCheck)
+    if (openCopy(id)) {
+      renderSteps(openCopy(id).lastCheck)
+      if (!quiet) setTab('steps')
+    }
+    return inParts ? checks : checks[0]
   } catch (e) {
-    $('#tab-steps').innerHTML = `<div class="error-box">${esc(e.message)}</div>`
-    setTab('steps')
+    if (openCopy(id)) {
+      $('#tab-steps').innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+      if (inParts && !quiet) setTab('steps')
+    } else if (!quiet) toast(`Step check failed: ${t.title || 'Untitled task'}: ${e.message}`)
+    return null
   } finally {
-    btn.textContent = 'Check steps'
+    const n = (checkingNow.get(id) || 1) - 1
+    if (n) checkingNow.set(id, n)
+    else checkingNow.delete(id)
     updateCheckButtons()
   }
 }
@@ -1831,10 +1879,9 @@ const isCloud = () => Boolean(state.config?.googleClientId)
 // in the cloud a scored task's step checks wait for its official grading (the local server keeps them); during an
 // exam they are off everywhere unless the exam was started with them
 const setOfCurrent = () => (state.current ? setOf(rowOf(state.current.id) || state.current) : null)
-function checksHeld() {
-  const t = state.current
+function checksHeld(t = state.current) {
   if (!t) return false
-  const set = setOfCurrent()
+  const set = setOf(rowOf(t.id) || t)
   return Sets.examChecksOff(set) || (isCloud() && Sets.checksLocked(t, set))
 }
 const heldText = () =>
@@ -1844,16 +1891,23 @@ const heldText = () =>
 function updateCheckButtons() {
   const held = checksHeld()
   const title = held ? heldText() : ''
-  $('#check-btn').disabled = held
-  $('#check-btn').title = title
+  // checks and gradings run per task: the buttons show the open task's own, another task's run leaves them free
+  const id = state.current?.id
+  const checking = Boolean(id && checkingNow.has(id))
+  const grading = Boolean(id && gradingNow.has(id))
+  const c = $('#check-btn')
+  c.disabled = held || checking
+  c.textContent = checking ? 'Checking…' : 'Check steps'
+  c.title = title
   document.querySelectorAll('.part-check').forEach((b) => {
-    b.disabled = held
+    b.disabled = held || checking
     b.title = title
   })
   // an exam's tasks are graded when it is submitted
   const waits = Sets.gradingWaits(setOfCurrent())
   const g = $('#grade-btn')
-  if (g.textContent !== 'Grading…') g.disabled = waits
+  g.disabled = waits || grading
+  g.textContent = grading ? 'Grading…' : 'Grade answer'
   g.title = waits ? 'Graded when you submit the exam' : ''
 }
 function renderModeSelect() {
@@ -2477,34 +2531,9 @@ function stepsHtml(check) {
 
 async function runCheck({ quiet } = {}) {
   if (!state.current || checksHeld()) return null
+  const job = checkJob()
   await flushSave()
-  if (state.parts?.length) return checkParts(state.parts, { quiet })
-  const items = extractItems(state.answerHtml)
-  if (!items.some((i) => i.kind === 'math')) {
-    if (!quiet) $('#tab-steps').innerHTML = '<p class="muted">No formulas in the answer yet.</p>'
-    return null
-  }
-  const btn = $('#check-btn')
-  btn.disabled = true
-  btn.textContent = 'Checking…'
-  try {
-    const check = await store.check(state.current.id, items)
-    state.current.lastCheck = check
-    driveChanged()
-    renderSteps(check)
-    if (!quiet) setTab('steps')
-    const row = state.tasks.find((t) => t.id === state.current.id)
-    if (row) {
-      row.stepErrors = check.results.filter((r) => r.status === 'error').length
-      renderList()
-    }
-    return check
-  } catch (e) {
-    $('#tab-steps').innerHTML = `<div class="error-box">${esc(e.message)}</div>`
-  } finally {
-    btn.disabled = false
-    btn.textContent = 'Check steps'
-  }
+  return checkTask(job, { quiet })
 }
 
 // ---------------------------------------------------------------- Lean (part C, lean.js)
@@ -2867,6 +2896,10 @@ function renderHistory() {
     attemptsHtml()
 }
 
+const GRADE_BUSY =
+  '<p class="muted" role="status">Checking steps and grading the whole answer…</p><div class="skel-block" aria-hidden="true"><span class="skel w40"></span><span class="skel w90"></span><span class="skel w75"></span><span class="skel w60"></span><span class="skel w85"></span></div>'
+// Grades the open task. Several gradings can run at once (one per task): the result goes to the task it was
+// started for and shows only if that task is open; otherwise a toast says it is ready and opens it.
 async function runGrade() {
   if (!state.current) return
   if (!state.config?.hasApiKey) {
@@ -2875,51 +2908,71 @@ async function runGrade() {
     return
   }
   const t0 = state.current
+  const id = t0.id
+  if (gradingNow.has(id)) return
   if (Sets.gradingWaits(setOfCurrent())) {
     setTab('grade')
     $('#tab-grade').innerHTML = `<p class="muted">${Sets.GRADING_WAITS}</p>`
     return
   }
   if (Sets.effectiveMode(t0, setOfCurrent()) === 'scored' && !t0.officialGrade && !confirm("Scored task: your first grading counts and can't be redone.")) return
-  const btn = $('#grade-btn')
-  btn.disabled = true
-  btn.textContent = 'Grading…'
+  // what is graded is what the editors hold now, whichever task is open when the result comes back
+  const title = $('#title').value.trim() || t0.title || 'Untitled task'
+  const req = gradeRequest(state)
+  const job = checksHeld(t0) ? null : checkJob()
+  gradingNow.set(id, { title })
+  updateCheckButtons()
   setTab('grade')
-  $('#tab-grade').innerHTML = '<p class="muted" role="status">Checking steps and grading the whole answer…</p><div class="skel-block" aria-hidden="true"><span class="skel w40"></span><span class="skel w90"></span><span class="skel w75"></span><span class="skel w60"></span><span class="skel w85"></span></div>'
+  $('#tab-grade').innerHTML = GRADE_BUSY
+  renderList()
   try {
-    await runCheck({ quiet: true })
-    const { items, promptItems, extra } = gradeRequest(state)
-    const { after, ...entry } = await store.grade(state.current.id, items, promptItems, extra)
-    state.current.gradings = [...(state.current.gradings || []), entry]
-    if ((state.current.guidelines || '').trim()) $('#guidelines-block').open = true
-    if (after) {
-      state.current.officialGrade = after.officialGrade || undefined
-      if (after.lastCheck) state.current.lastCheck = after.lastCheck
+    await flushSave()
+    if (job) await checkTask(job, { quiet: true })
+    const { after, ...entry } = await store.grade(id, req.items, req.promptItems, req.extra)
+    gradingNow.delete(id)
+    const open = openCopy(id)
+    for (const t of new Set([t0, open])) {
+      if (!t) continue
+      // a copy opened after the server saved the grading has it already
+      if (!(t.gradings || []).some((g) => (entry.id && g.id === entry.id) || g.at === entry.at)) t.gradings = [...(t.gradings || []), entry]
+      if (after) {
+        t.officialGrade = after.officialGrade || undefined
+        if (after.lastCheck) t.lastCheck = after.lastCheck
+      }
+    }
+    if (after && open) {
       for (const pc of after.partChecks || []) {
         const p = state.parts?.find((x) => x.id === pc.id)
         if (p && pc.lastCheck) p.lastCheck = pc.lastCheck
       }
-      renderSteps(state.current.lastCheck)
-      renderScoreLine()
-      renderModeSelect()
-      updateCheckButtons()
     }
     driveChanged()
-    renderGrade(entry)
-    renderHistory()
-    const row = state.tasks.find((t) => t.id === state.current.id)
+    const ref = open || t0
+    const row = rowOf(id)
     if (row) {
-      row.lastScore = state.current.officialGrade ? state.current.officialGrade.points : entry.result.points
-      row.officialPoints = state.current.officialGrade?.points
+      row.lastScore = ref.officialGrade ? ref.officialGrade.points : entry.result.points
+      row.officialPoints = ref.officialGrade?.points
       row.gradedAt = entry.at
-      renderList()
     }
+    if (open) {
+      if ((open.guidelines || '').trim()) $('#guidelines-block').open = true
+      if (after) {
+        renderSteps(open.lastCheck)
+        renderScoreLine()
+        renderModeSelect()
+      }
+      renderGrade(entry)
+      renderHistory()
+    }
+    if (!taskShown(id)) toast(`Grading ready: ${title} ${entry.result.points}/${entry.result.max_points}`, null, { open: () => openTaskAnywhere(id) })
   } catch (e) {
-    $('#tab-grade').innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    gradingNow.delete(id)
+    if (openCopy(id)) $('#tab-grade').innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    if (!taskShown(id)) toast(`Grading failed: ${title}: ${e.message}`, null, { open: () => openTaskAnywhere(id) })
   } finally {
-    btn.disabled = false
-    btn.textContent = 'Grade answer'
+    gradingNow.delete(id)
     updateCheckButtons()
+    renderList()
   }
 }
 
@@ -4055,7 +4108,7 @@ function bind() {
     const p = sec && state.parts?.find((x) => x.id === sec.dataset.part)
     if (!p) return
     if (e.target.closest('.part-remove')) removePart(p.id)
-    else if (e.target.closest('.part-check')) checkParts([p])
+    else if (e.target.closest('.part-check')) checkTask(checkJob([p]))
   })
   $('#parts').addEventListener('input', (e) => {
     if (!e.target.classList.contains('part-max')) return
