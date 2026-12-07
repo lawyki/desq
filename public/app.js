@@ -1047,14 +1047,15 @@ function loadGsi() {
   }))
 }
 
-// read: the read-only permission is required (Open from Drive, "Inbox: allow reading");
-// wantRead: ask for it too, but go on without it if the user leaves it out (setting up the sync)
-async function driveToken(interactive, read = false, { wantRead = false } = {}) {
-  if (drive.token && Date.now() < drive.tokenUntil && (!read || drive.canRead) && (!wantRead || drive.canRead)) return drive.token
+// read: also the read-only permission (Open from Drive, "Inbox: allow reading"). Google shows its "unverified app"
+// warning for that one, so the sync itself asks only for drive.file; a read permission given before comes along
+// by itself (Google includes the scopes granted earlier)
+async function driveToken(interactive, read = false) {
+  if (drive.token && Date.now() < drive.tokenUntil && (!read || drive.canRead)) return drive.token
   if (!interactive && read && !drive.canRead) throw new Error('sign in to Google Drive again')
   if (!interactive && (!drive.token || Date.now() >= drive.tokenUntil)) throw new Error('sign in to Google Drive again')
   await loadGsi()
-  const scopes = ['https://www.googleapis.com/auth/drive.file', ...(read || wantRead || drive.canRead ? [DRIVE_READ] : [])]
+  const scopes = ['https://www.googleapis.com/auth/drive.file', ...(read || drive.canRead ? [DRIVE_READ] : [])]
   return new Promise((resolve, reject) => {
     drive.client = google.accounts.oauth2.initTokenClient({
       client_id: state.config.googleClientId,
@@ -1247,21 +1248,21 @@ async function afterPass(report) {
   }
 }
 
-// "Sync with Google Drive": the Desq folder goes into a folder the user picks (default My Drive)
+// "Sync with Google Drive" asks only for drive.file (no "unverified app" warning). With the read permission already
+// given, the user picks where the Desq folder goes; without it Desq cannot list folders, so it goes into My Drive.
 async function driveSetup() {
   try {
-    await driveToken(true, false, { wantRead: true })
+    await driveToken(true)
   } catch (e) {
     drive.error = /access_denied|popup/.test(e.message) ? 'Google Drive permission not given' : e.message
     renderDrive()
     return
   }
-  // without the read permission Desq cannot list folders: straight to My Drive
   if (drive.canRead) openDriveBrowser({ pick: true })
-  else await createSyncFolder(null, 'My Drive')
+  else await createSyncFolder(null, 'My Drive', { picked: false })
 }
 
-async function createSyncFolder(parentId, parentName) {
+async function createSyncFolder(parentId, parentName, { picked = true } = {}) {
   drive.syncing = true
   drive.error = null
   renderDrive('Setting up the Desq folder…')
@@ -1273,6 +1274,8 @@ async function createSyncFolder(parentId, parentName) {
     drive.sync = s
     if (fellBack) {
       drive.notices.push(`Google Drive did not let Desq make a folder in “${parentName}”, so the Desq folder is in My Drive. You can move it anywhere in Drive; syncing keeps working.`)
+    } else if (!picked) {
+      drive.notices.push('The Desq folder is in My Drive. You can move it anywhere in Drive; syncing keeps working.')
     }
   } catch (e) {
     drive.error = e.message
