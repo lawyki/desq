@@ -204,6 +204,70 @@ test('Inbox file in the task format becomes one new task', () => {
   assert.deepEqual(imageNames(p.fields.answerMd), ['a1b2c3d4e5f60718.png'])
 })
 
+test('task file: a task in parts', () => {
+  const t = {
+    ...sample,
+    promptHtml: 'Let f(x) = x<sup>3</sup> - 3x.',
+    answerHtml: '',
+    answerText: '',
+    maxPoints: 12,
+    parts: [
+      { id: 'aa11', label: 'a', maxPoints: 4, promptHtml: 'Find the zeros.', promptHtmlFi: 'Etsi nollakohdat.', answerHtml: m('x=0'), answerText: 'x=0', lastCheck: { at: 'x' } },
+      { id: 'bb22', label: 'b', maxPoints: 8, promptHtml: 'Find the extreme values.', promptHtmlFi: '', answerHtml: '', answerText: '', lastCheck: null },
+    ],
+    gradings: [{ id: 'g1', at: '2026-12-03T10:14:00Z', official: true, result: { points: 9, max_points: 12, verdict: 'Fine.', parts: [{ label: 'a', points: 4, max_points: 4 }, { label: 'b', points: 5, max_points: 8 }] } }],
+  }
+  const file = taskToMd(t)
+  assert.match(file, /\nmaxPoints: 12\nparts: a:4, b:8\nupdatedAt:/)
+  assert.doesNotMatch(file, /\n## Answer\n/, 'an empty shared answer is left out')
+  assert.match(file, /## Marking guidelines\n\n[\s\S]*\n## a\) Task \(EN\)\n\nFind the zeros\.\n\n## a\) Task \(FI\)\n\nEtsi nollakohdat\.\n\n## a\) Answer\n\n\$\$x=0\$\$\n\n## b\) Task \(EN\)/)
+  assert.match(file, /- 2026-12-03 10:14 UTC · 9\/12 \(a\) 4\/4, b\) 5\/8\) · official · Fine\./)
+  const p = parseTaskMd(file, { expectId: t.id })
+  assert.ok(p.ok, p.error)
+  assert.equal(p.fields.parts.length, 2)
+  assert.equal(p.fields.maxPoints, 12)
+  assert.deepEqual(changedFields(t, p.fields), {}, 'an untouched file changes nothing')
+
+  // an edit in Drive: b) gets an answer and 6 points; a) keeps its id and its step check (the server keeps that)
+  const q = parseTaskMd(file.replace('parts: a:4, b:8', 'parts: a:4, b:6').replace('## b) Answer\n', '## b) Answer\n\n$$x=\\pm 1$$\n'), { expectId: t.id })
+  assert.ok(q.ok, q.error)
+  const ch = changedFields(t, q.fields)
+  assert.deepEqual(Object.keys(ch).sort(), ['maxPoints', 'parts'])
+  assert.equal(ch.maxPoints, 10)
+  assert.deepEqual(ch.parts.map((x) => [x.id, x.label, x.maxPoints]), [['aa11', 'a', 4], ['bb22', 'b', 6]])
+  assert.equal(ch.parts[0].answerHtml, t.parts[0].answerHtml, 'unchanged part keeps its HTML')
+  assert.equal(ch.parts[1].answerHtml, m('x=\\pm 1'))
+  assert.equal(ch.parts[1].answerText, htmlToText(m('x=\\pm 1')))
+
+  // a new part c) added in Drive gets no id (the server gives it one)
+  const r = parseTaskMd(file.replace('parts: a:4, b:8', 'parts: a:4, b:8, c:2').replace(MARK_RE, '## c) Task (EN)\n\nSketch it.\n\n## c) Task (FI)\n\n## c) Answer\n\n$&'), { expectId: t.id })
+  assert.ok(r.ok, r.error)
+  const rc = changedFields(t, r.fields)
+  assert.deepEqual(rc.parts.map((x) => x.label), ['a', 'b', 'c'])
+  assert.equal(rc.parts[2].id, undefined)
+  assert.equal(rc.parts[2].promptHtml, 'Sketch it.')
+
+  // parts that do not match the front matter are refused, never guessed
+  for (const [name, text] of Object.entries({
+    'part not listed': file.replace('parts: a:4, b:8', 'parts: a:4'),
+    'bad parts line': file.replace('parts: a:4, b:8', 'parts: a=4'),
+    'part section twice': file.replace('## b) Task (EN)', '## a) Task (EN)'),
+    'unknown part section': file.replace('## b) Answer', '## b) Notes'),
+  })) assert.equal(parseTaskMd(text, { expectId: t.id }).ok, false, name)
+
+  // the parts removed by hand (line and sections): the task gets no parts
+  const plain = file.replace('parts: a:4, b:8\n', '').replace(/## a\) Task \(EN\)[\s\S]*?(?=<!--)/, '## Answer\n\n')
+  const s = parseTaskMd(plain, { expectId: t.id })
+  assert.ok(s.ok, s.error)
+  assert.deepEqual(changedFields(t, s.fields).parts, [])
+
+  // an Inbox file in parts becomes a new task in parts
+  const body = newTaskFromMd(p.fields)
+  assert.deepEqual(body.parts.map((x) => [x.label, x.maxPoints, x.promptHtml]), [['a', 4, 'Find the zeros.'], ['b', 8, 'Find the extreme values.']])
+  assert.equal(body.maxPoints, 12)
+})
+const MARK_RE = /<!-- Everything below/
+
 test('file names and folders', () => {
   assert.equal(shortId('2026-12-04-3f9c2a'), '3f9c2a')
   assert.equal(shortId('3f9c2a7e-1234-5678'), '3f9c2a7e')

@@ -366,11 +366,36 @@ function fmtUtc(iso) {
   return isNaN(d) ? '' : d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
 }
 
+// A task in parts (a), b), c) ...) adds "parts: a:4, b:8" to the front matter and, after the marking guidelines,
+// "## a) Task (EN)", "## a) Task (FI)" and "## a) Answer" for each part. "## Task (EN)" is then the shared
+// introduction, and "## Answer" is left out unless it has something in it.
+const PART_KINDS = [
+  ['promptMd', 'Task (EN)'],
+  ['promptFiMd', 'Task (FI)'],
+  ['answerMd', 'Answer'],
+]
+const LABEL_RE = /^[A-Za-z0-9]{1,8}$/
+export const partsLine = (parts) => parts.map((p) => `${p.label}:${Number(p.maxPoints) || 0}`).join(', ')
+export function parsePartsLine(v) {
+  const out = []
+  for (const bit of String(v || '').split(',')) {
+    const m = bit.trim().match(/^([A-Za-z0-9]{1,8})\s*:\s*(\d{1,2})$/)
+    if (!m) return null
+    if (out.some((p) => p.label === m[1])) return null
+    out.push({ label: m[1], maxPoints: Math.min(60, Number(m[2])) })
+  }
+  return out.length ? out : null
+}
+
 export function taskToMd(task) {
   const gradings = (task.gradings || []).map((g) => {
     const r = g.result || {}
-    return `- ${fmtUtc(g.at)} · ${r.points ?? '?'}/${r.max_points ?? task.maxPoints ?? '?'} · ${oneLine(r.verdict || '').trim()}`
+    const official = g.official || (g.id && task.officialGrade?.gradingId === g.id) ? ' · official' : ''
+    const perPart = Array.isArray(r.parts) && r.parts.length ? ` (${r.parts.map((p) => `${p.label}) ${p.points}/${p.max_points}`).join(', ')})` : ''
+    return `- ${fmtUtc(g.at)} · ${r.points ?? '?'}/${r.max_points ?? task.maxPoints ?? '?'}${perPart}${official} · ${oneLine(r.verdict || '').trim()}`
   })
+  const parts = Array.isArray(task.parts) && task.parts.length ? task.parts.filter((p) => LABEL_RE.test(String(p.label))) : []
+  const answerMd = htmlToMd(task.answerHtml)
   const guidelines = String(task.guidelines || '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
@@ -384,6 +409,7 @@ export function taskToMd(task) {
     `subject: ${yamlValue(task.subject || 'Mathematics (long)')}`,
     `source: ${yamlValue(task.source || '')}`,
     `maxPoints: ${Number(task.maxPoints) || 12}`,
+    ...(parts.length ? [`parts: ${partsLine(parts)}`] : []),
     `updatedAt: ${task.updatedAt || ''}`,
     '---',
     '',
@@ -401,10 +427,12 @@ export function taskToMd(task) {
     '',
     guidelines,
     '',
-    '## Answer',
-    '',
-    htmlToMd(task.answerHtml),
-    '',
+    ...(parts.length && !answerMd ? [] : ['## Answer', '', answerMd, '']),
+    ...parts.flatMap((p) => [
+      `## ${p.label}) Task (EN)`, '', htmlToMd(p.promptHtml), '',
+      `## ${p.label}) Task (FI)`, '', htmlToMd(p.promptHtmlFi), '',
+      `## ${p.label}) Answer`, '', htmlToMd(p.answerHtml), '',
+    ]),
     MARKER,
     '',
     '## Gradings',
@@ -452,23 +480,40 @@ export function parseTaskMd(text, { expectId } = {}) {
   let i = body.findIndex((l) => l.trim())
   if (i < 0 || !/^# \S/.test(body[i])) return fail('the "# title" line is missing')
   const title = body[i].slice(2).trim()
+  // a task in parts: the labels and points come from "parts:" in the front matter
+  let partList = null
+  if (meta.parts != null && String(meta.parts).trim()) {
+    partList = parsePartsLine(meta.parts)
+    if (!partList) return fail('the front matter line "parts" is not like "a:4, b:8"')
+  }
+  const partFound = Object.fromEntries((partList || []).map((p) => [p.label, {}]))
   const found = {}
   let current = null
   for (i = i + 1; i < body.length; i++) {
     const l = body[i]
     const h = l.match(/^##\s+(.+?)\s*$/)
     if (h) {
-      const name = h[1].replace(/\s+/g, ' ').toLowerCase()
-      const sec = SECTIONS.find(([, label]) => label.toLowerCase() === name)
+      const name = h[1].replace(/\s+/g, ' ')
+      const pm = name.match(/^([A-Za-z0-9]{1,8})\)\s+(.+)$/)
+      if (pm) {
+        const kind = PART_KINDS.find(([, label]) => label.toLowerCase() === pm[2].toLowerCase())
+        if (!kind) return fail(`unknown section "## ${h[1]}"`)
+        if (!partFound[pm[1]]) return fail(`part ${pm[1]}) is not in the front matter line "parts"`)
+        if (partFound[pm[1]][kind[0]]) return fail(`the section "## ${pm[1]}) ${kind[1]}" is there twice`)
+        current = partFound[pm[1]][kind[0]] = []
+        continue
+      }
+      const sec = SECTIONS.find(([, label]) => label.toLowerCase() === name.toLowerCase())
       if (!sec) return fail(`unknown section "## ${h[1]}"`)
       if (found[sec[0]]) return fail(`the section "## ${sec[1]}" is there twice`)
-      found[sec[0]] = []
-      current = sec[0]
+      current = found[sec[0]] = []
     } else if (/^#\s/.test(l)) {
       return fail('a second "# title" line')
-    } else if (current) found[current].push(l)
+    } else if (current) current.push(l)
     else if (l.trim()) return fail('text between the title and "## Task (EN)"')
   }
+  // in a task with parts, "## Answer" may be left out
+  if (partList && !found.answerMd) found.answerMd = []
   for (const [key, label] of SECTIONS) if (!found[key]) return fail(`the section "## ${label}" is missing`)
 
   const subject = SUBJECTS.find((s) => s.toLowerCase() === String(meta.subject || '').trim().toLowerCase())
@@ -483,8 +528,51 @@ export function parseTaskMd(text, { expectId } = {}) {
     guidelines: tidy(found.guidelines).map(unescGuideLine).join('\n'),
     answerMd: tidy(found.answerMd).join('\n'),
   }
+  if (partList) {
+    fields.parts = partList.map((p) => ({
+      label: p.label,
+      maxPoints: p.maxPoints,
+      promptMd: tidy(partFound[p.label].promptMd || []).join('\n'),
+      promptFiMd: tidy(partFound[p.label].promptFiMd || []).join('\n'),
+      answerMd: tidy(partFound[p.label].answerMd || []).join('\n'),
+    }))
+    fields.maxPoints = partList.reduce((a, p) => a + p.maxPoints, 0) || fields.maxPoints
+  }
   return { ok: true, meta, fields }
 }
+
+// a Drive edit to the parts, as the task's parts array: matched by label, so a part keeps its id (and its step
+// check); only the statements and answers that read differently get new HTML
+function changedParts(task, fieldParts, mineParts, opts) {
+  const stored = task.parts || []
+  const mine = new Map((mineParts || []).map((p) => [p.label, p]))
+  let changed = (fieldParts || []).length !== (mineParts || []).length
+  const out = (fieldParts || []).map((fp, i) => {
+    const old = stored.find((p) => String(p.label) === fp.label)
+    const m = mine.get(fp.label)
+    if (!old || !m || (mineParts[i] && mineParts[i].label !== fp.label)) changed = true
+    const part = old ? { ...old } : { label: fp.label, promptHtml: '', promptHtmlFi: '', answerHtml: '', answerText: '' }
+    if (!old || part.maxPoints !== fp.maxPoints) {
+      part.maxPoints = fp.maxPoints
+      changed = changed || Boolean(old)
+    }
+    for (const [md, html] of PART_HTML) {
+      if (!m || canonicalMd(fp[md]) !== canonicalMd(m[md])) {
+        part[html] = mdToHtml(fp[md], opts)
+        if (html === 'answerHtml') part.answerText = htmlToText(part.answerHtml)
+        changed = true
+      }
+    }
+    delete part.lastCheck // the server keeps its own
+    return part
+  })
+  return changed ? out : null
+}
+const PART_HTML = [
+  ['promptMd', 'promptHtml'],
+  ['promptFiMd', 'promptHtmlFi'],
+  ['answerMd', 'answerHtml'],
+]
 
 // What a Drive edit changes in a task: only the fields that differ from Desq's version, as task JSON values.
 // Fields that read the same (also after the HTML -> Markdown round trip) are left out, so their HTML stays as it was.
@@ -505,6 +593,10 @@ export function changedFields(task, fields, opts = {}) {
     if (canonicalMd(fields[md]) !== canonicalMd(mine[md])) out[html] = mdToHtml(fields[md], opts)
   }
   if ('answerHtml' in out) out.answerText = htmlToText(out.answerHtml)
+  if (fields.parts) {
+    const parts = changedParts(task, fields.parts, mine.parts, opts)
+    if (parts) out.parts = parts
+  } else if (task.parts?.length) out.parts = [] // the file was made into a task without parts
   return out
 }
 
@@ -521,5 +613,6 @@ export function newTaskFromMd(fields, opts = {}) {
     guidelines: fields.guidelines,
     answerHtml,
     answerText: htmlToText(answerHtml),
+    ...(fields.parts ? { parts: changedParts({}, fields.parts, [], opts) } : {}),
   }
 }
