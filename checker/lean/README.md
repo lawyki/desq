@@ -16,7 +16,10 @@ Part C of `docs/roadmap-sets-polish-lean.md`: Lean 4 with Mathlib checks the for
 ## In the cloud
 
 `wrangler.jsonc` runs the image as the container class `LeanCompute` (instance type `standard-4`: 4 vCPU, 12 GiB,
-20 GB disk; one instance; asleep after 10 minutes). The image is not built on deploy: it is built once and pushed to
+20 GB disk; one instance; asleep after 10 minutes, which needs `server.mjs` to exit on SIGTERM because it runs as process 1).
+Measured on desq.lwyki.com: the very first start after a new image about 4 minutes (pulling the image, then 47 s to
+load Mathlib), a wake from sleep about 1 minute (52 s of it Mathlib), and a whole check with Claude 25 to 35 s. The
+image is not built on deploy: it is built once and pushed to
 Cloudflare's registry under a fixed tag, and `wrangler.jsonc` names that tag. To change it (a new Lean or Mathlib,
 or a change to `server.mjs`):
 

@@ -1,6 +1,6 @@
 # Roadmap: task sets, polish, Lean proof checking
 
-Status: not started. Written 4 Dec 2026. Read together with `docs/drive-two-way-sync.md`.
+Status: parts A, B and C built and live on desq.lwyki.com (7 Dec 2026). Written 4 Dec 2026. Read together with `docs/drive-two-way-sync.md`.
 
 Build order:
 
