@@ -749,6 +749,24 @@ async function handleData(path, request, env) {
       throw e
     }
   }
+  // the last pass was made by a tab that has now closed: the next scheduled pass goes ahead (another open tab
+  // syncs again within 5 minutes and takes over)
+  if (path === '/api/drive/tab-closed' && method === 'POST') {
+    // only between passes (a pass in progress sets lastPassBy itself), so no saved progress is overwritten
+    const holder = 'closing-' + randomHex(4)
+    if (!(await DriveToken.takeLock(env.DATA, holder))) return json({ ok: false })
+    try {
+      const obj = await env.DATA.get('meta/drive-sync.json')
+      const s = obj ? await obj.json() : null
+      if (s && s.lastPassBy === 'browser') {
+        s.lastPassBy = 'closed tab'
+        await env.DATA.put('meta/drive-sync.json', JSON.stringify(s), { httpMetadata: { contentType: 'application/json' } })
+      }
+    } finally {
+      await DriveToken.dropLock(env.DATA, holder)
+    }
+    return json({ ok: true })
+  }
   // one pass at a time across tabs, devices and the scheduled pass
   if (path === '/api/drive/lock' && method === 'POST') {
     const body = await request.json().catch(() => ({}))

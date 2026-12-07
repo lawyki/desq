@@ -2899,6 +2899,12 @@ async function driveInit() {
     const last = drive.sync?.lastSync ? Date.parse(drive.sync.lastSync) : 0
     if (drive.sync?.folderId && driveCanPass() && Date.now() - last > 2 * 60 * 1000) runPass()
   })
+  // the tab closes: the server's next scheduled pass need not wait for this tab's 7 quiet minutes
+  window.addEventListener('pagehide', () => {
+    if (!drive.connected || !drive.sync?.folderId) return
+    const headers = auth.token() ? { Authorization: 'Bearer ' + auth.token() } : {}
+    fetch(BASE + '/api/drive/tab-closed', { method: 'POST', keepalive: true, headers }).catch(() => {})
+  })
 }
 
 // ---------------------------------------------------------------- Open from Drive (signed in, cloud version)
