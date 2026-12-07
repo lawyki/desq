@@ -80,6 +80,30 @@ The rule in Drive `study/stem/mathematics/chat-prompts.md` stays valid. Course c
 
 ---
 
+### Drill tasks and scored tasks (added 7 Dec)
+
+Every task has a `gradingMode`:
+
+- **`drill`** (default): grade as often as you like. Each grading is just as strict as today, with "How to improve" tips. It is for honing an answer until it is perfect. Use it for the hardest learning tasks.
+- **`scored`**: the **first grading is the official score and it locks**. Use it for YO-level tasks (math and physics) that test you, so the score can't be improved by re-submitting.
+
+How scored tasks work:
+- Before the first grading, a confirmation says: "Scored task: your first grading counts and can't be redone." In the cloud version, step checks are off until the official grading (like the real exam) unless the task sets `allowStepCheck: true`; on the local server they stay available.
+- The official grading is saved as `officialGrade: {points, max_points, at, answerHtml, answerText, gradingId}`, a snapshot of the answer as it was submitted. The Worker (and `server/index.js`) set this on the first grading of a scored task and refuse every later attempt to change or clear it, including through `/api/import`, PUT, restore from Trash, and the Drive sync Markdown. A Drive edit to a scored task's answer after the official grading only changes the practice answer.
+- After the official grading the task opens for practice: you can keep editing and grading, and those are practice gradings. The task header shows both, e.g. **Official 7/12** · Best practice 12/12. History marks the official one and can show its locked answer snapshot.
+- **Changing the mode:**
+  - `drill` → `scored` is only allowed while the task has no gradings at all, so you can't drill a task to perfect and then switch it to scored.
+  - `scored` → `drill` is allowed, but `officialGrade` stays and is still shown.
+- **Copies:** "Try again" (Review queue) and "Duplicate" on a scored task create a drill copy linked with `copyOf`. A copy never gets an official score.
+- **Exam-mode sets:** all their tasks are treated as scored; submitting the exam makes each task's official grading.
+- **Totals:** progress, set totals, the sidebar and the Review queue use the official score for scored tasks, and the latest grading for drill tasks. The progress page shows "Scored average" (official scores only) separately from the drill average.
+- **Look:** a small lock badge on scored tasks in the sidebar and the set table, and the mode as a select in the task header ("Drill / Scored").
+- **Course chats:** they can send `gradingMode` with `/api/import`. Document it in README. Rule: YO-level testing tasks are scored; the hardest olympiad-style learning tasks are drill.
+
+### Feedback language
+
+Grading feedback follows the EN | FI toggle. When the task is shown in Finnish (`state.lang === 'fi'`), the client sends `lang: 'fi'` with the grade request. The grader then writes the verdict, comments, "How to improve" and quality notes in Finnish, with correct Finnish math terms (YTL grader style). Otherwise feedback is in English. Store `lang` on each grading. Answers can still be written in either language. The same applies to Lean findings and progress-page summaries.
+
 ## B. Polish and tools
 
 In priority order. Each item must work on mobile width too.
@@ -151,6 +175,7 @@ Lean must accept the correct answers and reject each planted error at the right 
 
 - A set of 10 tasks can be made, reordered, worked through with previous/next, done as a timed exam, and submitted, with the result page shown.
 - A three-part task grades with points per part.
+- A scored task locks its first grading (a second grading is practice, the official score stays, and switching drill → scored after a grading is refused); feedback comes in Finnish when FI is on.
 - Command palette, version restore, Trash restore, content search, Review queue, dark mode and print all work signed in, signed out, and on the local server.
 - The Lean test set passes, and on a real MAA02 chain with one planted error the Lean tab marks exactly that step.
 - Nothing that works today breaks: EN/FI, Finnish answers, grading with "How to improve", Open from Drive, the Drive backup, the owner's Apps Script backup, and per-user notebooks.
