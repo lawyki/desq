@@ -11,6 +11,7 @@ import { extractTasks, statementToHtml } from '../server/extract.mjs'
 import {
   newSet, updateSet, importedSet, setTaskOps, applyTaskEdit, importedParts, partsTotal, taskStatus,
   gradeParts, recordGrading, checksLocked, protectScored, modeChange, effectiveMode, creationFields, gradingWaits, GRADING_WAITS,
+  taskLeanSummary, leanState,
 } from '../public/sets.js'
 import * as DriveToken from './drivetoken.mjs'
 import { driveClient, syncPass } from '../public/drivesync.js'
@@ -18,6 +19,7 @@ import { FIELDS as VERSION_FIELDS, KEY_RE, keyToIso, planSave, pruneKeys } from 
 import { searchDoc } from '../public/search.js'
 import { progressDoc, progressModel, topicItems } from '../public/progress.js'
 import { groupIssues, topicsKey } from '../server/topics.mjs'
+import { leanAction } from '../server/leanflow.mjs'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -35,6 +37,47 @@ export class DesqCompute extends Container {
     }
   }
 }
+
+// The Lean checker (part C, checker/lean): Lean 4 with Mathlib loaded in one warm REPL. Its own container on the
+// largest instance, apart from DesqCompute so that one stays small and quick. Mathlib takes a few minutes to load
+// after a cold start; the page pings /api/lean/status when the Lean tab opens so it is ready by the time it is needed.
+export class LeanCompute extends Container {
+  defaultPort = 8080
+  sleepAfter = '10m'
+}
+
+// DEV_LEAN_URL (local tests under wrangler dev only): a checker/lean/server.mjs running elsewhere
+const leanBox = (env) =>
+  env.DEV_LEAN_URL
+    ? {
+        fetch: async (req) => {
+          const u = new URL(req.url)
+          const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.text()
+          return fetch(env.DEV_LEAN_URL + u.pathname, { method: req.method, headers: req.headers, body })
+        },
+      }
+    : getContainer(env.LEAN_COMPUTE, 'lean')
+// Claude for the Lean flow; DEV_ANTHROPIC_URL (wrangler dev only) is a mock of the Messages API for local tests
+const leanApi = (env) => ({ apiKey: env.ANTHROPIC_API_KEY || (env.DEV_ANTHROPIC_URL ? 'dev' : ''), baseUrl: env.DEV_ANTHROPIC_URL, model: env.LEAN_MODEL })
+const leanAvailable = (env) => Boolean((env.LEAN_COMPUTE || env.DEV_LEAN_URL) && leanApi(env).apiKey)
+
+async function leanHealth(env) {
+  try {
+    const res = await leanBox(env).fetch(new Request('http://lean/health'))
+    const data = await res.json().catch(() => ({}))
+    return res.ok ? data : { ready: false, starting: true, error: data.error || `Lean ${res.status}` }
+  } catch (e) {
+    // the container is still starting (or failed to): the page asks again
+    return { ready: false, starting: true, error: String(e.message || e) }
+  }
+}
+const leanCheck = (env) => async (source, theorem) => {
+  const res = await leanBox(env).fetch(new Request('http://lean/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, theorem }) }))
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `Lean ${res.status}`)
+  return data
+}
+const LEAN_STARTING = 'Lean is starting (loading Mathlib takes a few minutes after a pause). Desq tries again by itself.'
 
 // DEV_COMPUTE_URL (only for local tests under wrangler dev, never set in production): the stateless grader and step
 // checker of a local server/index.js instead of the container
@@ -462,6 +505,7 @@ async function handlePublic(path, request, env) {
       maxPoints: Math.max(1, Math.min(60, Number(src.maxPoints) || 12)),
       guidelines: str(src.guidelines, 20000),
       lastCheck: src.lastCheck && Array.isArray(src.lastCheck.results) ? { results: src.lastCheck.results.slice(0, 400) } : null,
+      leanSummary: str(src.leanSummary, 4000),
     }
     // a task in parts: labels and points from the task, the statement and answer of each part from body.parts
     const list = (v, n) => (Array.isArray(v) ? v.slice(0, n) : [])
@@ -471,19 +515,52 @@ async function handlePublic(path, request, env) {
       promptItems: list(body.parts?.[i]?.promptItems, 2000),
       items: list(body.parts?.[i]?.items, 4000),
       lastCheck: p?.lastCheck && Array.isArray(p.lastCheck.results) ? { results: p.lastCheck.results.slice(0, 400) } : null,
+      leanSummary: str(p?.leanSummary, 4000),
     }))
-    const limit = Number(env.FREE_GRADES_PER_DAY || 6)
-    const ip = request.headers.get('cf-connecting-ip') || 'unknown'
-    const key = `meta/free-grades/${new Date().toISOString().slice(0, 10)}/${(await sha256hex('desq-free:' + ip)).slice(0, 24)}`
-    const used = Number((await (await env.DATA.get(key))?.text()) || 0)
-    if (used >= limit) {
-      return json({ error: `You have used today's ${limit} free gradings. Sign in with Google (free) for more; step checks still work.` }, 429)
+    const free = await useFreeGrade(env, request)
+    if (!free.ok) {
+      return json({ error: `You have used today's ${free.limit} free gradings. Sign in with Google (free) for more; step checks still work.` }, 429)
     }
-    await env.DATA.put(key, String(used + 1))
     const result = await callCompute(env, '/internal/grade', { task, items: body.items || [], promptItems: body.promptItems || [], parts: parts.length ? parts : undefined, lang: body.lang === 'fi' ? 'fi' : 'en' })
-    return json({ at: new Date().toISOString(), model: result.model, usage: result.usage, result: result.grade, freeLeft: limit - used - 1 })
+    return json({ at: new Date().toISOString(), model: result.model, usage: result.usage, result: result.grade, freeLeft: free.left })
+  }
+  // Lean (part C) without signing in: the browser keeps the task and its Lean statement; each formalisation and each
+  // run counts as one of the day's free gradings
+  if (path === '/api/public/lean') {
+    const body = await request.json().catch(() => ({}))
+    if (!leanAvailable(env)) return json({ error: 'Lean checking is not set up on this server.' }, 503)
+    if (body.action === 'status') return json({ available: true, ...(await leanHealth(env)) })
+    if (body.action === 'statement' || body.action === 'run') {
+      const h = await leanHealth(env)
+      if (!h.ready) return json({ error: LEAN_STARTING, starting: true }, 503)
+    }
+    let free = null
+    if (body.action === 'statement' || body.action === 'run') {
+      free = await useFreeGrade(env, request)
+      if (!free.ok) return json({ error: `You have used today's ${free.limit} free gradings and Lean runs. Sign in with Google (free) for more; step checks still work.` }, 429)
+    }
+    const src = body.lean && typeof body.lean === 'object' ? body.lean : {}
+    const s = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '')
+    const lean = src.statement ? { suitable: true, statement: s(src.statement, 2000), readable: s(src.readable, 1200), answerType: s(src.answerType, 60), approvedAt: s(src.approvedAt, 40) || null } : null
+    try {
+      const out = await leanAction({ action: String(body.action || ''), lean, body, lang: body.lang === 'fi' ? 'fi' : 'en', check: leanCheck(env), ...leanApi(env) })
+      return json({ lean: out, ...(free ? { freeLeft: free.left } : {}) })
+    } catch (e) {
+      return json({ error: String(e.message || e) }, e.status || 500)
+    }
   }
   return null
+}
+
+// one of a signed-out visitor's free gradings for today (FREE_GRADES_PER_DAY, counted per IP address)
+async function useFreeGrade(env, request) {
+  const limit = Number(env.FREE_GRADES_PER_DAY || 6)
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown'
+  const key = `meta/free-grades/${new Date().toISOString().slice(0, 10)}/${(await sha256hex('desq-free:' + ip)).slice(0, 24)}`
+  const used = Number((await (await env.DATA.get(key))?.text()) || 0)
+  if (used >= limit) return { ok: false, limit, left: 0 }
+  await env.DATA.put(key, String(used + 1))
+  return { ok: true, limit, left: limit - used - 1 }
 }
 
 async function handleData(path, request, env) {
@@ -547,7 +624,7 @@ async function handleData(path, request, env) {
       await writeTask(env, t)
       await recordVersion(env, t, { prev, via: new URL(request.url).searchParams.get('via') === 'drive' ? 'drive' : 'edit' })
       const refused = 'gradingMode' in body ? modeChange(t, body.gradingMode) : null
-      return json({ ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) })
+      return json({ ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', leanState: leanState(t), ...(refused && !refused.ok ? { refused: refused.error } : {}) })
     }
     if (method === 'DELETE') {
       // never deleted outright: moved to trash/
@@ -745,7 +822,7 @@ async function handleData(path, request, env) {
       p.items = await inlineImages(env, p.items)
       p.promptItems = await inlineImages(env, p.promptItems)
     }
-    const result = await callCompute(env, '/internal/grade', { task: t, items, promptItems, parts, lang })
+    const result = await callCompute(env, '/internal/grade', { task: { ...t, leanSummary: taskLeanSummary(t, body.items || []) }, items, promptItems, parts, lang })
     // read again: the task may have been saved while Claude was grading (step checks made above go with it)
     const fresh = (await readTask(env, m[1])) || t
     if (fresh !== t && checkHere) {
@@ -755,6 +832,49 @@ async function handleData(path, request, env) {
     const entry = recordGrading(fresh, { model: result.model, usage: result.usage, result: result.grade, lang }, set, undefined, t)
     await writeTask(env, fresh)
     return json({ ...entry, after: afterGrading(fresh, set) })
+  }
+
+  // Lean (part C): is the checker awake? Opening the Lean tab asks, which also wakes it.
+  if (path === '/api/lean/status' && method === 'GET') {
+    if (!leanAvailable(env)) return json({ available: false })
+    return json({ available: true, ...(await leanHealth(env)) })
+  }
+
+  // Lean: formalise the statement, approve it, or check the answer (public/lean.js, server/leanflow.mjs).
+  // partId: one part of a task in parts. Each formalisation and each run counts against a guest's daily gradings.
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/lean$/)) && method === 'POST') {
+    if (!leanAvailable(env)) return json({ error: 'Lean checking is not set up on this server.' }, 503)
+    const t = await readTask(env, m[1])
+    if (!t) return json({ error: 'not found' }, 404)
+    const body = await request.json().catch(() => ({}))
+    const action = String(body.action || '')
+    const partId = typeof body.partId === 'string' ? body.partId : null
+    const target = (task) => (partId ? (task.parts || []).find((p) => p.id === partId) : task)
+    const x = target(t)
+    if (!x) return json({ error: 'not found' }, 404)
+    const set = t.setId ? await readSet(env, t.setId) : null
+    if (action === 'run' && checksLocked(t, set)) return json({ error: 'Scored task: Lean opens after the official grading, like the step checks.' }, 403)
+    if (action === 'statement' || action === 'run') {
+      const h = await leanHealth(env)
+      if (!h.ready) return json({ error: LEAN_STARTING, starting: true }, 503)
+      const limit = Number(env.GUEST_GRADES_PER_DAY || 10)
+      if (!(await underDailyLimit(env, 'grades', limit))) return json({ error: `Daily limit reached (${limit} gradings and Lean runs). Step checks still work.` }, 429)
+    }
+    let lean
+    try {
+      lean = await leanAction({ action, lean: x.lean, body, lang: body.lang === 'fi' ? 'fi' : 'en', check: leanCheck(env), ...leanApi(env) })
+    } catch (e) {
+      return json({ error: String(e.message || e) }, e.status || 500)
+    }
+    // read again just before writing: the task may have been saved meanwhile
+    const fresh = (await readTask(env, m[1])) || t
+    const y = target(fresh)
+    if (!y) return json({ error: 'not found' }, 404)
+    if (action === 'statement' && ((y.promptHtml || '') !== (x.promptHtml || '') || (t.promptHtml || '') !== (fresh.promptHtml || ''))) return json({ error: 'The task statement was edited meanwhile. Formalise it again.' }, 409)
+    if (action !== 'statement' && (y.lean?.statement !== x.lean?.statement || (action === 'run' && !y.lean?.approvedAt))) return json({ error: 'The Lean statement changed meanwhile. Approve it again.' }, 409)
+    y.lean = lean
+    await writeTask(env, fresh)
+    return json({ lean })
   }
 
   // the other language's statement, made ahead of time after one of them is saved (never on the EN/FI click).
@@ -1214,6 +1334,7 @@ export default {
       hasApiKey: Boolean(env.ANTHROPIC_API_KEY || env.DEV_COMPUTE_URL), // under wrangler dev the local grader has its own
       model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
       freeGradesPerDay: Number(env.FREE_GRADES_PER_DAY || 6),
+      canLean: leanAvailable(env),
     }
     if (path === '/api/config' && !who) return json({ ...common, user: null, canTranslate: false })
     if (!who) return json({ error: 'Sign in first.' }, 401)

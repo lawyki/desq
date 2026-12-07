@@ -25,6 +25,7 @@ const versionsLib = import('../public/versions.js')
 const searchLib = import('../public/search.js')
 const progressLib = import('../public/progress.js')
 const topicsLib = import('./topics.mjs')
+const leanLib = import('./leanflow.mjs')
 
 const app = express()
 
@@ -367,7 +368,7 @@ const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'prom
 const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex')
 app.put('/api/tasks/:id', async (req, res) => {
   try {
-    const { applyTaskEdit, modeChange } = await setsLib
+    const { applyTaskEdit, modeChange, leanState } = await setsLib
     const task = tryRead(req.params.id)
     // deleted (in the trash) or never there: the app keeps the edit and offers to save it as a new task
     if (!task) return res.status(404).json({ error: 'not found' })
@@ -383,7 +384,7 @@ app.put('/api/tasks/:id', async (req, res) => {
     writeTask(task)
     await recordVersion(task, { prev, via: req.query.via === 'drive' ? 'drive' : 'edit' })
     const refused = 'gradingMode' in req.body ? modeChange(task, req.body.gradingMode) : null
-    res.json({ ok: true, updatedAt: task.updatedAt, gradingMode: task.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) })
+    res.json({ ok: true, updatedAt: task.updatedAt, gradingMode: task.gradingMode || 'drill', leanState: leanState(task), ...(refused && !refused.ok ? { refused: refused.error } : {}) })
   } catch (e) {
     res.status(400).json({ error: String(e.message || e) })
   }
@@ -645,6 +646,61 @@ app.post('/api/tasks/:id/check', async (req, res) => {
   }
 })
 
+// ---------- Lean proof checking (part C): LEAN_URL is a running checker/lean/server.mjs; GRADER_MOCK=1 gives made-up
+// results without Lean or the API (for tests)
+const LEAN_URL = (process.env.LEAN_URL || '').replace(/\/+$/, '')
+const leanMock = () => process.env.GRADER_MOCK === '1' && !LEAN_URL
+const leanAvailable = () => leanMock() || Boolean(LEAN_URL && process.env.ANTHROPIC_API_KEY)
+async function leanHealth() {
+  if (leanMock()) return { ready: true, lean: 'mock', mathlib: 'mock' }
+  try {
+    const r = await fetch(LEAN_URL + '/health')
+    return await r.json()
+  } catch (e) {
+    return { ready: false, starting: true, error: String(e.message || e) }
+  }
+}
+async function leanCheck(source, theorem) {
+  const r = await fetch(LEAN_URL + '/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, theorem }) })
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(data.error || `Lean ${r.status}`)
+  return data
+}
+app.get('/api/lean/status', async (req, res) => {
+  if (!leanAvailable()) return res.json({ available: false })
+  res.json({ available: true, ...(await leanHealth()) })
+})
+app.post('/api/tasks/:id/lean', async (req, res) => {
+  try {
+    if (!leanAvailable()) return res.status(503).json({ error: 'Lean checking is not set up here (set LEAN_URL and ANTHROPIC_API_KEY).' })
+    const { leanAction } = await leanLib
+    const body = req.body || {}
+    const action = String(body.action || '')
+    const partId = typeof body.partId === 'string' ? body.partId : null
+    const target = (t) => (partId ? (t.parts || []).find((p) => p.id === partId) : t)
+    const task = tryRead(req.params.id)
+    const x = task && target(task)
+    if (!x) return res.status(404).json({ error: 'not found' })
+    if ((action === 'statement' || action === 'run') && !(await leanHealth()).ready) {
+      return res.status(503).json({ error: 'Lean is starting (loading Mathlib takes a few minutes). Desq tries again by itself.', starting: true })
+    }
+    const lean = await leanAction({
+      action, lean: x.lean, body, lang: body.lang === 'fi' ? 'fi' : 'en', check: leanCheck, mock: leanMock(),
+      apiKey: process.env.ANTHROPIC_API_KEY, model: process.env.LEAN_MODEL, baseUrl: process.env.ANTHROPIC_BASE_URL,
+    })
+    const fresh = tryRead(req.params.id)
+    const y = fresh && target(fresh)
+    if (!y) return res.status(404).json({ error: 'not found' })
+    if (action === 'statement' && ((y.promptHtml || '') !== (x.promptHtml || '') || (fresh.promptHtml || '') !== (task.promptHtml || ''))) return res.status(409).json({ error: 'The task statement was edited meanwhile. Formalise it again.' })
+    if (action !== 'statement' && (y.lean?.statement !== x.lean?.statement || (action === 'run' && !y.lean?.approvedAt))) return res.status(409).json({ error: 'The Lean statement changed meanwhile. Approve it again.' })
+    y.lean = lean
+    writeTask(fresh)
+    res.json({ lean })
+  } catch (e) {
+    res.status(e.status || 500).json({ error: String(e.message || e) })
+  }
+})
+
 // ---------- the task statement in the other language (Claude API), made after one of them is saved.
 // from: 'en' (English edited -> make the Finnish) or 'fi' (Finnish edited -> make the English)
 app.post('/api/tasks/:id/translate', async (req, res) => {
@@ -685,13 +741,14 @@ app.get('/api/config', (req, res) => {
     hasApiKey: Boolean(process.env.ANTHROPIC_API_KEY) || process.env.GRADER_MOCK === '1',
     canTranslate: Boolean(process.env.ANTHROPIC_API_KEY),
     canGroupTopics: Boolean(process.env.ANTHROPIC_API_KEY) || process.env.GRADER_MOCK === '1',
+    canLean: leanAvailable(),
     model: process.env.CLAUDE_MODEL || 'claude-sonnet-5-5',
   })
 })
 
 app.post('/api/tasks/:id/grade', async (req, res) => {
   try {
-    const { gradeParts, recordGrading, effectiveMode, gradingWaits, GRADING_WAITS } = await setsLib
+    const { gradeParts, recordGrading, effectiveMode, gradingWaits, GRADING_WAITS, taskLeanSummary } = await setsLib
     const task = readTask(req.params.id)
     const set = task.setId ? readSet(task.setId) : null
     if (gradingWaits(set)) return res.status(403).json({ error: GRADING_WAITS })
@@ -699,7 +756,7 @@ app.post('/api/tasks/:id/grade', async (req, res) => {
     const items = req.body.items || []
     const promptItems = req.body.promptItems || []
     const parts = gradeParts(task, req.body.parts)
-    const result = await gradeAnswer({ task, items, promptItems, parts, lang, imgDir: IMG_DIR })
+    const result = await gradeAnswer({ task: { ...task, leanSummary: taskLeanSummary(task, items) }, items, promptItems, parts, lang, imgDir: IMG_DIR })
     // read again: the task may have been saved while Claude was grading
     const fresh = readTask(req.params.id)
     const entry = recordGrading(fresh, { model: result.model, usage: result.usage, result: result.grade, lang }, set, undefined, task)

@@ -21,12 +21,27 @@
       "image": "./Dockerfile",
       "instance_type": "basic",
       "max_instances": 2
+    },
+    // The Lean checker (part C): Lean 4 + Mathlib, built by hand from checker/lean/Dockerfile and pushed under a fixed
+    // tag (checker/lean/README.md), so normal deploys do not rebuild its 8 GB image. The largest instance type
+    // (4 vCPU, 12 GiB, 20 GB disk): Mathlib needs about 7 GB of memory. One instance, asleep after 10 minutes.
+    {
+      "class_name": "LeanCompute",
+      "image": "registry.cloudflare.com/1ae05809e015cd076b0e28c3b2e1d08b/desq-lean:v4.36.0-1",
+      "instance_type": "standard-4",
+      "max_instances": 1
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "DESQ_COMPUTE", "class_name": "DesqCompute" }]
+    "bindings": [
+      { "name": "DESQ_COMPUTE", "class_name": "DesqCompute" },
+      { "name": "LEAN_COMPUTE", "class_name": "LeanCompute" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DesqCompute"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DesqCompute"] },
+    { "tag": "v2", "new_sqlite_classes": ["LeanCompute"] }
+  ],
   "r2_buckets": [{ "binding": "DATA", "bucket_name": "desq-data" }],
   // Drive sync with no tab open (docs/drive-two-way-sync.md, phase 2): a pass every 10 minutes for each user who
   // connected Drive; it does nothing until the secrets GOOGLE_CLIENT_SECRET and DRIVE_TOKEN_KEY are set

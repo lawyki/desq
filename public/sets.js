@@ -316,6 +316,8 @@ export function gradeParts(task, bodyParts) {
 }
 
 // the grader's view of the task's own Lean run (a task without parts), '' when there is none or the answer changed
+// what a save answers about Lean: an edited statement clears the approval here, and the page shows it at once
+export const leanState = (t) => ({ lean: t.lean || null, parts: (t.parts || []).map((p) => ({ id: p.id, lean: p.lean || null })) })
 export const taskLeanSummary = (task, items) => leanSummary(task.lean, studentSteps(items || []).steps)
 
 // a new grading: gets an id, its language and a snapshot of what was graded (graded: the task as it was sent to
