@@ -21,6 +21,7 @@ fs.mkdirSync(IMG_DIR, { recursive: true })
 fs.mkdirSync(SET_DIR, { recursive: true })
 // task sets and multi-part tasks: the same rules as the cloud version and the browser (public/sets.js, an ES module)
 const setsLib = import('../public/sets.js')
+const versionsLib = import('../public/versions.js')
 
 const app = express()
 
@@ -100,6 +101,47 @@ const tryRead = (id) => {
     return readTask(id)
   } catch {
     return null
+  }
+}
+
+// ---------- version history (B2, public/versions.js): data/history/<taskId>/<key>.json, the last 50 per task
+const ID_OK = (id) => /^[a-z0-9-]+$/i.test(String(id || ''))
+const historyDir = (id) => {
+  if (!ID_OK(id)) throw new Error('bad id')
+  return path.join(DATA_DIR, 'history', id)
+}
+async function listVersions(id) {
+  const { KEY_RE } = await versionsLib
+  let files = []
+  try {
+    files = fs.readdirSync(historyDir(id))
+  } catch {}
+  return files
+    .map((f) => f.replace(/\.json$/, ''))
+    .filter((k) => KEY_RE.test(k))
+    .sort()
+    .map((key) => {
+      try {
+        const { fields, taskId, ...meta } = JSON.parse(fs.readFileSync(path.join(historyDir(id), key + '.json'), 'utf8'))
+        return { ...meta, key }
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean)
+}
+async function recordVersion(task, { prev = null, via = 'edit' } = {}) {
+  try {
+    const { planSave, pruneKeys } = await versionsLib
+    const stored = await listVersions(task.id)
+    const { writes } = await planSave({ latest: stored.at(-1) || null, prev, task, via })
+    if (!writes.length) return
+    fs.mkdirSync(historyDir(task.id), { recursive: true })
+    for (const w of writes) fs.writeFileSync(path.join(historyDir(task.id), w.key + '.json'), JSON.stringify({ taskId: task.id, ...w }, null, 2))
+    const keys = new Set([...stored.map((v) => v.key), ...writes.map((w) => w.key)])
+    for (const k of pruneKeys(keys)) fs.rmSync(path.join(historyDir(task.id), k + '.json'), { force: true })
+  } catch (e) {
+    console.error('version history', task.id, e)
   }
 }
 
@@ -209,6 +251,7 @@ app.delete(
       }
     }
     fs.renameSync(setPath(set.id), path.join(trash, set.id + '.json'))
+    fs.utimesSync(path.join(trash, set.id + '.json'), new Date(), new Date())
     res.json({ ok: true })
   }),
 )
@@ -305,6 +348,7 @@ app.put('/api/tasks/:id', async (req, res) => {
   try {
     const { applyTaskEdit, modeChange } = await setsLib
     const task = readTask(req.params.id)
+    const prev = structuredClone(task)
     const before = { en: task.promptHtml || '', fi: task.promptHtmlFi || '' }
     applyTaskEdit(task, req.body, EDITABLE)
     // both statements changed in one request (e.g. a task-writing chat): they belong together
@@ -314,6 +358,7 @@ app.put('/api/tasks/:id', async (req, res) => {
     }
     task.updatedAt = new Date().toISOString()
     writeTask(task)
+    await recordVersion(task, { prev, via: req.query.via === 'drive' ? 'drive' : 'edit' })
     const refused = 'gradingMode' in req.body ? modeChange(task, req.body.gradingMode) : null
     res.json({ ok: true, updatedAt: task.updatedAt, gradingMode: task.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) })
   } catch (e) {
@@ -327,6 +372,7 @@ app.delete('/api/tasks/:id', (req, res) => {
     fs.mkdirSync(trash, { recursive: true })
     const t = tryRead(req.params.id)
     fs.renameSync(taskPath(req.params.id), path.join(trash, req.params.id + '.json'))
+    fs.utimesSync(path.join(trash, req.params.id + '.json'), new Date(), new Date()) // the trash view shows when
     // it leaves its set (the trashed copy keeps setId, so a restore can put it back)
     const set = t?.setId ? readSet(t.setId) : null
     if (set) writeSet({ ...set, taskIds: (set.taskIds || []).filter((x) => x !== t.id), updatedAt: new Date().toISOString() })
@@ -335,6 +381,127 @@ app.delete('/api/tasks/:id', (req, res) => {
     res.status(400).json({ error: String(e.message || e) })
   }
 })
+
+// ---------- version history and the trash (B2)
+app.get(
+  '/api/tasks/:id/versions',
+  route(async (req, res) => {
+    res.json((await listVersions(req.params.id)).reverse().map(({ hash, ...v }) => v))
+  }),
+)
+const readVersion = async (id, key) => {
+  const { KEY_RE } = await versionsLib
+  if (!KEY_RE.test(key)) return null
+  try {
+    return JSON.parse(fs.readFileSync(path.join(historyDir(id), key + '.json'), 'utf8'))
+  } catch {
+    return null
+  }
+}
+app.get(
+  '/api/tasks/:id/versions/:key',
+  route(async (req, res) => {
+    const v = await readVersion(req.params.id, req.params.key)
+    return v ? res.json(v) : res.status(404).json({ error: 'not found' })
+  }),
+)
+app.post(
+  '/api/tasks/:id/versions/:key/restore',
+  route(async (req, res) => {
+    const { applyTaskEdit } = await setsLib
+    const { FIELDS } = await versionsLib
+    const t = tryRead(req.params.id)
+    const v = t && (await readVersion(req.params.id, req.params.key))
+    if (!v) return res.status(404).json({ error: 'not found' })
+    const prev = structuredClone(t)
+    applyTaskEdit(t, { ...v.fields, parts: v.fields.parts || [] }, FIELDS)
+    if ((t.promptHtml || '') !== (prev.promptHtml || '') && (t.promptHtmlFi || '') !== (prev.promptHtmlFi || '') && (t.promptHtmlFi || '').trim()) {
+      t.promptFiSourceHash = sha256(t.promptHtml)
+      t.promptFiHash = sha256(t.promptHtmlFi)
+    }
+    t.updatedAt = new Date().toISOString()
+    writeTask(t)
+    await recordVersion(t, { prev, via: 'restore' })
+    res.json(t)
+  }),
+)
+const TRASH_DIR = path.join(DATA_DIR, 'trash')
+const readJson = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+app.get('/api/trash', (req, res) => {
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir).filter((f) => /^[a-z0-9-]+\.json$/i.test(f))
+    } catch {
+      return []
+    }
+  }
+  const at = (file) => fs.statSync(file).mtime.toISOString() // set when it was moved here
+  const tasks = list(TRASH_DIR).map((f) => {
+    const x = readJson(path.join(TRASH_DIR, f)) || {}
+    return { id: f.slice(0, -5), title: x.title || 'Untitled', subject: x.subject || '', setId: x.setId || undefined, deletedAt: at(path.join(TRASH_DIR, f)) }
+  })
+  const sets = list(path.join(TRASH_DIR, 'sets')).map((f) => {
+    const x = readJson(path.join(TRASH_DIR, 'sets', f)) || {}
+    return { id: f.slice(0, -5), title: x.title || 'Untitled', course: x.course || '', subject: x.subject || '', taskCount: (x.taskIds || []).length, deletedAt: at(path.join(TRASH_DIR, 'sets', f)) }
+  })
+  const newest = (a, b) => b.deletedAt.localeCompare(a.deletedAt)
+  res.json({ tasks: tasks.sort(newest), sets: sets.sort(newest) })
+})
+app.post(
+  '/api/trash/tasks/:id/restore',
+  route(async (req, res) => {
+    const id = req.params.id
+    if (!ID_OK(id)) return res.status(404).json({ error: 'not found' })
+    const file = path.join(TRASH_DIR, id + '.json')
+    const t = readJson(file)
+    if (!t) return res.status(404).json({ error: 'not found' })
+    if (fs.existsSync(taskPath(id))) return res.status(409).json({ error: 'A task with this id is already in the notebook.' })
+    const setId = t.setId
+    delete t.setId
+    t.updatedAt = new Date().toISOString()
+    writeTask(t)
+    fs.rmSync(file)
+    let set = setId && ID_OK(setId) ? readSet(setId) : null
+    if (set) set = await changeSetTasks(set, { add: [id] })
+    else if (setId && ID_OK(setId)) {
+      const sfile = path.join(TRASH_DIR, 'sets', setId + '.json')
+      const ts = readJson(sfile)
+      if (ts && !(ts.taskIds || []).includes(id)) {
+        const mtime = fs.statSync(sfile).mtime
+        fs.writeFileSync(sfile, JSON.stringify({ ...ts, taskIds: [...(ts.taskIds || []), id] }, null, 2))
+        fs.utimesSync(sfile, mtime, mtime)
+      }
+    }
+    res.json({ ok: true, task: { id, title: t.title, setId: set ? set.id : undefined }, set: set ? { id: set.id, title: set.title } : null })
+  }),
+)
+app.post(
+  '/api/trash/sets/:id/restore',
+  route(async (req, res) => {
+    const id = req.params.id
+    if (!ID_OK(id)) return res.status(404).json({ error: 'not found' })
+    const file = path.join(TRASH_DIR, 'sets', id + '.json')
+    const set = readJson(file)
+    if (!set) return res.status(404).json({ error: 'not found' })
+    if (readSet(id)) return res.status(409).json({ error: 'A set with this id is already in the notebook.' })
+    const ids = (set.taskIds || []).filter(ID_OK)
+    let next = { ...set, taskIds: [], updatedAt: new Date().toISOString() }
+    writeSet(next)
+    fs.rmSync(file)
+    const back = ids.filter((tid) => {
+      const t = tryRead(tid)
+      return t && !t.setId
+    })
+    if (back.length) next = await changeSetTasks(next, { add: back })
+    res.json({ ok: true, set: next, tasks: back.length, left: ids.length - back.length })
+  }),
+)
 
 // ---------- everything at once: the same /api/export and /api/import as the cloud version
 app.get('/api/export', (req, res) => {
@@ -384,6 +551,7 @@ app.post(
       if (!t.setId && old?.setId) t.setId = old.setId
       if (t.setId && !sets.has(t.setId) && !readSet(t.setId)) delete t.setId
       writeTask(t)
+      if (old) await recordVersion(t, { prev: old, via: 'import' })
       ids.push(t.id)
     }
     if (target) target = await changeSetTasks(target, { add: ids, order: [...(target.taskIds || []).filter((id) => !ids.includes(id)), ...ids] })
@@ -440,6 +608,7 @@ app.post('/api/tasks/:id/translate', async (req, res) => {
     fresh.promptFiSourceHash = sha256(fresh.promptHtml)
     fresh.promptFiHash = sha256(fresh.promptHtmlFi)
     writeTask(whole)
+    await recordVersion(whole, { via: 'edit' }) // the translation joins the edit it follows
     res.json(pair(fresh))
   } catch (e) {
     res.status(500).json({ error: String(e.message || e) })

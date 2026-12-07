@@ -1,6 +1,7 @@
 // Desq front end. Vanilla JS around the official YTL rich-text-editor bundle.
 import * as Sets from './sets.js'
 import { createPalette, modKey } from './palette.js'
+import * as Versions from './versions.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -245,6 +246,12 @@ const remoteStore = {
   updateSet: (id, body) => api('PUT', `/api/sets/${id}`, body),
   removeSet: (id) => api('DELETE', `/api/sets/${id}`),
   setTasks: (id, ops) => api('POST', `/api/sets/${id}/tasks`, ops),
+  listVersions: (id) => api('GET', `/api/tasks/${id}/versions`),
+  getVersion: (id, key) => api('GET', `/api/tasks/${id}/versions/${key}`),
+  restoreVersion: (id, key) => api('POST', `/api/tasks/${id}/versions/${key}/restore`),
+  listTrash: () => api('GET', '/api/trash'),
+  restoreTask: (id) => api('POST', `/api/trash/tasks/${id}/restore`),
+  restoreSet: (id) => api('POST', `/api/trash/sets/${id}/restore`),
   async pasteImage(file) {
     const headers = { 'Content-Type': file.type }
     if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
@@ -257,11 +264,13 @@ const idb = {
   db: null,
   open() {
     return (idb.db ||= new Promise((resolve, reject) => {
-      const r = indexedDB.open('desq', 2)
+      const r = indexedDB.open('desq', 3)
       r.onupgradeneeded = () => {
         for (const n of ['tasks', 'trash', 'moved', 'sets', 'setTrash', 'movedSets']) {
           if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, { keyPath: 'id' })
         }
+        // version history (versions.js): one record per version, keyed [taskId, key]
+        if (!r.result.objectStoreNames.contains('history')) r.result.createObjectStore('history', { keyPath: ['taskId', 'key'] })
       }
       r.onsuccess = () => {
         r.result.onversionchange = () => r.result.close() // a newer Desq in another tab upgrades the database
@@ -283,6 +292,23 @@ const idb = {
   get: (name, id) => idb.run(name, 'readonly', (os) => os.get(id)),
   put: (name, v) => idb.run(name, 'readwrite', (os) => os.put(v)),
   del: (name, id) => idb.run(name, 'readwrite', (os) => os.delete(id)),
+  range: (name, lo, hi) => idb.run(name, 'readonly', (os) => os.getAll(IDBKeyRange.bound(lo, hi))),
+}
+
+// the versions of a task in this browser, oldest first
+const localVersions = async (id) => (await idb.range('history', [id, ''], [id, '\uffff'])).sort((a, b) => a.key.localeCompare(b.key))
+async function recordLocalVersion(task, prev, via) {
+  try {
+    const stored = await localVersions(task.id)
+    const { writes } = await Versions.planSave({ latest: stored.at(-1) || null, prev, task, via })
+    for (const w of writes) await idb.put('history', { taskId: task.id, ...w })
+    if (writes.length) {
+      const keys = new Set([...stored.map((v) => v.key), ...writes.map((w) => w.key)])
+      for (const k of Versions.pruneKeys(keys)) await idb.del('history', [task.id, k])
+    }
+  } catch (e) {
+    console.error('version history', e)
+  }
 }
 
 function taskSummary(t) {
@@ -330,17 +356,19 @@ const browserStore = {
     }
     return t
   },
-  async update(id, body) {
+  async update(id, body, via = 'edit') {
     const t = await browserStore.get(id)
+    const prev = structuredClone(t)
     Sets.applyTaskEdit(t, body, EDITABLE)
     t.updatedAt = new Date().toISOString()
     await idb.put('tasks', t)
+    await recordLocalVersion(t, prev, via)
     const refused = 'gradingMode' in body ? Sets.modeChange(t, body.gradingMode) : null
     return { ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) }
   },
   async remove(id) {
     const t = await browserStore.get(id)
-    await idb.put('trash', t)
+    await idb.put('trash', { ...t, deletedAt: new Date().toISOString() })
     await idb.del('tasks', id)
     const set = t.setId ? await idb.get('sets', t.setId) : null
     if (set) await idb.put('sets', { ...set, taskIds: set.taskIds.filter((x) => x !== id), updatedAt: new Date().toISOString() })
@@ -371,8 +399,65 @@ const browserStore = {
         await idb.put('tasks', t)
       }
     }
-    await idb.put('setTrash', set)
+    await idb.put('setTrash', { ...set, deletedAt: new Date().toISOString() })
     await idb.del('sets', id)
+  },
+  async listVersions(id) {
+    return (await localVersions(id)).reverse().map(({ fields, hash, taskId, ...v }) => v)
+  },
+  async getVersion(id, key) {
+    const v = await idb.get('history', [id, key])
+    if (!v) throw new Error('Not found')
+    return v
+  },
+  async restoreVersion(id, key) {
+    const v = await browserStore.getVersion(id, key)
+    const t = await browserStore.get(id)
+    const prev = structuredClone(t)
+    Sets.applyTaskEdit(t, { ...v.fields, parts: v.fields.parts || [] }, Versions.FIELDS)
+    t.updatedAt = new Date().toISOString()
+    await idb.put('tasks', t)
+    await recordLocalVersion(t, prev, 'restore')
+    return t
+  },
+  async listTrash() {
+    const newest = (a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || '')
+    const tasks = (await idb.all('trash')).map((t) => ({ id: t.id, title: t.title || 'Untitled', subject: t.subject || '', setId: t.setId, deletedAt: t.deletedAt || t.updatedAt || '' }))
+    const sets = (await idb.all('setTrash')).map((x) => ({ id: x.id, title: x.title || 'Untitled', course: x.course || '', subject: x.subject || '', taskCount: (x.taskIds || []).length, deletedAt: x.deletedAt || x.updatedAt || '' }))
+    return { tasks: tasks.sort(newest), sets: sets.sort(newest) }
+  },
+  async restoreTask(id) {
+    const t = await idb.get('trash', id)
+    if (!t) throw new Error('Not found')
+    if (await idb.get('tasks', id)) throw new Error('A task with this id is already in the notebook.')
+    const { deletedAt, setId, ...task } = t
+    task.updatedAt = new Date().toISOString()
+    await idb.put('tasks', task)
+    await idb.del('trash', id)
+    let set = setId ? await idb.get('sets', setId) : null
+    if (set) set = await browserStore.setTasks(set.id, { add: [id] })
+    else if (setId) {
+      const ts = await idb.get('setTrash', setId)
+      if (ts && !(ts.taskIds || []).includes(id)) await idb.put('setTrash', { ...ts, taskIds: [...(ts.taskIds || []), id] })
+    }
+    return { ok: true, task: { id, title: task.title, setId: set?.id }, set: set ? { id: set.id, title: set.title } : null }
+  },
+  async restoreSet(id) {
+    const x = await idb.get('setTrash', id)
+    if (!x) throw new Error('Not found')
+    if (await idb.get('sets', id)) throw new Error('A set with this id is already in the notebook.')
+    const { deletedAt, ...set } = x
+    const ids = set.taskIds || []
+    let next = { ...set, taskIds: [], updatedAt: new Date().toISOString() }
+    await idb.put('sets', next)
+    await idb.del('setTrash', id)
+    const back = []
+    for (const tid of ids) {
+      const t = await idb.get('tasks', tid)
+      if (t && !t.setId) back.push(tid)
+    }
+    if (back.length) next = await browserStore.setTasks(id, { add: back })
+    return { ok: true, set: next, tasks: back.length, left: ids.length - back.length }
   },
   // add, remove or reorder; tasks that join leave their old set, and task.setId follows (as on the server)
   async setTasks(id, ops) {
@@ -859,7 +944,9 @@ function showView(name) {
   $('#editor-view').classList.toggle('hidden', name !== 'task')
   $('#results').classList.toggle('hidden', name !== 'task')
   $('#set-view').classList.toggle('hidden', name !== 'set')
+  $('#trash-view').classList.toggle('hidden', name !== 'trash')
   if (name !== 'set') state.setView = null
+  state.trashView = name === 'trash'
 }
 
 async function openSetView(id, { focusTitle = false } = {}) {
@@ -1227,17 +1314,13 @@ async function saveSet() {
 
 async function deleteSet() {
   const set = state.sets.find((s) => s.id === state.setView)
-  if (!set || !confirm(`Delete the set “${set.title}”? Its tasks stay, outside any set.`)) return
+  if (!set) return
   await store.removeSet(set.id)
   closeTask()
   await loadTasks()
   driveChanged()
-  toast(`Deleted the set “${set.title}”.`, async () => {
-    const { title, course, subject, description, mode, timeLimitMin, tier, taskIds } = set
-    const again = await store.createSet({ title, course, subject, description, mode, timeLimitMin, tier, taskIds })
-    await loadTasks()
-    driveChanged()
-    openSetView(again.id)
+  toast(`Moved the set “${set.title || 'Untitled set'}” to the trash. Its tasks stay, outside any set.`, async () => {
+    if (await restoreFromTrash('set', set.id, { quiet: true })) openSetView(set.id)
   })
 }
 
@@ -1719,6 +1802,7 @@ async function flushSave() {
       schedulePartTranslations()
     }
     $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
+    if (versionsOpen()) loadVersions()
     const enChanged = body.promptHtml !== state.saved.en
     const fiChanged = body.promptHtmlFi !== state.saved.fi
     state.saved = { en: body.promptHtml, fi: body.promptHtmlFi }
@@ -2112,7 +2196,212 @@ async function runGrade() {
 // ---------------------------------------------------------------- tabs, events
 function setTab(name) {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name))
-  for (const t of ['steps', 'grade', 'history']) $('#tab-' + t).classList.toggle('hidden', t !== name)
+  for (const t of ['steps', 'grade', 'history', 'versions']) $('#tab-' + t).classList.toggle('hidden', t !== name)
+  if (name === 'versions') loadVersions()
+}
+
+// ---------------------------------------------------------------- version history (B2, versions.js)
+// The last 50 saved versions of the task's editable fields. A preview shows what restoring one would change
+// (red goes away, green comes back); "Restore" applies it, which is itself a new version, so it can be undone.
+const versionsUi = { taskId: null, list: [], key: null, token: 0, ptoken: 0 }
+let mdModule = null
+const loadMd = () => (mdModule ||= import('./mdconv.js').catch((e) => {
+  mdModule = null
+  throw e
+}))
+const versionsOpen = () => state.current && !$('#tab-versions').classList.contains('hidden')
+function fmtWhen(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const today = new Date()
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+  if (d.toDateString() === today.toDateString()) return `Today ${time}`
+  if (d.toDateString() === new Date(today - 864e5).toDateString()) return `Yesterday ${time}`
+  return fmtDate(iso)
+}
+async function loadVersions() {
+  const t = state.current
+  if (!t) return
+  const host = $('#tab-versions')
+  const token = ++versionsUi.token
+  if (versionsUi.taskId !== t.id) {
+    versionsUi.taskId = t.id
+    versionsUi.key = null
+    versionsUi.list = []
+    host.innerHTML = '<p class="muted">Loading versions…</p>'
+  }
+  if (state.dirty) await flushSave()
+  let list
+  try {
+    list = await store.listVersions(t.id)
+  } catch (e) {
+    if (token === versionsUi.token) host.innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    return
+  }
+  if (token !== versionsUi.token || state.current?.id !== t.id) return
+  const same = list.length === versionsUi.list.length && list.every((v, i) => v.key === versionsUi.list[i].key && v.savedAt === versionsUi.list[i].savedAt)
+  versionsUi.list = list
+  if (!list.length) {
+    host.innerHTML = '<p class="muted">No earlier versions yet. Desq keeps the last 50 saved versions of this task (your edits, edits made in Google Drive, and restores), so you can go back to any of them.</p>'
+    return
+  }
+  if (same && host.querySelector('.versions')) return
+  if (!list.some((v) => v.key === versionsUi.key)) versionsUi.key = (list[1] || list[0]).key
+  renderVersions()
+}
+function renderVersions() {
+  const { list, key } = versionsUi
+  $('#tab-versions').innerHTML =
+    `<ol class="versions" aria-label="Saved versions, newest first">${list
+      .map(
+        (v, i) => `<li><button type="button" class="version${v.key === key ? ' active' : ''}" data-key="${v.key}" aria-pressed="${v.key === key}">
+          <span class="v-time">${esc(fmtWhen(v.savedAt))}</span><span class="v-via">${i === 0 ? '<span class="v-now">Now</span>' : ''}${esc(Versions.VIA_LABEL[v.via] || 'Saved')}</span></button></li>`,
+      )
+      .join('')}</ol><div class="version-preview" id="version-preview"></div>`
+  if (key) showVersion(key)
+}
+function diffHtml(a, b) {
+  const ops = Versions.diffWords(a, b)
+  return ops
+    .map(([op, text], i) => {
+      if (op === '+') return `<ins>${esc(text)}</ins>`
+      if (op === '-') return `<del>${esc(text)}</del>`
+      if (text.length <= 240) return esc(text)
+      // a long stretch that stays the same: only its ends
+      const head = i === 0 ? '' : text.slice(0, 90)
+      const tail = i === ops.length - 1 ? '' : text.slice(-90)
+      return `${esc(head)}<span class="diff-gap" aria-label="unchanged text"> … </span>${esc(tail)}`
+    })
+    .join('')
+}
+// the open task as it is in the editors (saved: loadVersions saves first)
+const openTaskFields = () => Versions.fieldsOf({ ...state.current, parts: state.parts || [] })
+async function showVersion(key) {
+  const t = state.current
+  const pv = $('#version-preview')
+  if (!t || !pv) return
+  versionsUi.key = key
+  document.querySelectorAll('#tab-versions .version').forEach((b) => {
+    b.classList.toggle('active', b.dataset.key === key)
+    b.setAttribute('aria-pressed', String(b.dataset.key === key))
+  })
+  const token = ++versionsUi.ptoken
+  pv.innerHTML = '<p class="muted">Loading…</p>'
+  let v
+  let md
+  try {
+    ;[v, md] = await Promise.all([store.getVersion(t.id, key), loadMd()])
+  } catch (e) {
+    if (token === versionsUi.ptoken) pv.innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    return
+  }
+  if (token !== versionsUi.ptoken || state.current?.id !== t.id) return
+  const toText = (html) => md.htmlToMd(html || '').trim()
+  const changes = Versions.changedText(openTaskFields(), v.fields, toText)
+  const meta = versionsUi.list.find((x) => x.key === key) || v
+  pv.innerHTML = `<div class="v-head"><strong>${esc(fmtWhen(meta.savedAt))}</strong> · ${esc(Versions.VIA_LABEL[meta.via] || 'Saved')}</div>
+    ${
+      changes.length
+        ? `<p class="hint">Restoring this version: <del>red</del> goes away, <ins>green</ins> comes back.</p>` +
+          changes.map((c) => `<h4 class="diff-field">${esc(c.label)}</h4><div class="diff">${diffHtml(c.a, c.b) || '<span class="muted">(empty)</span>'}</div>`).join('')
+        : '<p class="muted">The same as the task now.</p>'
+    }
+    <div class="v-actions"><button type="button" class="btn primary" id="version-restore"${changes.length ? '' : ' disabled'}>Restore this version</button></div>`
+  $('#version-restore').onclick = () => restoreVersion(key)
+}
+async function reloadOpenTask(id) {
+  state.dirty = false
+  await loadTasks()
+  if (state.current?.id === id || !state.current) await openTask(id)
+  setTab('versions')
+}
+async function restoreVersion(key) {
+  const t = state.current
+  if (!t) return
+  await flushSave()
+  const meta = versionsUi.list.find((x) => x.key === key)
+  const btn = $('#version-restore')
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = 'Restoring…'
+  }
+  try {
+    const now = (await store.listVersions(t.id))[0]?.key // the task as it is now, for Undo
+    await store.restoreVersion(t.id, key)
+    driveChanged()
+    versionsUi.key = null
+    await reloadOpenTask(t.id)
+    toast(`Restored the version from ${fmtWhen(meta?.savedAt)}.`, now && now !== key ? async () => {
+      await store.restoreVersion(t.id, now)
+      driveChanged()
+      versionsUi.key = null
+      await reloadOpenTask(t.id)
+    } : undefined)
+  } catch (e) {
+    toast('Could not restore: ' + e.message)
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = 'Restore this version'
+    }
+  }
+}
+
+// ---------------------------------------------------------------- the trash (B2)
+async function openTrash() {
+  await flushSave()
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView('trash')
+  if (location.hash !== '#trash') location.hash = 'trash'
+  renderList()
+  $('#main').scrollTop = 0
+  if (isPhone()) setSidebar(false)
+  // what the trash held last time may be out of date: placeholders until the list arrives
+  $('#trash-body').innerHTML = '<div class="skeleton-list" aria-label="Loading the trash"><div></div><div></div><div></div></div>'
+  await renderTrash()
+}
+async function renderTrash() {
+  const host = $('#trash-body')
+  let data
+  try {
+    data = await store.listTrash()
+  } catch (e) {
+    host.innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    return
+  }
+  if (!state.trashView) return
+  const row = (kind, x) => {
+    const what = kind === 'set' ? ['Set', x.course, plural(x.taskCount, 'task', 'tasks')].filter(Boolean).join(' · ') : [x.subject, x.setId && state.sets.find((s) => s.id === x.setId)?.title].filter(Boolean).join(' · ')
+    return `<li class="trash-row"><div class="trash-text"><span class="trash-title">${esc(x.title)}</span>
+      <span class="muted small">${esc(what)}${x.deletedAt ? `${what ? ' · ' : ''}deleted ${esc(fmtWhen(x.deletedAt))}` : ''}</span></div>
+      <button type="button" class="btn" data-restore="${kind}" data-id="${esc(x.id)}" aria-label="Restore ${esc(x.title)}">Restore</button></li>`
+  }
+  const section = (title, kind, xs) => (xs.length ? `<h2 class="trash-head">${title}</h2><ul class="trash-list">${xs.map((x) => row(kind, x)).join('')}</ul>` : '')
+  host.innerHTML =
+    !data.tasks.length && !data.sets.length
+      ? '<div class="empty-note"><p>The trash is empty.</p><p class="muted">Deleted tasks and sets come here, and you can put them back from here.</p></div>'
+      : section('Sets', 'set', data.sets) + section('Tasks', 'task', data.tasks)
+}
+async function restoreFromTrash(kind, id, { quiet = false } = {}) {
+  try {
+    const r = kind === 'set' ? await store.restoreSet(id) : await store.restoreTask(id)
+    driveChanged()
+    await loadTasks()
+    if (!quiet) {
+      toast(
+        kind === 'set'
+          ? `Restored the set “${r.set.title || 'Untitled set'}”${r.tasks ? ` with ${plural(r.tasks, 'task', 'tasks')}` : ''}.`
+          : `Restored “${r.task.title || 'Untitled task'}”${r.set ? ` to the set “${r.set.title}”` : ''}.`,
+      )
+    }
+    if (state.trashView) renderTrash()
+    return r
+  } catch (e) {
+    toast('Could not restore: ' + e.message)
+    return null
+  }
 }
 
 async function newTask({ setId } = {}) {
@@ -2201,6 +2490,8 @@ function paletteCommands() {
   if (!$('#drive-open').classList.contains('hidden')) act('Open from Drive', () => openDriveBrowser(), { words: 'google drive import file pdf' })
   if (drive.sync?.folderId && !drive.sync.disconnected) act('Sync with Google Drive now', () => runPass({ interactive: true }), { words: 'drive sync now' })
   act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar' })
+  if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
+  act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
 
   const setTitle = (id) => state.sets.find((s) => s.id === id)?.title || ''
@@ -2409,12 +2700,27 @@ function bind() {
     setTab('grade')
   }
   $('#delete-task').onclick = async () => {
-    if (!state.current || !confirm(`Move “${state.current.title}” to the trash folder?`)) return
-    await store.remove(state.current.id)
+    if (!state.current) return
+    await flushSave()
+    const { id, title } = state.current
+    await store.remove(id)
     closeTask()
     loadTasks()
     driveChanged()
+    toast(`Moved “${title || 'Untitled task'}” to the trash.`, async () => {
+      if (await restoreFromTrash('task', id, { quiet: true })) await openTask(id)
+    })
   }
+  $('#trash-body').onclick = (e) => {
+    const b = e.target.closest('button[data-restore]')
+    if (!b) return
+    b.disabled = true
+    restoreFromTrash(b.dataset.restore, b.dataset.id)
+  }
+  $('#tab-versions').addEventListener('click', (e) => {
+    const b = e.target.closest('button.version')
+    if (b) showVersion(b.dataset.key)
+  })
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
@@ -2482,6 +2788,10 @@ async function init() {
 
 async function followHash() {
   const id = location.hash.slice(1)
+  if (id === 'trash') {
+    if (!state.trashView) openTrash()
+    return
+  }
   const known = () => (id.startsWith('set=') ? state.sets.some((s) => s.id === id.slice(4)) : state.tasks.some((t) => t.id === id))
   // a task or set made elsewhere (another tab, the Drive sync) since the list was loaded
   if (id && !known()) await loadTasks()
@@ -2490,7 +2800,7 @@ async function followHash() {
     if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
     if (state.current?.id !== id && known()) openTask(id)
-  } else if (state.current || state.setView) closeTask()
+  } else if (state.current || state.setView || state.trashView) closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)
@@ -2677,7 +2987,7 @@ function desqForSync() {
       const open = state.current?.id === id
       if (open && state.dirty) return { skipped: true } // being typed in: the next pass treats it as a conflict
       if (open) applyToEditor(fields)
-      const r = await api('PUT', `/api/tasks/${id}`, fields)
+      const r = await api('PUT', `/api/tasks/${id}?via=drive`, fields)
       if (state.current?.id === id) {
         state.current.updatedAt = r.updatedAt
         $('#save-state').textContent = `Updated from Drive ${fmtDate(r.updatedAt)}`
@@ -2701,7 +3011,7 @@ function desqForSync() {
     async createTask(body) {
       const { answerHtml, answerText, ...rest } = body
       const t = await api('POST', '/api/tasks', rest)
-      if (answerHtml) await api('PUT', `/api/tasks/${t.id}`, { answerHtml, answerText })
+      if (answerHtml) await api('PUT', `/api/tasks/${t.id}?via=drive`, { answerHtml, answerText })
       return t
     },
     driveImport: (body) => api('POST', '/api/drive-import', body),

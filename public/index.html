@@ -30,6 +30,7 @@
       <ul id="task-list" class="task-list" aria-label="Tasks"></ul>
       <div class="sidebar-foot">
         <div id="stats"></div>
+        <nav class="foot-links" aria-label="More"><a href="#trash" id="trash-link">Trash</a></nav>
         <div id="signin-box" class="signin-box hidden">
           <p id="signin-text">Free to use: your tasks are saved in this browser. Sign in with Google to keep them in your account on every device and sync them with Google Drive.</p>
           <div id="signin-button" class="signin-button"></div>
@@ -85,6 +86,14 @@
         </div>
       </div>
       <datalist id="course-list"></datalist>
+
+      <div class="trash-view hidden" id="trash-view">
+        <header class="page-head">
+          <h1>Trash</h1>
+          <p class="muted">Deleted tasks and sets wait here. “Restore” puts them back: a task returns to its set, a set gets its tasks back.</p>
+        </header>
+        <div id="trash-body" aria-live="polite"></div>
+      </div>
 
       <div class="editor-view hidden" id="editor-view">
         <div id="drive-conflict" class="drive-conflict hidden" role="status"></div>
@@ -159,10 +168,12 @@
         <button data-tab="steps" class="active">Steps</button>
         <button data-tab="grade">Grade</button>
         <button data-tab="history">History</button>
+        <button data-tab="versions" title="Saved versions of this task: see what changed and restore one">Versions</button>
       </nav>
       <div class="tab-body" id="tab-steps"><p class="muted">Run “Check steps” to verify each formula against the previous one.</p></div>
       <div class="tab-body hidden" id="tab-grade"><p class="muted">No grading yet.</p></div>
       <div class="tab-body hidden" id="tab-history"><p class="muted">No gradings yet.</p></div>
+      <div class="tab-body hidden" id="tab-versions"></div>
     </aside>
   </div>
   <div class="modal hidden" id="drive-browser" role="dialog" aria-label="Open from Google Drive">

@@ -14,6 +14,7 @@ import {
 } from '../public/sets.js'
 import * as DriveToken from './drivetoken.mjs'
 import { driveClient, syncPass } from '../public/drivesync.js'
+import { FIELDS as VERSION_FIELDS, KEY_RE, keyToIso, planSave, pruneKeys } from '../public/versions.js'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -146,7 +147,7 @@ function scoped(bucket, prefix) {
       return {
         truncated: page.truncated,
         cursor: page.cursor,
-        objects: page.objects.map((o) => ({ key: o.key.slice(prefix.length), size: o.size, customMetadata: o.customMetadata })),
+        objects: page.objects.map((o) => ({ key: o.key.slice(prefix.length), size: o.size, uploaded: o.uploaded, customMetadata: o.customMetadata })),
       }
     },
   }
@@ -195,6 +196,86 @@ async function writeTask(env, task) {
     httpMetadata: { contentType: 'application/json' },
     customMetadata: meta.length < 1900 ? { summary: meta } : {},
   })
+}
+
+// ---------------------------------------------------------------- the trash: trash/<taskId>.json, trash/sets/<setId>.json
+const trashMeta = (x) => ({
+  title: String(x?.title || '').slice(0, 300),
+  subject: String(x?.subject || '').slice(0, 60),
+  course: String(x?.course || '').slice(0, 40),
+  setId: ID_RE.test(x?.setId || '') ? x.setId : '',
+  taskCount: Array.isArray(x?.taskIds) ? String(x.taskIds.length) : '',
+  deletedAt: new Date().toISOString(),
+})
+async function listTrash(env) {
+  const tasks = []
+  const sets = []
+  let cursor
+  let opened = 0
+  do {
+    const page = await env.DATA.list({ prefix: 'trash/', cursor, include: ['customMetadata'] })
+    for (const o of page.objects) {
+      const mt = o.key.match(/^trash\/([a-z0-9-]+)\.json$/i)
+      const ms = o.key.match(/^trash\/sets\/([a-z0-9-]+)\.json$/i)
+      if (!mt && !ms) continue
+      let md = o.customMetadata || {}
+      // deleted before the trash view: open it once for its title (a few hundred at most)
+      if (!md.title && opened < 300) {
+        opened++
+        const x = await (await env.DATA.get(o.key))?.json().catch(() => null)
+        if (x) md = { ...trashMeta(x), deletedAt: '' }
+      }
+      const base = { title: md.title || 'Untitled', deletedAt: md.deletedAt || (o.uploaded ? new Date(o.uploaded).toISOString() : '') }
+      if (mt) tasks.push({ id: mt[1], ...base, subject: md.subject || '', setId: md.setId || undefined })
+      else sets.push({ id: ms[1], ...base, course: md.course || '', subject: md.subject || '', taskCount: Number(md.taskCount) || 0 })
+    }
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+  const newest = (a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || '')
+  return { tasks: tasks.sort(newest), sets: sets.sort(newest) }
+}
+
+// ---------------------------------------------------------------- version history (B2, public/versions.js)
+// history/<taskId>/<key>.json, the last 50 per task; the object metadata carries what the list needs.
+const historyPrefix = (id) => {
+  if (!ID_RE.test(id)) throw new Error('bad id')
+  return `history/${id}/`
+}
+async function listVersions(env, id) {
+  const prefix = historyPrefix(id)
+  const out = []
+  let cursor
+  do {
+    const page = await env.DATA.list({ prefix, cursor, include: ['customMetadata'] })
+    for (const o of page.objects) {
+      const key = o.key.slice(prefix.length).replace(/\.json$/, '')
+      if (!KEY_RE.test(key)) continue
+      const md = o.customMetadata || {}
+      const at = md.at || keyToIso(key)
+      out.push({ key, at, savedAt: md.savedAt || at, via: md.via || 'edit', hash: md.hash || '', title: md.title || '' })
+    }
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+  return out.sort((a, b) => a.key.localeCompare(b.key))
+}
+// after a save of the editable fields; prev: the task before it. Never blocks the save itself.
+async function recordVersion(env, task, { prev = null, via = 'edit' } = {}) {
+  try {
+    const stored = await listVersions(env, task.id)
+    const { writes } = await planSave({ latest: stored.at(-1) || null, prev, task, via })
+    for (const w of writes) {
+      await env.DATA.put(`${historyPrefix(task.id)}${w.key}.json`, JSON.stringify({ taskId: task.id, ...w }), {
+        httpMetadata: { contentType: 'application/json' },
+        customMetadata: { at: w.at, savedAt: w.savedAt, via: w.via, hash: w.hash, title: w.title.slice(0, 300) },
+      })
+    }
+    if (writes.length) {
+      const keys = new Set([...stored.map((v) => v.key), ...writes.map((w) => w.key)])
+      for (const k of pruneKeys(keys)) await env.DATA.delete(`${historyPrefix(task.id)}${k}.json`)
+    }
+  } catch (e) {
+    console.error('version history', task.id, e)
+  }
 }
 
 // ---------------------------------------------------------------- task sets (docs/roadmap-sets-polish-lean.md, A)
@@ -434,6 +515,7 @@ async function handleData(path, request, env) {
       const t = await readTask(env, id)
       if (!t) return json({ error: 'not found' }, 404)
       const body = await request.json()
+      const prev = structuredClone(t)
       const before = { en: t.promptHtml || '', fi: t.promptHtmlFi || '' }
       applyTaskEdit(t, body, EDITABLE)
       // both statements sent changed in one request (e.g. a task-writing chat): they belong together
@@ -442,6 +524,7 @@ async function handleData(path, request, env) {
       }
       t.updatedAt = new Date().toISOString()
       await writeTask(env, t)
+      await recordVersion(env, t, { prev, via: new URL(request.url).searchParams.get('via') === 'drive' ? 'drive' : 'edit' })
       const refused = 'gradingMode' in body ? modeChange(t, body.gradingMode) : null
       return json({ ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) })
     }
@@ -450,19 +533,94 @@ async function handleData(path, request, env) {
       const obj = await env.DATA.get(taskKey(id))
       if (!obj) return json({ error: 'not found' }, 404)
       const text = await obj.text()
-      await env.DATA.put(`trash/${id}.json`, text)
-      await env.DATA.delete(taskKey(id))
       // it leaves its set (the trashed copy keeps setId, so a restore can put it back)
       let t = {}
       try {
         t = JSON.parse(text)
       } catch {}
+      await env.DATA.put(`trash/${id}.json`, text, { customMetadata: trashMeta(t) })
+      await env.DATA.delete(taskKey(id))
       if (t.setId) {
         const set = await readSet(env, t.setId)
         if (set) await writeSet(env, { ...set, taskIds: (set.taskIds || []).filter((x) => x !== id), updatedAt: new Date().toISOString() })
       }
       return json({ ok: true })
     }
+  }
+
+  // ---------------------------------------------------------------- version history and the trash (B2)
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/versions$/)) && method === 'GET') {
+    if (!ID_RE.test(m[1])) return json({ error: 'not found' }, 404)
+    return json((await listVersions(env, m[1])).reverse().map(({ hash, ...v }) => v))
+  }
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/versions\/([^/]+)$/)) && method === 'GET') {
+    if (!ID_RE.test(m[1]) || !KEY_RE.test(m[2])) return json({ error: 'not found' }, 404)
+    const obj = await env.DATA.get(`${historyPrefix(m[1])}${m[2]}.json`)
+    return obj ? json(await obj.json()) : json({ error: 'not found' }, 404)
+  }
+  // the version's fields go back into the task, which makes a new version ('restore'); the gradings, the official
+  // grade and the step checks stay as they are
+  if ((m = path.match(/^\/api\/tasks\/([^/]+)\/versions\/([^/]+)\/restore$/)) && method === 'POST') {
+    if (!ID_RE.test(m[1]) || !KEY_RE.test(m[2])) return json({ error: 'not found' }, 404)
+    const t = await readTask(env, m[1])
+    const obj = await env.DATA.get(`${historyPrefix(m[1])}${m[2]}.json`)
+    if (!t || !obj) return json({ error: 'not found' }, 404)
+    const v = await obj.json()
+    const prev = structuredClone(t)
+    applyTaskEdit(t, { ...v.fields, parts: v.fields.parts || [] }, VERSION_FIELDS)
+    if ((t.promptHtml || '') !== (prev.promptHtml || '') && (t.promptHtmlFi || '') !== (prev.promptHtmlFi || '') && (t.promptHtmlFi || '').trim()) {
+      await markInSync(t)
+    }
+    t.updatedAt = new Date().toISOString()
+    await writeTask(env, t)
+    await recordVersion(env, t, { prev, via: 'restore' })
+    return json(t)
+  }
+  if (path === '/api/trash' && method === 'GET') return json(await listTrash(env))
+  if ((m = path.match(/^\/api\/trash\/tasks\/([^/]+)\/restore$/)) && method === 'POST') {
+    const id = m[1]
+    if (!ID_RE.test(id)) return json({ error: 'not found' }, 404)
+    const obj = await env.DATA.get(`trash/${id}.json`)
+    if (!obj) return json({ error: 'not found' }, 404)
+    if (await env.DATA.head(taskKey(id))) return json({ error: 'A task with this id is already in the notebook.' }, 409)
+    const t = await obj.json()
+    const setId = t.setId
+    delete t.setId
+    t.updatedAt = new Date().toISOString()
+    await writeTask(env, t)
+    await env.DATA.delete(`trash/${id}.json`)
+    // back into its set; a set that is in the trash too gets it back when the set is restored
+    let set = setId ? await readSet(env, setId) : null
+    if (set) set = await changeSetTasks(env, set, { add: [id] })
+    else if (setId && ID_RE.test(setId)) {
+      const tobj = await env.DATA.get(`trash/sets/${setId}.json`)
+      const ts = tobj ? await tobj.json().catch(() => null) : null
+      if (ts && !(ts.taskIds || []).includes(id)) {
+        ts.taskIds = [...(ts.taskIds || []), id]
+        await env.DATA.put(`trash/sets/${setId}.json`, JSON.stringify(ts, null, 2), { customMetadata: { ...(tobj.customMetadata || {}), ...trashMeta(ts) } })
+      }
+    }
+    return json({ ok: true, task: summary(set ? { ...t, setId: set.id } : t), set: set ? { id: set.id, title: set.title } : null })
+  }
+  if ((m = path.match(/^\/api\/trash\/sets\/([^/]+)\/restore$/)) && method === 'POST') {
+    const id = m[1]
+    if (!ID_RE.test(id)) return json({ error: 'not found' }, 404)
+    const obj = await env.DATA.get(`trash/sets/${id}.json`)
+    if (!obj) return json({ error: 'not found' }, 404)
+    if (await readSet(env, id)) return json({ error: 'A set with this id is already in the notebook.' }, 409)
+    const set = await obj.json()
+    const ids = (set.taskIds || []).filter((x) => ID_RE.test(x))
+    let next = { ...set, taskIds: [], updatedAt: new Date().toISOString() }
+    await writeSet(env, next)
+    await env.DATA.delete(`trash/sets/${id}.json`)
+    // its tasks come back to it, unless they are in the trash or in another set now
+    const back = []
+    for (const tid of ids) {
+      const t = await readTask(env, tid)
+      if (t && !t.setId) back.push(tid)
+    }
+    if (back.length) next = await changeSetTasks(env, next, { add: back })
+    return json({ ok: true, set: next, tasks: back.length, left: ids.length - back.length })
   }
 
   // ---------------------------------------------------------------- sets
@@ -485,7 +643,7 @@ async function handleData(path, request, env) {
     }
     if (method === 'DELETE') {
       // moved to trash/sets/; its tasks stay, ungrouped
-      await env.DATA.put(`trash/sets/${set.id}.json`, JSON.stringify(set, null, 2))
+      await env.DATA.put(`trash/sets/${set.id}.json`, JSON.stringify(set, null, 2), { customMetadata: trashMeta(set) })
       for (const id of set.taskIds || []) {
         const t = await readTask(env, id)
         if (t && t.setId === set.id) {
@@ -608,6 +766,7 @@ async function handleData(path, request, env) {
     else x.promptHtml = out
     await markInSync(x)
     await writeTask(env, fresh)
+    await recordVersion(env, fresh, { via: 'edit' }) // the translation joins the edit it follows
     return pair(x)
   }
 
@@ -853,6 +1012,7 @@ async function handleData(path, request, env) {
       if (!t.setId && old?.setId) t.setId = old.setId
       if (t.setId && !sets.has(t.setId) && !(await readSet(env, t.setId))) delete t.setId
       await writeTask(env, t)
+      if (old) await recordVersion(env, t, { prev: old, via: 'import' })
       ids.push(t.id)
       n++
     }
@@ -881,7 +1041,8 @@ function internalDesq(env, holder) {
       payload = JSON.stringify(body)
       headers['content-type'] = 'application/json'
     }
-    const res = await handleData(path, new Request('https://desq.internal' + path, { method, headers, body: payload }), env)
+    const url = new URL('https://desq.internal' + path)
+    const res = await handleData(url.pathname, new Request(url, { method, headers, body: payload }), env)
     if (!res) throw new Error(`no route ${method} ${path}`)
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`)
     return res
@@ -889,13 +1050,13 @@ function internalDesq(env, holder) {
   const j = async (...a) => (await call(...a)).json()
   return {
     exportAll: () => j('GET', '/api/export'),
-    updateTask: (id, fields) => j('PUT', `/api/tasks/${id}`, fields),
+    updateTask: (id, fields) => j('PUT', `/api/tasks/${id}?via=drive`, fields),
     deleteTask: (id) => j('DELETE', `/api/tasks/${id}`),
     setConflict: (id, conflict) => j('PUT', `/api/tasks/${id}/drive-conflict`, conflict),
     async createTask(body) {
       const { answerHtml, answerText, ...rest } = body
       const t = await j('POST', '/api/tasks', rest)
-      if (answerHtml) await j('PUT', `/api/tasks/${t.id}`, { answerHtml, answerText })
+      if (answerHtml) await j('PUT', `/api/tasks/${t.id}?via=drive`, { answerHtml, answerText })
       return t
     },
     driveImport: (body) => j('POST', '/api/drive-import', body),
