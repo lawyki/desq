@@ -1,6 +1,7 @@
 // Task sets and multi-part tasks: the rules shared by the Worker (cloud/worker.js), the local server
 // (server/index.js) and the browser notebook of signed-out visitors (app.js). Pure functions, no storage.
 // See docs/roadmap-sets-polish-lean.md, part A.
+import { leanSummary, studentSteps } from './lean.js'
 
 export const SUBJECT_LIST = ['Mathematics (long)', 'Mathematics (short)', 'Physics', 'Chemistry', 'Biology', 'Other']
 export const COURSES = ['MAA02', 'MAA03', 'MAA04', 'MAA05', 'MAA06', 'MAA07', 'MAA08', 'MAA09', 'MAA10', 'MAA11', 'MAA12', 'MAA18', 'FY1', 'FY2', 'FY3', 'FY4', 'FY5', 'FY6', 'FY7', 'FY8']
@@ -195,6 +196,8 @@ export function cleanParts(parts, stored = []) {
       promptFiHash: old.promptFiHash ?? null,
     }
     for (const k of PART_EDITABLE) if (!(p && k in p) && k in old) out[k] = old[k]
+    // the part's Lean statement stays, but its approval goes when the statement it was made from is edited
+    if (old.lean) out.lean = leanAfterEdit(old.lean, (old.promptHtml || '') !== out.promptHtml || (old.promptHtmlFi || '') !== out.promptHtmlFi)
     return out
   })
 }
@@ -216,6 +219,7 @@ export const partsTotal = (parts) => (parts || []).reduce((a, p) => a + (Number(
 // applies an edit (body with editable fields) to a stored task; parts are merged, maxPoints follows them, and a
 // mode change follows modeChange (a refused one keeps the mode: the caller compares)
 export function applyTaskEdit(task, body, editable) {
+  const before = { en: task.promptHtml || '', fi: task.promptHtmlFi || '' }
   for (const k of editable) {
     if (!(k in body)) continue
     if (k === 'parts') {
@@ -226,7 +230,19 @@ export function applyTaskEdit(task, body, editable) {
     else task[k] = body[k]
   }
   if (task.parts?.length) task.maxPoints = partsTotal(task.parts)
+  // Lean (part C): editing the task statement clears the approval of its Lean statement, and of every part's
+  // (a part is formalised together with the shared introduction)
+  if ((task.promptHtml || '') !== before.en || (task.promptHtmlFi || '') !== before.fi) {
+    if (task.lean) task.lean = leanAfterEdit(task.lean, true)
+    for (const p of task.parts || []) if (p.lean) p.lean = leanAfterEdit(p.lean, true)
+  }
   return task
+}
+
+function leanAfterEdit(lean, edited) {
+  if (!edited || !lean?.approvedAt) return lean
+  const { approvedAt, ...rest } = lean
+  return { ...rest, approvedAt: null, statementEdited: true }
 }
 
 // ---------------------------------------------------------------- status, for the set view and the sidebar
@@ -294,9 +310,13 @@ export function gradeParts(task, bodyParts) {
       promptItems: Array.isArray(b.promptItems) ? b.promptItems.slice(0, 2000) : [],
       items: Array.isArray(b.items) ? b.items.slice(0, 4000) : [],
       lastCheck: p.lastCheck || null,
+      leanSummary: Array.isArray(b.items) ? leanSummary(p.lean, studentSteps(b.items).steps) : '',
     }
   })
 }
+
+// the grader's view of the task's own Lean run (a task without parts), '' when there is none or the answer changed
+export const taskLeanSummary = (task, items) => leanSummary(task.lean, studentSteps(items || []).steps)
 
 // a new grading: gets an id, its language and a snapshot of what was graded (graded: the task as it was sent to
 // the grader, when it may have been saved again meanwhile); the first grading of a scored task becomes its

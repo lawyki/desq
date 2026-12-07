@@ -113,7 +113,7 @@ Grade the whole solution, not only the final answer. The written explanation cou
 
 If marking guidelines (hyvän vastauksen piirteet / pisteitysohje) are provided, follow them exactly and map points to their items. Without guidelines, build a fair breakdown in the same style. Award whole points. Do not give credit for steps that are only implied. Errors that carry forward are penalised once, as long as later work is consistent and does not make the problem easier.
 
-The answer was written in the exam's math editor: formulas appear as $LaTeX$ inline, and images are screenshots the student attached (for example graphs from GeoGebra). An automated SymPy step check is included for reference; it can misread notation, so verify its flags yourself before relying on them.
+The answer was written in the exam's math editor: formulas appear as $LaTeX$ inline, and images are screenshots the student attached (for example graphs from GeoGebra). An automated SymPy step check is included for reference; it can misread notation, so verify its flags yourself before relying on them. Sometimes a Lean check is included too: Lean proved or rejected a formal translation of the steps. A step Lean proved is mathematically valid as translated; a step Lean rejected usually hides a real gap (a lost case, a missing condition), but check it yourself; a step Lean did not formalise says nothing either way. The written explanation is never checked by Lean.
 
 The answer may be written in any language (often Finnish or English, sometimes a mix), and the task statement may be in Finnish or English. The choice of language never matters, and neither do spelling or grammar as long as the meaning is clear. What the text says does matter: judge the content of the explanations exactly as you judge the formulas. Connecting words between formulas in any language (for example ja, eli, joten, siis, tai, Vastaus) are reasoning words like ⇔ and ⇒, and must be used correctly (e.g. "joten"/"so" where only an implication holds is fine, "eli"/"i.e." claims equivalence).
 
@@ -153,6 +153,9 @@ function imageBlock(src, imgDir) {
   }
   return null
 }
+
+// the Lean result (public/lean.js leanSummary), made by the caller while the answer is the one Lean checked
+const leanBlock = (summary) => (String(summary || '').trim() ? `\n\nLEAN CHECK (Lean 4 + Mathlib, the formal steps only):\n${String(summary).slice(0, 4000)}` : '')
 
 function stepCheckSummary(check) {
   const r = check?.results || []
@@ -207,7 +210,7 @@ STUDENT ANSWER:
 ${itemsToText(p.items || []) || '(empty)'}
 
 AUTOMATED STEP CHECK (SymPy, may misread notation):
-${stepCheckSummary(p.lastCheck)}`,
+${stepCheckSummary(p.lastCheck)}${leanBlock(p.leanSummary)}`,
         )
         .join('\n')}`
     : `${head}
@@ -220,7 +223,7 @@ STUDENT ANSWER:
 ${itemsToText(items) || '(empty)'}
 
 AUTOMATED STEP CHECK (SymPy, may misread notation):
-${stepCheckSummary(task.lastCheck)}`
+${stepCheckSummary(task.lastCheck)}${leanBlock(task.leanSummary)}`
 
   const content = [{ type: 'text', text }]
   for (const img of images) {
