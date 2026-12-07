@@ -6,15 +6,17 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { syncPass, setupFolder, driveClient, FOLDER } from '../public/drivesync.js'
 import { parseTaskMd, taskToMd } from '../public/mdconv.js'
+import { newSet, setTaskOps, updateSet } from '../public/sets.js'
 import { FakeDrive } from './fakedrive.mjs'
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
 const clone = (x) => JSON.parse(JSON.stringify(x))
 const enc = (s) => new TextEncoder().encode(s)
 
 class FakeDesq {
   constructor() {
     this.tasks = new Map()
+    this.sets = new Map()
     this.trashed = new Map()
     this.images = new Map()
     this.state = {}
@@ -36,10 +38,38 @@ class FakeDesq {
   edit(id, fields) {
     Object.assign(this.tasks.get(id), fields, { updatedAt: this.tick() })
   }
+  // sets as the Worker keeps them: task.setId follows set.taskIds (and the task's updatedAt does not change)
+  addSet(body) {
+    const set = newSet(body, this.tick())
+    this.sets.set(set.id, set)
+    if (body.taskIds) this.setTasks(set.id, { add: body.taskIds })
+    return this.sets.get(set.id)
+  }
+  editSet(id, body) {
+    this.sets.set(id, updateSet(this.sets.get(id), body, this.tick()))
+  }
+  removeSet(id) {
+    for (const tid of this.sets.get(id).taskIds) delete this.tasks.get(tid).setId
+    this.sets.delete(id)
+  }
+  setTasks(id, ops) {
+    const r = setTaskOps(this.sets.get(id), ops)
+    for (const tid of r.added) {
+      for (const other of this.sets.values()) if (other.id !== id) other.taskIds = other.taskIds.filter((x) => x !== tid)
+      this.tasks.get(tid).setId = id
+    }
+    for (const tid of r.removed) delete this.tasks.get(tid).setId
+    this.sets.set(id, { ...r.set, updatedAt: this.tick() })
+    return this.sets.get(id)
+  }
   // the Desq side as syncPass sees it (same shapes as the Worker's routes)
   api() {
     return {
-      exportAll: async () => ({ tasks: clone([...this.tasks.values()]), images: [...this.images].map(([name, b]) => ({ name, size: b.length })), trash: [...this.trashed.keys()] }),
+      setTasks: async (id, ops) => {
+        this.setCalls = (this.setCalls || 0) + 1
+        return this.setTasks(id, ops)
+      },
+      exportAll: async () => ({ tasks: clone([...this.tasks.values()]), sets: clone([...this.sets.values()]), images: [...this.images].map(([name, b]) => ({ name, size: b.length })), trash: [...this.trashed.keys()] }),
       updateTask: async (id, fields) => {
         if (this.skip.has(id)) return { skipped: true }
         const t = this.tasks.get(id)
@@ -423,4 +453,87 @@ test('every file Desq writes reads back', async () => {
     const p = parseTaskMd(w.drive.text(rec.fileId), { expectId: id })
     assert.ok(p.ok, p.error)
   }
+})
+
+test('sets: a folder per set with _set.md; task files in it; moves in Drive move tasks, moves in Desq move files', async () => {
+  const w = await world({ tasks: 4 })
+  const [a, b, , d] = ['2026-12-01-aaaaa0', '2026-12-02-aaaaa1', '2026-12-03-aaaaa2', '2026-12-04-aaaaa3']
+  const s1 = w.desq.addSet({ title: 'MAA02 · inequalities', course: 'MAA02', taskIds: [a, d] })
+  const s2 = w.desq.addSet({ title: 'Mock: exam/1', mode: 'exam', taskIds: [b] })
+  const r = await w.pass()
+  assert.equal(r.setFolders, 2)
+  const f1 = w.desq.state.setFolders[s1.id].folderId
+  const f2 = w.desq.state.setFolders[s2.id].folderId
+  assert.equal(w.drive.files.get(f1).name, 'MAA02 · inequalities')
+  assert.deepEqual(w.drive.files.get(f1).parents, [w.sub('Mathematics')], 'the set folder is in its subject folder')
+  assert.equal(w.drive.files.get(f2).name, 'Mock- exam-1', 'a set title is made safe for a folder name')
+  assert.deepEqual(w.drive.children(f1).map((f) => f.name).sort(), ['Task 0 · aaaaa0.md', 'Task 3 · aaaaa3.md', '_set.md'])
+  assert.deepEqual(w.fileOf(b).parents, [f2], 'a Physics task in a Mathematics set lives in the set folder')
+  const setMd = w.drive.text(w.drive.find('_set.md', f1).id)
+  assert.match(setMd, /^---\ndesq-set: 1\nid: /)
+  assert.match(setMd, /\n1\. Task 0 · 12 p · 8\/12\n2\. Task 3 · 12 p · 8\/12\n\nTotal 16\/24 \(67 %\) · 2 of 2 graded\n$/)
+  assert.match(w.drive.text(w.drive.find('_set.md', f2).id), /Scores are hidden until the exam is submitted/)
+  const quiet = w.drive.writes
+  await w.pass()
+  assert.equal(w.drive.writes, quiet, 'a quiet pass writes nothing')
+
+  // moved in Drive into another set's folder: the task changes set (its content is untouched)
+  w.drive.userMove(w.fileOf(d).id, f2)
+  const r2 = await w.pass()
+  assert.equal(r2.setMoves, 1)
+  assert.equal(w.desq.tasks.get(d).setId, s2.id)
+  assert.deepEqual(w.desq.sets.get(s1.id).taskIds, [a])
+  assert.deepEqual(w.desq.sets.get(s2.id).taskIds, [b, d])
+  assert.match(w.drive.text(w.drive.find('_set.md', f1).id), /\n1\. Task 0 · 12 p · 8\/12\n\nTotal 8\/12/, '_set.md follows')
+  // moved back into a subject folder: out of any set
+  w.drive.userMove(w.fileOf(d).id, w.sub('Mathematics'))
+  await w.pass()
+  assert.equal(w.desq.tasks.get(d).setId, undefined)
+  assert.deepEqual(w.desq.sets.get(s2.id).taskIds, [b])
+  const calls = w.desq.setCalls
+  await w.pass()
+  assert.equal(w.desq.setCalls, calls, 'and that is done once')
+
+  // moved to another set in Desq: the file follows
+  w.desq.setTasks(s1.id, { add: [d] })
+  await w.pass()
+  assert.deepEqual(w.fileOf(d).parents, [f1])
+  // the set renamed in Desq: the folder follows, unless the user renamed it
+  w.desq.editSet(s1.id, { title: 'MAA02 · hard ones' })
+  await w.pass()
+  assert.equal(w.drive.files.get(f1).name, 'MAA02 · hard ones')
+  w.drive.files.get(f1).name = 'my folder'
+  w.desq.editSet(s1.id, { title: 'MAA02 · again' })
+  await w.pass()
+  assert.equal(w.drive.files.get(f1).name, 'my folder')
+  assert.match(w.drive.text(w.drive.find('_set.md', f1).id), /# MAA02 · again/)
+
+  // the set deleted in Desq: its tasks' files go back to the subject folder, the folder to Desq/Trash
+  w.desq.removeSet(s1.id)
+  const r3 = await w.pass()
+  assert.equal(r3.setFoldersTrashed, 1)
+  assert.deepEqual(w.fileOf(a).parents, [w.sub('Mathematics')])
+  assert.deepEqual(w.fileOf(d).parents, [w.sub('Mathematics')])
+  assert.deepEqual(w.drive.files.get(f1).parents, [w.sub('Trash')], 'moved to Desq/Trash, never deleted')
+  assert.equal(w.drive.files.get(f1).trashed, false)
+  assert.ok(w.drive.find('_set.md', f1), '_set.md goes with it')
+  assert.equal(w.desq.state.setFolders[s1.id], undefined)
+  assert.equal(w.desq.trashed.size, 0, 'no task was deleted')
+})
+
+test('sets: files from before set folders move into them once; a set folder in the Drive trash empties nothing', async () => {
+  const w = await world({ tasks: 3 })
+  await w.pass()
+  const a = '2026-12-01-aaaaa0'
+  // phase 1 state: no "want" recorded yet
+  delete w.desq.state.files[a].want
+  const s = w.desq.addSet({ title: 'Later set', taskIds: [a] })
+  await w.pass()
+  const f = w.desq.state.setFolders[s.id].folderId
+  assert.deepEqual(w.fileOf(a).parents, [f])
+  w.drive.userTrash(f)
+  const r = await w.pass()
+  assert.ok(r.problems.some((p) => /set “Later set” is in the Drive trash/.test(p.message)))
+  assert.ok(w.desq.tasks.has(a), 'the task stays in Desq')
+  assert.equal(w.desq.tasks.get(a).setId, s.id, 'and in its set')
 })

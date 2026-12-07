@@ -12,10 +12,12 @@
 // Nothing is ever deleted on either side: "deleted" means moved to Desq/Trash or to Desq's trash.
 import {
   taskToMd, parseTaskMd, changedFields, newTaskFromMd, imageNames, taskFileName, conflictFileName, shortId, subjectFolder,
+  setFolderName, setToMd, SET_FILE,
 } from './mdconv.js'
 
 export const FOLDER = 'application/vnd.google-apps.folder'
 export const SUBFOLDERS = ['Mathematics', 'Physics', 'Other', 'Inbox', 'images', 'Trash', 'data']
+const SUBJECT_FOLDERS = ['Mathematics', 'Physics', 'Other']
 const MD = 'text/markdown'
 const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
@@ -207,13 +209,14 @@ export async function setupFolder({ drive, parentId = null }) {
 
 // ---------------------------------------------------------------- one sync pass
 // drive: driveClient(...). desq: { exportAll, updateTask, deleteTask, setConflict, createTask, driveImport,
-// uploadImage, image, saveState }. canRead: the drive.readonly permission is there (needed for the Inbox).
+// uploadImage, image, saveState, setTasks }. canRead: the drive.readonly permission is there (needed for the Inbox).
 // Returns { state, report }. The state is saved on the way (every few changes and at the end), so a pass that is
 // cut short never makes the same file twice.
 export async function syncPass({ drive, desq, state, canRead = false, now = () => new Date() }) {
-  state = { files: {}, inboxDone: {}, subfolders: {}, ...state }
+  state = { files: {}, inboxDone: {}, subfolders: {}, setFolders: {}, ...state }
   const report = {
     created: 0, updated: 0, pulled: 0, recreated: 0, movedToTrash: 0, trashedInDesq: 0, conflicts: [], unreadable: [],
+    moved: 0, setFolders: 0, setFiles: 0, setMoves: 0, setFoldersTrashed: 0,
     inbox: { created: 0, skipped: 0, errors: [] }, images: 0, data: 0, problems: [], needsRead: false, changedTasks: [],
   }
   let unsaved = 0
@@ -254,14 +257,17 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
     }
     const byId = new Map()
     const inFolder = {}
+    const folders = new Map() // the folders inside the subject folders (set folders, and any the user made)
     const listTree = async (name) => {
       if (unusable.has(name)) return (inFolder[name] = [])
       const all = []
       const queue = [state.subfolders[name]]
       while (queue.length) {
         for (const f of await drive.list(queue.shift())) {
-          if (f.mimeType === FOLDER) queue.push(f.id)
-          else all.push(f)
+          if (f.mimeType === FOLDER) {
+            queue.push(f.id)
+            folders.set(f.id, f)
+          } else all.push(f)
         }
       }
       for (const f of all) byId.set(f.id, f)
@@ -302,7 +308,66 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
       return map
     }
 
+    // 2a. sets: a folder per set in its subject folder (Mathematics/<set title>/) with a _set.md that Desq writes
+    // one way. The set's task files live in it; moving a file between set folders in Drive moves the task.
+    const sets = Array.isArray(dump.sets) ? dump.sets : null
+    const setIdByFolder = new Map()
+    for (const set of sets || []) {
+      const subject = subjectFolder(set.subject)
+      if (unusable.has(subject)) continue
+      const parentWant = state.subfolders[subject]
+      let rec = state.setFolders[set.id]
+      let folder = rec ? folders.get(rec.folderId) || (await drive.get(rec.folderId)) : null
+      if (folder?.trashed) {
+        report.problems.push({ kind: 'folder', message: `The folder of the set “${set.title}” is in the Drive trash`, link: 'https://drive.google.com/drive/trash' })
+        continue
+      }
+      if (!folder) {
+        folder = await drive.createFolder(setFolderName(set), parentWant)
+        rec = state.setFolders[set.id] = { folderId: folder.id, name: folder.name, parent: parentWant }
+        report.setFolders++
+        await desq.saveState(state) // at once: a pass cut short never makes the folder twice
+      } else {
+        // follow the set's title and subject, unless the user renamed or moved the folder
+        const want = {}
+        const name = setFolderName(set)
+        if (folder.name === rec.name && name !== rec.name) want.name = name
+        const parent = (folder.parents || [])[0]
+        if (parent === rec.parent && parentWant !== rec.parent) {
+          want.addParents = parentWant
+          want.removeParents = parent
+        }
+        if (Object.keys(want).length) {
+          folder = { ...folder, ...(await drive.patch(folder.id, want)) }
+          if (want.name) rec.name = want.name
+          if (want.addParents) rec.parent = parentWant
+          await changed()
+        }
+      }
+      setIdByFolder.set(folder.id, set.id)
+    }
+    // _set.md, after the tasks (a file moved between set folders changes the sets)
+    const writeSetFiles = async () => {
+      for (const [folderId, setId] of setIdByFolder) {
+        const set = sets.find((x) => x.id === setId)
+        const rec = state.setFolders[setId]
+        const text = setToMd(set, set.taskIds.map((id) => tasks.find((t) => t.id === id)).filter(Boolean))
+        const hash = textHash(text)
+        const mdFile = rec.mdId ? byId.get(rec.mdId) || (await drive.get(rec.mdId)) : null
+        if (!mdFile || mdFile.trashed) {
+          rec.mdId = (await drive.create(SET_FILE, folderId, text, MD)).id
+        } else if (rec.mdHash !== hash) {
+          await drive.update(rec.mdId, text, MD)
+        } else continue
+        rec.mdHash = hash
+        report.setFiles++
+        await changed()
+      }
+    }
+
     const folderFor = (task) => {
+      const sf = task.setId && state.setFolders[task.setId]
+      if (sf && setIdByFolder.has(sf.folderId)) return sf.folderId
       const name = subjectFolder(task.subject)
       return unusable.has(name) ? null : state.subfolders[name]
     }
@@ -311,7 +376,7 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
       const folder = folderFor(task)
       const text = taskToMd(task)
       const meta = await drive.create(taskFileName(task), folder, text, MD)
-      state.files[task.id] = { fileId: meta.id, md5: meta.md5Checksum, taskUpdatedAt: task.updatedAt, mdHash: textHash(text), name: meta.name, folder }
+      state.files[task.id] = { fileId: meta.id, md5: meta.md5Checksum, taskUpdatedAt: task.updatedAt, mdHash: textHash(text), name: meta.name, folder, want: folder }
       await changed()
       return meta
     }
@@ -319,16 +384,10 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
     const writeFromDesq = async (task, file, rec) => {
       const text = taskToMd(task)
       let meta = await drive.update(file.id, text, MD)
-      // follow a new title or subject, unless the user renamed or moved the file in Drive
+      // follow a new title, unless the user renamed the file in Drive (the folder: see "where the file is" below)
       const want = {}
       const name = taskFileName(task)
       if (rec.name && file.name === rec.name && name !== file.name) want.name = name
-      const folder = folderFor(task)
-      const parent = (file.parents || [])[0]
-      if (rec.folder && folder && parent === rec.folder && folder !== rec.folder) {
-        want.addParents = folder
-        want.removeParents = parent
-      }
       if (Object.keys(want).length) meta = { ...meta, ...(await drive.patch(file.id, want)) }
       state.files[task.id] = {
         fileId: file.id,
@@ -336,7 +395,8 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
         taskUpdatedAt: task.updatedAt,
         mdHash: textHash(text),
         name: want.name || file.name,
-        folder: want.addParents || rec.folder || parent,
+        folder: rec.folder || (file.parents || [])[0],
+        want: rec.want,
       }
       report.updated++
       await changed()
@@ -349,7 +409,7 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
       if (!folder) return null
       const suffix = ` · ${shortId(task.id)}.md`
       const tracked = new Set(Object.values(state.files).map((r) => r.fileId))
-      for (const f of inFolder[subjectFolder(task.subject)] || []) {
+      for (const f of SUBJECT_FOLDERS.flatMap((n) => inFolder[n] || [])) {
         if (!f.name.endsWith(suffix) || tracked.has(f.id)) continue
         const p = parseTaskMd(await drive.text(f.id), { expectId: task.id })
         if (p.ok) return { fileId: f.id, md5: null, taskUpdatedAt: p.meta.updatedAt, name: f.name, folder: (f.parents || [])[0] }
@@ -389,6 +449,41 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
           await changed()
         }
         continue
+      }
+      // where the file is. Moved in Drive into a set folder (or back into a subject folder): the task changes set.
+      // Moved in Desq (another set, another subject): the file follows, unless the user moved it in Drive.
+      const parent = (file.parents || [])[0]
+      if (rec.want === undefined) rec.want = rec.folder // files from before set folders
+      if (rec.folder && parent && parent !== rec.folder) {
+        const toSet = setIdByFolder.get(parent)
+        const isSubject = SUBJECT_FOLDERS.some((n) => state.subfolders[n] === parent)
+        const from = task.setId || ''
+        const to = toSet || ''
+        if ((toSet || isSubject) && from !== to) {
+          const next = to ? await desq.setTasks(to, { add: [task.id] }) : await desq.setTasks(from, { remove: [task.id] })
+          // the same change here, for _set.md
+          for (const x of sets || []) if (x.id !== to) x.taskIds = x.taskIds.filter((id) => id !== task.id)
+          const i = (sets || []).findIndex((x) => x.id === next?.id)
+          if (i >= 0) sets[i] = { ...sets[i], ...next }
+          task.setId = to || undefined
+          report.setMoves++
+          report.changedTasks.push(task.id)
+        }
+        rec.folder = parent
+        rec.want = folderFor(task)
+        await changed()
+      } else {
+        const want = folderFor(task)
+        if (want && want !== rec.want) {
+          if (parent && parent === rec.folder && want !== parent) {
+            await drive.patch(file.id, { addParents: want, removeParents: parent })
+            rec.folder = want
+            file.parents = [want]
+            report.moved++
+          }
+          rec.want = want
+          await changed()
+        }
       }
       const driveChanged = file.md5Checksum !== rec.md5
       if (!driveChanged) {
@@ -440,6 +535,25 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
         report.movedToTrash++
       }
       delete state.files[taskId]
+      await changed()
+    }
+
+    await writeSetFiles()
+
+    // sets deleted in Desq: once no task file is left in their folder (the tasks were ungrouped, so their files
+    // moved out above), the folder goes to Desq/Trash with its _set.md
+    for (const [setId, rec] of Object.entries(state.setFolders)) {
+      if (!sets || sets.some((x) => x.id === setId)) continue
+      const folder = folders.get(rec.folderId) || (await drive.get(rec.folderId))
+      if (!folder || folder.trashed) {
+        delete state.setFolders[setId]
+        await changed()
+        continue
+      }
+      if ((await drive.list(folder.id)).some((f) => f.id !== rec.mdId) || unusable.has('Trash')) continue
+      await drive.patch(folder.id, { addParents: state.subfolders.Trash, removeParents: (folder.parents || []).join(',') })
+      delete state.setFolders[setId]
+      report.setFoldersTrashed++
       await changed()
     }
 

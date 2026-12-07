@@ -326,6 +326,59 @@ const fileSafe = (s) =>
     .trim() || 'Untitled task'
 
 export const taskFileName = (task) => `${fileSafe(task.title)} · ${shortId(task.id)}.md`
+export const setFolderName = (set) => fileSafe(set.title || 'Untitled set')
+export const SET_FILE = '_set.md'
+
+// _set.md in a set's folder: the set as Desq has it, written one way (edits in Drive are not read back). Scores
+// follow the official grading of scored tasks and the latest one of drill tasks; an exam's stay out until it is
+// submitted.
+export function setToMd(set, tasks) {
+  const hidden = set.mode === 'exam' && !set.exam?.submittedAt
+  let points = 0
+  let max = 0
+  let graded = 0
+  const lines = tasks.map((t, i) => {
+    const og = t.officialGrade
+    const last = (t.gradings || []).at(-1)?.result
+    const s = og ? { points: og.points, max: og.max_points } : last ? { points: last.points, max: last.max_points } : null
+    max += Number(s?.max ?? t.maxPoints) || 0
+    if (s && !hidden) {
+      points += Number(s.points) || 0
+      graded++
+    }
+    const parts = t.parts?.length ? ` · parts ${t.parts.map((p) => p.label + ')').join(' ')}` : ''
+    const score = hidden ? '' : s ? ` · ${s.points}/${s.max}${og ? ' official' : ''}` : ' · not graded'
+    return `${i + 1}. ${oneLine(t.title || 'Untitled task').trim()} · ${Number(t.maxPoints) || 0} p${parts}${score}`
+  })
+  const total = hidden
+    ? `${max} points. Scores are hidden until the exam is submitted.`
+    : `Total ${points}/${max}${max ? ` (${Math.round((100 * points) / max)} %)` : ''} · ${graded} of ${tasks.length} graded`
+  return [
+    '---',
+    'desq-set: 1',
+    `id: ${set.id}`,
+    `title: ${yamlValue(set.title || 'Untitled set')}`,
+    `course: ${yamlValue(set.course || '')}`,
+    `subject: ${yamlValue(set.subject || 'Mathematics (long)')}`,
+    `mode: ${set.mode === 'exam' ? 'exam' : 'practice'}`,
+    ...(set.mode === 'exam' ? [`timeLimitMin: ${set.timeLimitMin ?? ''}`] : []),
+    ...(set.tier ? [`tier: ${set.tier}`] : []),
+    `updatedAt: ${set.updatedAt || ''}`,
+    '---',
+    '',
+    `# ${oneLine(set.title || 'Untitled set').trim() || 'Untitled set'}`,
+    '',
+    '<!-- Written by Desq: edits to this file are not read back. To move a task to another set, move its file into that set\'s folder. -->',
+    '',
+    ...(String(set.description || '').trim() ? [String(set.description).trim(), ''] : []),
+    '## Tasks',
+    '',
+    ...(lines.length ? lines : ['No tasks yet.']),
+    '',
+    total,
+    '',
+  ].join('\n')
+}
 
 export function conflictFileName(task, date = new Date()) {
   const p = (n) => String(n).padStart(2, '0')

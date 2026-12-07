@@ -47,6 +47,9 @@ export class FakeDrive {
   userEdit(id, text) {
     this.setContent(this.files.get(id), text)
   }
+  userMove(id, parent) {
+    this.files.get(id).parents = [parent]
+  }
   userTrash(id) {
     const f = this.files.get(id)
     f.trashed = true

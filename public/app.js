@@ -2536,6 +2536,7 @@ function desqForSync() {
       return res.blob()
     },
     saveState: (s) => api('PUT', '/api/drive/sync-state', s),
+    setTasks: (id, ops) => api('POST', `/api/sets/${id}/tasks`, ops),
   }
 }
 
