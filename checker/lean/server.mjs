@@ -233,4 +233,14 @@ const server = http.createServer(async (req, res) => {
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
   start() // load Mathlib right away, so the first check does not wait for it
   server.listen(PORT, HOST, () => console.log(`Lean checker on ${HOST}:${PORT}`))
+  // In the container this is process 1, which ignores SIGTERM unless it says otherwise: without this the platform's
+  // "stop after 10 minutes asleep" never stops it, and the 4-vCPU instance runs around the clock
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => {
+      console.log(`${sig}: stopping Lean and exiting`)
+      stop(repl)
+      server.close()
+      process.exit(0)
+    })
+  }
 }

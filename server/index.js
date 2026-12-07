@@ -796,6 +796,14 @@ app.post('/internal/grade', async (req, res) => {
 })
 
 const HOST = process.env.HOST || '127.0.0.1'
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`Desq running at http://localhost:${PORT}`)
 })
+// In the DesqCompute container this is process 1, which ignores SIGTERM unless it says otherwise, so the platform's
+// sleepAfter could never stop it. Finish the requests in progress (at most 10 s), then exit.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    server.close(() => process.exit(0))
+    setTimeout(() => process.exit(0), 10000).unref()
+  })
+}
