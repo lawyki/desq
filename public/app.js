@@ -23,6 +23,13 @@ const state = {
   translateTimer: null,
   translating: null, // id of the task being translated
   signedIn: false,
+  sets: [], // task sets (public/sets.js), in the order made
+  setView: null, // id of the set shown in the set view
+  collapsed: new Set(), // sets folded up in the sidebar
+  course: '', // sidebar filter: only the sets of this course
+  selected: new Set(), // tasks picked in the sidebar (Ctrl/Shift+click)
+  lastPicked: null,
+  scroll: {}, // scroll position per task, kept while moving between tasks
 }
 
 // ---------------------------------------------------------------- api
@@ -522,8 +529,17 @@ function initialSpace() {
 }
 
 async function loadTasks() {
-  state.tasks = await store.list()
+  const [tasks, sets] = await Promise.all([store.list(), store.listSets().catch(() => [])])
+  state.tasks = tasks
+  state.sets = sets
+  for (const id of [...state.selected]) if (!tasks.some((t) => t.id === id)) state.selected.delete(id)
   renderList()
+  renderCourseList()
+  if (state.current) {
+    renderSetNav()
+    renderTaskSetSelect()
+  }
+  if (state.setView) renderSetView()
   if (drive.sync) renderDrive() // the conflict count comes from the task list
 }
 
@@ -537,25 +553,39 @@ function renderList() {
           .map((s) => `<span class="chip ${s === state.filter ? 'active' : ''}" data-s="${esc(s)}">${esc(s)}</span>`)
           .join('')
       : ''
+  renderCourseFilter()
   const q = state.query.toLowerCase()
-  const list = inSpace.filter(
-    (t) =>
-      (state.filter === 'All' || t.subject === state.filter) &&
-      (!q || `${t.title} ${t.source}`.toLowerCase().includes(q)),
+  const match = (t) => (state.filter === 'All' || t.subject === state.filter) && (!q || `${t.title} ${t.source}`.toLowerCase().includes(q))
+  const narrowed = Boolean(q) || state.filter !== 'All'
+  const byId = new Map(state.tasks.map((t) => [t.id, t]))
+  const setIds = new Set(state.sets.map((s) => s.id))
+  // a set shows in its own space, and in any other space that holds some of its tasks
+  const groups = state.sets.filter(
+    (s) =>
+      (!state.course || s.course === state.course) &&
+      (spaceOf(s.subject) === state.space || (s.taskIds || []).some((id) => byId.has(id) && spaceOf(byId.get(id).subject) === state.space)),
   )
-  $('#task-list').innerHTML = list
-    .map((t) => {
-      const sc = t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
-      const cls = t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : ''
-      return `<li data-id="${t.id}" class="${state.current?.id === t.id ? 'active' : ''}">
-        <span class="t-title">${esc(t.title)}</span>
-        <span class="t-score ${cls}">${sc}</span>
-        <span class="t-meta">${esc(t.source || t.subject)} · ${fmtDate(t.updatedAt)}</span>
-      </li>`
-    })
-    .join('') || '<li class="muted" style="cursor:default">No tasks yet</li>'
+  let html = ''
+  for (const s of groups) {
+    const st = setStats(s)
+    const shown = st.tasks.filter((t) => spaceOf(t.subject) === state.space && match(t))
+    const titleHit = q && `${s.title} ${s.course}`.toLowerCase().includes(q)
+    if (narrowed && !shown.length && !titleHit) continue
+    const open = (narrowed && shown.length > 0) || !state.collapsed.has(s.id)
+    const hide = hideScores(s)
+    const meta = [`${st.graded.length}/${st.tasks.length} done`, !hide && st.avg != null ? `${st.avg}%` : '', s.course, s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · ')
+    html += `<li class="set-head${s.tier === 'purple' ? ' purple' : ''}${state.setView === s.id ? ' active' : ''}" data-set="${s.id}" tabindex="0" title="Open the set">
+      <button type="button" class="caret" data-toggle="${s.id}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the tasks of this set">▶</button>
+      <span class="s-title">${esc(s.title)}</span><span class="s-meta">${esc(meta)}</span></li>`
+    if (open) html += shown.map((t) => taskRow(t, s)).join('') || (narrowed ? '' : `<li class="set-empty" data-in-set="${s.id}">No tasks yet: drag tasks here</li>`)
+  }
+  const loose = state.course ? [] : inSpace.filter((t) => !(t.setId && setIds.has(t.setId)) && match(t))
+  if (groups.length && !state.course) html += `<li class="loose-head" data-loose="1">Not in a set</li>`
+  html += loose.map((t) => taskRow(t, null)).join('')
+  $('#task-list').innerHTML = html || `<li class="muted" style="cursor:default">${narrowed || state.course ? 'Nothing matches' : 'No tasks yet'}</li>`
+  renderSelectBar()
 
-  const graded = inSpace.filter((t) => t.lastScore != null)
+  const graded = inSpace.filter((t) => t.lastScore != null && !hideScores(setOf(t)))
   const n = inSpace.length
   if (graded.length) {
     const pct = Math.round((100 * graded.reduce((a, t) => a + t.lastScore / (t.maxPoints || 12), 0)) / graded.length)
@@ -564,6 +594,450 @@ function renderList() {
     $('#stats').textContent = `${n} ${n === 1 ? 'task' : 'tasks'}`
   }
 }
+
+// ---------------------------------------------------------------- sets: sidebar groups, set view, previous/next
+const LOCK = '<svg class="lock" viewBox="0 0 16 16" role="img" aria-label="Scored task"><path fill="currentColor" d="M5 7V5a3 3 0 0 1 6 0v2h.5c.83 0 1.5.67 1.5 1.5v5c0 .83-.67 1.5-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5v-5C3 7.67 3.67 7 4.5 7H5zm1.5 0h3V5a1.5 1.5 0 0 0-3 0v2z"/></svg>'
+const setOf = (t) => (t?.setId ? state.sets.find((s) => s.id === t.setId) || null : null)
+const rowOf = (id) => state.tasks.find((t) => t.id === id) || null
+function tasksOf(set) {
+  const byId = new Map(state.tasks.map((t) => [t.id, t]))
+  return (set?.taskIds || []).map((id) => byId.get(id)).filter(Boolean)
+}
+// an exam that has not been submitted keeps its scores out of sight
+const hideScores = (set) => Boolean(set && set.mode === 'exam' && !set.exam?.submittedAt)
+function setStats(set) {
+  const tasks = tasksOf(set)
+  const graded = tasks.filter((t) => t.lastScore != null)
+  return {
+    tasks,
+    graded,
+    points: graded.reduce((a, t) => a + t.lastScore, 0),
+    max: tasks.reduce((a, t) => a + (Number(t.maxPoints) || 0), 0),
+    avg: graded.length ? Math.round((100 * graded.reduce((a, t) => a + t.lastScore / (t.maxPoints || 12), 0)) / graded.length) : null,
+  }
+}
+function statusOf(t, set) {
+  if (t.lastScore != null && !hideScores(set)) return ['graded', 'Graded']
+  if (t.checked) return ['checked', 'Checked']
+  if (t.answered) return ['progress', 'In progress']
+  return ['', 'Not started']
+}
+
+function taskRow(t, set) {
+  const hide = hideScores(set)
+  const scored = Sets.effectiveMode(t, set) === 'scored'
+  const sc = !hide && t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
+  const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : ''
+  const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && 'purple-task']
+    .filter(Boolean)
+    .join(' ')
+  return `<li data-id="${t.id}" ${set ? `data-in-set="${set.id}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
+    <span class="t-title">${scored ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${t.partCount} parts</span>` : ''}</span>
+    <span class="t-score ${cls}">${sc}</span>
+    <span class="t-meta">${esc(t.source || t.subject)} · ${fmtDate(t.updatedAt)}</span>
+  </li>`
+}
+
+const courseRank = (c) => {
+  const i = Sets.COURSES.indexOf(c)
+  return i < 0 ? 1000 : i
+}
+const byCourse = (a, b) => courseRank(a) - courseRank(b) || a.localeCompare(b)
+function renderCourseFilter() {
+  const courses = [...new Set(state.sets.map((s) => (s.course || '').trim()).filter(Boolean))].sort(byCourse)
+  const sel = $('#course-filter')
+  sel.classList.toggle('hidden', !courses.length)
+  if (state.course && !courses.includes(state.course)) state.course = ''
+  sel.innerHTML = '<option value="">All courses</option>' + courses.map((c) => `<option${c === state.course ? ' selected' : ''}>${esc(c)}</option>`).join('')
+}
+// suggestions for the course field: the YO courses, then any others already used
+function renderCourseList() {
+  const used = state.sets.map((s) => (s.course || '').trim()).filter((c) => c && !Sets.COURSES.includes(c))
+  $('#course-list').innerHTML = [...Sets.COURSES, ...new Set(used)].map((c) => `<option value="${esc(c)}">`).join('')
+}
+
+// the tasks picked in the sidebar, in sidebar order
+const orderedSelection = () => [...$('#task-list').querySelectorAll('li[data-id]')].map((li) => li.dataset.id).filter((id) => state.selected.has(id))
+function pickTask(id, range) {
+  if (range && state.lastPicked) {
+    const ids = [...$('#task-list').querySelectorAll('li[data-id]')].map((li) => li.dataset.id)
+    const [a, b] = [ids.indexOf(state.lastPicked), ids.indexOf(id)].sort((x, y) => x - y)
+    if (a >= 0 && b >= 0) ids.slice(a, b + 1).forEach((x) => state.selected.add(x))
+  } else if (state.selected.has(id)) state.selected.delete(id)
+  else state.selected.add(id)
+  state.lastPicked = id
+  renderList()
+}
+function renderSelectBar() {
+  const bar = $('#select-bar')
+  const ids = [...state.selected]
+  bar.classList.toggle('hidden', !ids.length)
+  if (!ids.length) return
+  const inSets = ids.some((id) => rowOf(id)?.setId)
+  bar.innerHTML =
+    `<span>${ids.length} selected</span>` +
+    '<button type="button" class="btn" data-act="make-set">Make a set from these</button>' +
+    (inSets ? '<button type="button" class="btn" data-act="ungroup">Take out of their set</button>' : '') +
+    '<button type="button" class="btn ghost" data-act="clear">Clear</button>'
+}
+
+// membership changes can be undone: the sets' task lists before the change are put back
+const membershipSnapshot = () => state.sets.map((s) => ({ id: s.id, taskIds: [...(s.taskIds || [])] }))
+async function restoreMembership(snap) {
+  const now = new Map((await store.listSets()).map((s) => [s.id, s]))
+  for (const s of snap) {
+    const cur = now.get(s.id)?.taskIds
+    if (!cur || JSON.stringify(cur) === JSON.stringify(s.taskIds)) continue
+    await store.setTasks(s.id, { remove: cur.filter((x) => !s.taskIds.includes(x)), add: s.taskIds.filter((x) => !cur.includes(x)), order: s.taskIds })
+  }
+  await loadTasks()
+  driveChanged()
+}
+async function changeMembership(message, fn) {
+  const snap = membershipSnapshot()
+  try {
+    await fn()
+  } catch (e) {
+    toast('Could not change the set: ' + e.message)
+  }
+  await loadTasks()
+  driveChanged()
+  if (message) toast(message, () => restoreMembership(snap))
+}
+// take tasks out of whatever set they are in
+async function ungroup(ids) {
+  const bySet = new Map()
+  for (const id of ids) {
+    const sid = rowOf(id)?.setId
+    if (sid) bySet.set(sid, [...(bySet.get(sid) || []), id])
+  }
+  for (const [sid, list] of bySet) await store.setTasks(sid, { remove: list })
+}
+
+async function makeSetFrom(ids) {
+  if (!ids.length) return
+  const first = rowOf(ids[0])
+  const set = await store.createSet({ title: 'New set', subject: first?.subject || SPACES[state.space].defaultSubject, taskIds: ids })
+  state.selected.clear()
+  await loadTasks()
+  driveChanged()
+  await openSetView(set.id, { focusTitle: true })
+  toast(`Made a set of ${plural(ids.length, 'task', 'tasks')}.`, async () => {
+    await store.removeSet(set.id)
+    if (state.setView === set.id) closeTask()
+    await loadTasks()
+  })
+}
+
+async function newSet() {
+  await flushSave()
+  const subject = state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject
+  const set = await store.createSet({ title: 'Untitled set', subject, course: state.course || '' })
+  await loadTasks()
+  driveChanged()
+  await openSetView(set.id, { focusTitle: true })
+}
+
+function toggleCollapse(id) {
+  if (state.collapsed.has(id)) state.collapsed.delete(id)
+  else state.collapsed.add(id)
+  try {
+    localStorage.setItem('desq-collapsed', JSON.stringify([...state.collapsed]))
+  } catch {}
+  renderList()
+}
+
+// Alt+↑/↓: a task one place up or down in its set
+async function moveInSet(id, delta) {
+  const set = setOf(rowOf(id))
+  if (!set) return
+  const order = [...set.taskIds]
+  const i = order.indexOf(id)
+  const j = i + delta
+  if (i < 0 || j < 0 || j >= order.length) return
+  order.splice(i, 1)
+  order.splice(j, 0, id)
+  Object.assign(set, { taskIds: order }) // at once, so repeated presses add up
+  renderList()
+  if (state.setView) renderSetView()
+  renderSetNav()
+  try {
+    Object.assign(set, await store.setTasks(set.id, { order }))
+    driveChanged()
+  } catch (e) {
+    toast('Could not move the task: ' + e.message)
+    await loadTasks()
+  }
+}
+
+// ---- drag and drop in the sidebar: onto a set (adds it), between a set's tasks (reorders), onto "Not in a set"
+let dragIds = null
+function dropTarget(e) {
+  const li = e.target.closest('#task-list li')
+  if (!li) return null
+  if (li.classList.contains('set-head')) return { kind: 'into', setId: li.dataset.set, li }
+  if (li.classList.contains('set-empty')) return { kind: 'into', setId: li.dataset.inSet, li }
+  if (li.dataset.inSet && li.dataset.id) {
+    const r = li.getBoundingClientRect()
+    return { kind: 'at', setId: li.dataset.inSet, id: li.dataset.id, after: e.clientY > r.top + r.height / 2, li }
+  }
+  if (li.dataset.loose) return { kind: 'out', li }
+  return null
+}
+function clearDropMarks() {
+  $('#task-list').querySelectorAll('.drop-before, .drop-after, .drop-into').forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-into'))
+}
+async function dropTasks(target, ids) {
+  if (target.kind === 'out') {
+    const inSets = ids.filter((id) => rowOf(id)?.setId)
+    if (inSets.length) await changeMembership(`Took ${plural(inSets.length, 'task', 'tasks')} out of the set.`, () => ungroup(inSets))
+    return
+  }
+  const set = state.sets.find((s) => s.id === target.setId)
+  if (!set) return
+  const newcomers = ids.filter((id) => !set.taskIds.includes(id))
+  if (target.kind === 'into') {
+    if (newcomers.length) await changeMembership(`Added ${plural(newcomers.length, 'task', 'tasks')} to “${set.title}”.`, () => store.setTasks(set.id, { add: newcomers }))
+    return
+  }
+  const order = set.taskIds.filter((id) => !ids.includes(id))
+  let at = order.indexOf(target.id)
+  if (at < 0) at = order.length
+  else if (target.after) at++
+  order.splice(at, 0, ...ids)
+  const msg = newcomers.length ? `Added ${plural(newcomers.length, 'task', 'tasks')} to “${set.title}”.` : ''
+  await changeMembership(msg, () => store.setTasks(set.id, { add: newcomers, order }))
+}
+function bindDrag() {
+  const list = $('#task-list')
+  list.addEventListener('dragstart', (e) => {
+    const li = e.target.closest('li[data-id]')
+    if (!li) return
+    dragIds = state.selected.has(li.dataset.id) ? orderedSelection() : [li.dataset.id]
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', dragIds.join(','))
+    li.classList.add('dragging')
+  })
+  list.addEventListener('dragend', () => {
+    dragIds = null
+    clearDropMarks()
+    list.querySelectorAll('.dragging').forEach((el) => el.classList.remove('dragging'))
+  })
+  list.addEventListener('dragover', (e) => {
+    if (!dragIds) return
+    const t = dropTarget(e)
+    clearDropMarks()
+    if (!t) return
+    e.preventDefault()
+    t.li.classList.add(t.kind === 'at' ? (t.after ? 'drop-after' : 'drop-before') : 'drop-into')
+  })
+  list.addEventListener('dragleave', (e) => {
+    if (!list.contains(e.relatedTarget)) clearDropMarks()
+  })
+  list.addEventListener('drop', async (e) => {
+    if (!dragIds) return
+    e.preventDefault()
+    const t = dropTarget(e)
+    const ids = dragIds
+    dragIds = null
+    clearDropMarks()
+    if (t) await dropTasks(t, ids)
+  })
+}
+
+// ---- the set view
+function showView(name) {
+  $('#empty').classList.toggle('hidden', name !== 'empty')
+  $('#editor-view').classList.toggle('hidden', name !== 'task')
+  $('#results').classList.toggle('hidden', name !== 'task')
+  $('#set-view').classList.toggle('hidden', name !== 'set')
+  if (name !== 'set') state.setView = null
+}
+
+async function openSetView(id, { focusTitle = false } = {}) {
+  await flushSave()
+  const set = state.sets.find((s) => s.id === id)
+  if (!set) return
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView('set')
+  state.setView = id
+  $('#set-title').value = set.title || ''
+  $('#set-course').value = set.course || ''
+  $('#set-subject').value = set.subject || 'Mathematics (long)'
+  $('#set-mode').value = set.mode || 'practice'
+  $('#set-time').value = set.timeLimitMin ?? ''
+  $('#set-purple').checked = set.tier === 'purple'
+  $('#set-description').value = set.description || ''
+  $('#set-save-state').textContent = ''
+  renderSetView()
+  location.hash = 'set=' + id
+  renderList()
+  $('#main').scrollTop = 0
+  if (isPhone()) setSidebar(false)
+  if (focusTitle) $('#set-title').select()
+}
+
+function renderSetView() {
+  const set = state.sets.find((s) => s.id === state.setView)
+  if (!set) return closeTask()
+  const purple = set.tier === 'purple'
+  $('#set-view').classList.toggle('purple', purple)
+  $('#set-mode').querySelector('option[value="exam"]').disabled = purple
+  $('#set-mode').title = purple ? 'University-level sets are always practice' : ''
+  $('#set-time-wrap').classList.toggle('hidden', set.mode !== 'exam')
+  const st = setStats(set)
+  const hide = hideScores(set)
+  $('#set-rows').innerHTML =
+    st.tasks
+      .map((t, i) => {
+        const [cls, label] = statusOf(t, set)
+        const show = !hide && t.lastScore != null
+        const pct = show ? Math.round((100 * t.lastScore) / (t.maxPoints || 12)) : 0
+        return `<tr data-id="${t.id}" tabindex="0">
+          <td class="num">${i + 1}</td>
+          <td>${Sets.effectiveMode(t, set) === 'scored' ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${t.partCount} parts</span>` : ''}</td>
+          <td class="num">${t.maxPoints ?? ''}</td>
+          <td class="num">${show ? t.lastScore : '–'}</td>
+          <td><span class="status ${cls}">${label}</span></td>
+          <td class="bar-col"><div class="mini-bar"><div style="width:${pct}%"></div></div></td>
+        </tr>`
+      })
+      .join('') ||
+    '<tr><td colspan="6" class="muted">No tasks in this set yet. “Add task to set” makes one here; tasks can also be dragged onto the set in the sidebar.</td></tr>'
+  const pct = st.max ? Math.round((100 * st.points) / st.max) : 0
+  $('#set-total').innerHTML = st.tasks.length
+    ? `<tr><td></td><td>Total</td><td class="num">${st.max}</td><td class="num">${hide ? '–' : st.points}</td>
+        <td>${hide ? 'Hidden until the exam is submitted' : `${pct}% · ${st.graded.length}/${st.tasks.length} graded`}</td>
+        <td class="bar-col"><div class="mini-bar"><div style="width:${hide ? 0 : pct}%"></div></div></td></tr>`
+    : ''
+  renderExamPanel(set)
+}
+function renderExamPanel() {} // exam mode: see below
+
+let setSaveTimer = null
+function scheduleSetSave() {
+  $('#set-save-state').textContent = 'Editing…'
+  clearTimeout(setSaveTimer)
+  setSaveTimer = setTimeout(saveSet, 600)
+}
+async function saveSet() {
+  clearTimeout(setSaveTimer)
+  const id = state.setView
+  if (!id) return
+  const purple = $('#set-purple').checked
+  if (purple) $('#set-mode').value = 'practice'
+  const body = {
+    title: $('#set-title').value.trim() || 'Untitled set',
+    course: $('#set-course').value.trim(),
+    subject: $('#set-subject').value,
+    mode: $('#set-mode').value,
+    timeLimitMin: $('#set-time').value,
+    tier: purple ? 'purple' : '',
+    description: $('#set-description').value,
+  }
+  try {
+    const next = await store.updateSet(id, body)
+    const i = state.sets.findIndex((s) => s.id === id)
+    if (i >= 0) state.sets[i] = next
+    $('#set-save-state').textContent = `Saved ${fmtDate(next.updatedAt)}`
+    renderList()
+    renderCourseList()
+    if (state.setView === id) renderSetView()
+    driveChanged()
+  } catch (e) {
+    $('#set-save-state').textContent = 'Save failed: ' + e.message
+  }
+}
+
+async function deleteSet() {
+  const set = state.sets.find((s) => s.id === state.setView)
+  if (!set || !confirm(`Delete the set “${set.title}”? Its tasks stay, outside any set.`)) return
+  await store.removeSet(set.id)
+  closeTask()
+  await loadTasks()
+  driveChanged()
+  toast(`Deleted the set “${set.title}”.`, async () => {
+    const { title, course, subject, description, mode, timeLimitMin, tier, taskIds } = set
+    const again = await store.createSet({ title, course, subject, description, mode, timeLimitMin, tier, taskIds })
+    await loadTasks()
+    driveChanged()
+    openSetView(again.id)
+  })
+}
+
+// ---- a task inside a set: "Set · task 3 of 12", previous and next
+function renderSetNav() {
+  const t = state.current
+  const set = t ? setOf(rowOf(t.id) || t) : null
+  const nav = $('#set-nav')
+  nav.classList.toggle('hidden', !set)
+  if (!set) return
+  const ids = tasksOf(set).map((x) => x.id)
+  const i = ids.indexOf(t.id)
+  nav.classList.toggle('purple', set.tier === 'purple')
+  $('#set-nav-title').textContent = set.title
+  $('#set-nav-pos').textContent = `· task ${i + 1} of ${ids.length}`
+  $('#prev-task').disabled = i <= 0
+  $('#next-task').disabled = i < 0 || i >= ids.length - 1
+}
+async function stepTask(delta) {
+  const t = state.current
+  const set = t ? setOf(rowOf(t.id) || t) : null
+  if (!set) return
+  const ids = tasksOf(set).map((x) => x.id)
+  const next = ids[ids.indexOf(t.id) + delta]
+  if (next) await openTask(next)
+}
+function renderTaskSetSelect() {
+  const sel = $('#task-set')
+  const row = state.current ? rowOf(state.current.id) || state.current : null
+  sel.innerHTML =
+    '<option value="">None</option>' +
+    state.sets.map((s) => `<option value="${s.id}">${esc(s.title)}${s.course ? ` (${esc(s.course)})` : ''}</option>`).join('')
+  sel.value = row?.setId && state.sets.some((s) => s.id === row.setId) ? row.setId : ''
+}
+async function moveCurrentToSet(setId) {
+  const t = state.current
+  if (!t) return
+  const row = rowOf(t.id) || t
+  const target = state.sets.find((s) => s.id === setId)
+  if (target) await changeMembership(`Moved to “${target.title}”.`, () => store.setTasks(setId, { add: [t.id] }))
+  else if (row.setId) await changeMembership('Took the task out of its set.', () => ungroup([t.id]))
+  const fresh = rowOf(t.id)
+  if (state.current?.id === t.id) state.current.setId = fresh?.setId
+  renderSetNav()
+}
+
+// ---- undo toast
+let toastTimer = null
+let toastUndo = null
+function toast(message, undo) {
+  const el = $('#toast')
+  clearTimeout(toastTimer)
+  toastUndo = undo || null
+  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">Undo</button>' : ''}`
+  el.classList.remove('hidden')
+  if (undo) $('#toast-undo').onclick = runToastUndo
+  toastTimer = setTimeout(() => {
+    el.classList.add('hidden')
+    toastUndo = null
+  }, 9000)
+}
+async function runToastUndo() {
+  const undo = toastUndo
+  toastUndo = null
+  $('#toast').classList.add('hidden')
+  if (!undo) return
+  try {
+    await undo()
+  } catch (e) {
+    toast('Could not undo: ' + e.message)
+  }
+}
+const typing = (el) => Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.closest?.('[contenteditable="true"]')))
 
 // ---------------------------------------------------------------- editors
 function mountEditor(hostId, initialValue, onChange) {
@@ -588,15 +1062,16 @@ function mountEditor(hostId, initialValue, onChange) {
 async function openTask(id) {
   await flushSave()
   const t = await store.get(id)
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
   state.current = t
   renderConflict()
   state.promptHtml = t.promptHtml || ''
   state.promptHtmlFi = t.promptHtmlFi || ''
   state.answerHtml = t.answerHtml || ''
   state.answerText = t.answerText || ''
-  $('#empty').classList.add('hidden')
-  $('#editor-view').classList.remove('hidden')
-  $('#results').classList.remove('hidden')
+  showView('task')
+  renderSetNav()
+  renderTaskSetSelect()
   $('#title').value = t.title || ''
   $('#subject').value = t.subject || 'Mathematics (long)'
   if (spaceOf(t.subject) !== state.space) setSpace(spaceOf(t.subject))
@@ -627,6 +1102,11 @@ async function openTask(id) {
   $('#save-state').textContent = `Saved ${fmtDate(t.updatedAt)}`
   location.hash = id
   renderList()
+  // each task keeps its own scroll position (the editors settle their height a moment later)
+  const y = state.scroll[id] || 0
+  const main = $('#main')
+  main.scrollTop = y
+  for (const ms of [120, 400]) setTimeout(() => state.current?.id === id && main.scrollTop < y && (main.scrollTop = y), ms)
   // on a phone the task gets the screen; "Tasks" brings the list back
   if (isPhone()) setSidebar(false)
 }
@@ -1003,10 +1483,11 @@ function setTab(name) {
   for (const t of ['steps', 'grade', 'history']) $('#tab-' + t).classList.toggle('hidden', t !== name)
 }
 
-async function newTask() {
+async function newTask({ setId } = {}) {
   await flushSave()
-  const subject = state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject
-  const t = await store.create({ title: 'Untitled task', subject })
+  const set = setId ? state.sets.find((s) => s.id === setId) : null
+  const subject = set?.subject || (state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject)
+  const t = await store.create({ title: 'Untitled task', subject, ...(set ? { setId: set.id } : {}) })
   driveChanged()
   await loadTasks()
   await openTask(t.id)
@@ -1018,20 +1499,105 @@ function closeTask() {
   state.dirty = false
   renderConflict()
   if (isPhone()) setSidebar(true)
-  $('#editor-view').classList.add('hidden')
-  $('#results').classList.add('hidden')
-  $('#empty').classList.remove('hidden')
+  showView('empty')
   location.hash = ''
+  renderList()
 }
 
 function bind() {
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
-  $('#new-task').onclick = newTask
-  $('#new-task-2').onclick = newTask
+  $('#new-task').onclick = () => newTask()
+  $('#new-task-2').onclick = () => newTask()
+  $('#new-set').onclick = newSet
   $('#task-list').onclick = (e) => {
+    const tog = e.target.closest('[data-toggle]')
+    if (tog) return toggleCollapse(tog.dataset.toggle)
+    const head = e.target.closest('li.set-head')
+    if (head) return openSetView(head.dataset.set)
     const li = e.target.closest('li[data-id]')
-    if (li) openTask(li.dataset.id)
+    if (!li) return
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return pickTask(li.dataset.id, e.shiftKey)
+    if (state.selected.size) state.selected.clear()
+    openTask(li.dataset.id)
   }
+  $('#task-list').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return
+    const head = e.target.closest('li.set-head')
+    const li = e.target.closest('li[data-id]')
+    if (head && !e.target.closest('[data-toggle]')) {
+      e.preventDefault()
+      openSetView(head.dataset.set)
+    } else if (li) {
+      e.preventDefault()
+      if (e.key === ' ') pickTask(li.dataset.id, e.shiftKey)
+      else openTask(li.dataset.id)
+    }
+  })
+  bindDrag()
+  $('#select-bar').onclick = async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act
+    if (act === 'clear') {
+      state.selected.clear()
+      renderList()
+    } else if (act === 'make-set') await makeSetFrom(orderedSelection())
+    else if (act === 'ungroup') {
+      const ids = orderedSelection()
+      state.selected.clear()
+      await changeMembership(`Took ${plural(ids.length, 'task', 'tasks')} out of their set.`, () => ungroup(ids))
+    }
+  }
+  $('#course-filter').onchange = (e) => {
+    state.course = e.target.value
+    renderList()
+  }
+  for (const id of ['set-title', 'set-course', 'set-description', 'set-time']) $('#' + id).addEventListener('input', scheduleSetSave)
+  for (const id of ['set-subject', 'set-mode', 'set-purple']) $('#' + id).addEventListener('change', saveSet)
+  $('#delete-set').onclick = deleteSet
+  $('#set-add-task').onclick = () => newTask({ setId: state.setView })
+  $('#set-rows').onclick = (e) => {
+    const tr = e.target.closest('tr[data-id]')
+    if (tr) openTask(tr.dataset.id)
+  }
+  $('#set-rows').addEventListener('keydown', (e) => {
+    const tr = e.target.closest('tr[data-id]')
+    if (tr && e.key === 'Enter') openTask(tr.dataset.id)
+  })
+  $('#set-nav-title').onclick = (e) => {
+    e.preventDefault()
+    const set = setOf(rowOf(state.current?.id) || state.current)
+    if (set) openSetView(set.id)
+  }
+  $('#prev-task').onclick = () => stepTask(-1)
+  $('#next-task').onclick = () => stepTask(1)
+  $('#task-set').onchange = (e) => moveCurrentToSet(e.target.value)
+  document.addEventListener('keydown', (e) => {
+    const editing = typing(document.activeElement)
+    // Alt+↑/↓: move the focused (or open) task within its set
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !editing) {
+      const id = document.activeElement?.closest?.('[data-id]')?.dataset.id || state.current?.id
+      if (!id || !setOf(rowOf(id))) return
+      e.preventDefault()
+      moveInSet(id, e.key === 'ArrowUp' ? -1 : 1).then(() => {
+        const el = document.querySelector(`#task-list li[data-id="${id}"]`) || document.querySelector(`#set-rows tr[data-id="${id}"]`)
+        if (document.activeElement === document.body || !document.activeElement) el?.focus()
+      })
+      return
+    }
+    // Ctrl+Z right after an action with an Undo button
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && toastUndo && !editing) {
+      e.preventDefault()
+      runToastUndo()
+      return
+    }
+    // J/K or Ctrl+→/←: next and previous task of the set
+    if (!state.current || editing || e.altKey || e.metaKey) return
+    const next = (!e.ctrlKey && e.key === 'j') || (e.ctrlKey && e.key === 'ArrowRight')
+    const prev = (!e.ctrlKey && e.key === 'k') || (e.ctrlKey && e.key === 'ArrowLeft')
+    if (next || prev) {
+      e.preventDefault()
+      stepTask(next ? 1 : -1)
+    }
+  })
   $('#spaces').onclick = async (e) => {
     const b = e.target.closest('button[data-space]')
     if (!b || b.dataset.space === state.space) return
@@ -1095,6 +1661,9 @@ async function init() {
   bind()
   setSpace(initialSpace())
   try {
+    state.collapsed = new Set(JSON.parse(localStorage.getItem('desq-collapsed') || '[]'))
+  } catch {}
+  try {
     state.lang = localStorage.getItem('desq-lang') === 'fi' ? 'fi' : 'en'
   } catch {}
   if (!auth.token()) auth.store(null)
@@ -1137,7 +1706,8 @@ async function init() {
       : `Grading with ${state.config.model}`
   await loadTasks()
   const id = location.hash.slice(1)
-  if (id && state.tasks.some((t) => t.id === id)) openTask(id)
+  if (id.startsWith('set=') && state.sets.some((s) => s.id === id.slice(4))) openSetView(id.slice(4))
+  else if (id && state.tasks.some((t) => t.id === id)) openTask(id)
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)

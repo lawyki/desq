@@ -20,11 +20,13 @@
         <button type="button" data-space="math" role="tab">Mathematics</button>
         <button type="button" data-space="physics" role="tab">Physics</button>
       </div>
-      <button id="new-task" class="btn primary wide">New task</button>
+      <div class="new-row"><button id="new-task" class="btn primary">New task</button><button id="new-set" class="btn" title="An ordered group of tasks: a course session, a homework sheet, a mock exam">New set</button></div>
       <button id="drive-open" class="btn wide hidden" title="Make tasks from a file in your Google Drive">Open from Drive</button>
       <input id="search" class="search" type="search" placeholder="Search tasks" />
       <div id="subject-filter" class="chips"></div>
-      <ul id="task-list" class="task-list"></ul>
+      <select id="course-filter" class="course-filter hidden" aria-label="Show the sets of one course"></select>
+      <div id="select-bar" class="select-bar hidden" role="toolbar" aria-label="Selected tasks"></div>
+      <ul id="task-list" class="task-list" aria-label="Tasks"></ul>
       <div class="sidebar-foot">
         <div id="stats"></div>
         <div id="signin-box" class="signin-box hidden">
@@ -45,8 +47,53 @@
         <button class="btn primary" id="new-task-2">Start a task</button>
       </div>
 
+      <div class="set-view hidden" id="set-view">
+        <header class="task-head">
+          <input id="set-title" class="title-input" placeholder="Set title, e.g. MAA02 · polynomial inequalities" aria-label="Set title" />
+          <div class="meta-row">
+            <label>Course <input id="set-course" list="course-list" placeholder="e.g. MAA02" size="8" /></label>
+            <label>Subject
+              <select id="set-subject">
+                <option>Mathematics (long)</option>
+                <option>Mathematics (short)</option>
+                <option>Physics</option>
+                <option>Chemistry</option>
+                <option>Biology</option>
+                <option>Other</option>
+              </select>
+            </label>
+            <label>Mode
+              <select id="set-mode"><option value="practice">Practice</option><option value="exam">Exam</option></select>
+            </label>
+            <label id="set-time-wrap">Time limit <input id="set-time" type="number" min="1" max="1440" placeholder="360" /> min</label>
+            <label title="University-level set: shown in purple, always drill"><input type="checkbox" id="set-purple" /> University level</label>
+            <span class="save-state" id="set-save-state"></span>
+            <button class="btn ghost danger" id="delete-set" title="Move the set to the trash folder; its tasks stay">Delete set</button>
+          </div>
+        </header>
+        <textarea id="set-description" rows="2" placeholder="Description (optional)" aria-label="Set description"></textarea>
+        <div id="set-exam" class="set-exam"></div>
+        <table class="set-table">
+          <thead><tr><th>#</th><th>Task</th><th class="num">Max</th><th class="num">Score</th><th>Status</th><th class="bar-col"></th></tr></thead>
+          <tbody id="set-rows"></tbody>
+          <tfoot id="set-total"></tfoot>
+        </table>
+        <div class="set-actions">
+          <button class="btn" id="set-add-task">Add task to set</button>
+          <span class="hint">Drag tasks from the sidebar onto the set to add them; drag within it to reorder (or Alt+↑/↓).</span>
+        </div>
+      </div>
+      <datalist id="course-list"></datalist>
+
       <div class="editor-view hidden" id="editor-view">
         <div id="drive-conflict" class="drive-conflict hidden" role="status"></div>
+        <nav id="set-nav" class="set-nav hidden" aria-label="Tasks of this set">
+          <a href="#" id="set-nav-title"></a><span id="set-nav-pos"></span>
+          <span class="set-nav-buttons">
+            <button type="button" class="btn ghost" id="prev-task" title="Previous task (K or Ctrl+←)">‹ Previous</button>
+            <button type="button" class="btn ghost" id="next-task" title="Next task (J or Ctrl+→)">Next ›</button>
+          </span>
+        </nav>
         <header class="task-head">
           <input id="title" class="title-input" placeholder="Task title, e.g. Extreme values of a cubic" />
           <div class="meta-row">
@@ -63,6 +110,7 @@
             <label>Source <input id="source" placeholder="e.g. K2025 task 5" /></label>
             <a id="origin-link" class="hint hidden" target="_blank" rel="noopener">Open file in Drive</a>
             <label>Max points <input id="max-points" type="number" min="1" max="60" /></label>
+            <label>Set <select id="task-set"><option value="">None</option></select></label>
             <span class="save-state" id="save-state"></span>
             <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
           </div>
@@ -116,6 +164,8 @@
       <div class="drive-pick hidden" id="drive-pick"><button class="btn primary" id="drive-pick-here">Make the Desq folder here</button></div>
     </div>
   </div>
+  <div id="topbar" class="topbar" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="app.js"></script>
 </body>
 </html>

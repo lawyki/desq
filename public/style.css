@@ -15,6 +15,8 @@
   --err-soft: #fbe8e6;
   --info: #5b6470;
   --info-soft: #eef0f2;
+  --purple: #7c3aed; /* university-level (purple) sets */
+  --purple-soft: #f1eafe;
   --radius: 8px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   color: var(--ink);
@@ -232,3 +234,68 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
   .task-list { max-height: 50vh; }
   .main { padding: 16px 12px 60px; }
 }
+
+/* sets */
+.new-row { display: flex; gap: 6px; }
+.new-row .btn.primary { flex: 1; }
+.course-filter { font: inherit; font-size: 12.5px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; color: var(--ink); }
+.select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: var(--radius); padding: 6px 8px; }
+.select-bar .btn { font-size: 12px; padding: 3px 8px; }
+.task-list li.set-head { grid-template-columns: auto 1fr; padding: 7px 6px 7px 2px; margin-top: 6px; border-top: 1px solid var(--line); border-radius: 0; gap: 0 4px; }
+.task-list li.set-head:first-child { margin-top: 0; border-top: 0; }
+.task-list li.set-head .caret { grid-row: 1 / span 2; border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 11px; width: 20px; padding: 0; transition: transform 0.12s; }
+.task-list li.set-head .caret[aria-expanded="true"] { transform: rotate(90deg); }
+.task-list li.set-head .s-title { font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-list li.set-head .s-meta { font-size: 11.5px; color: var(--muted); grid-column: 2; }
+.task-list li.set-head.active { background: var(--accent-soft); }
+.task-list li.set-head.purple .s-title { color: var(--purple); }
+.task-list li.set-head.purple { box-shadow: inset 3px 0 var(--purple); }
+.task-list li.in-set { margin-left: 14px; }
+.task-list li.in-set.purple-task { box-shadow: inset 2px 0 var(--purple-soft); }
+.task-list li.loose-head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); cursor: default; padding: 10px 10px 4px; margin-top: 6px; border-top: 1px solid var(--line); border-radius: 0; }
+.task-list li.set-empty { font-size: 12px; color: var(--muted); margin-left: 14px; cursor: default; font-style: italic; }
+.task-list li.selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.task-list li.drop-before { box-shadow: inset 0 2px var(--accent); }
+.task-list li.drop-into { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.task-list li.dragging { opacity: 0.45; }
+.lock { width: 11px; height: 11px; vertical-align: -1px; margin-right: 3px; color: var(--muted); }
+.parts-badge { font-size: 10.5px; color: var(--muted); margin-left: 4px; }
+
+.set-view { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.set-view.purple .title-input { color: var(--purple); }
+.set-view.purple { --accent: var(--purple); --accent-soft: var(--purple-soft); }
+.set-table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 13.5px; }
+.set-table th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 650; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.set-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.set-table tbody tr { cursor: pointer; }
+.set-table tbody tr:hover { background: #f6f6f2; }
+.set-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.set-table .bar-col { width: 90px; }
+.set-table tfoot td { font-weight: 650; border-bottom: 0; background: #fafaf7; }
+.mini-bar { height: 6px; border-radius: 3px; background: #ececE7; overflow: hidden; }
+.mini-bar > div { height: 100%; background: var(--accent); }
+.status { font-size: 11.5px; padding: 2px 7px; border-radius: 99px; background: var(--info-soft); color: var(--info); white-space: nowrap; }
+.status.progress { background: var(--warn-soft); color: var(--warn); }
+.status.checked { background: var(--accent-soft); color: var(--accent); }
+.status.graded { background: var(--ok-soft); color: var(--ok); }
+.set-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.set-nav { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.set-nav a { color: var(--accent); font-weight: 600; text-decoration: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-nav.purple a { color: var(--purple); }
+.set-nav-buttons { margin-left: auto; display: flex; gap: 4px; }
+.set-nav .btn { font-size: 12.5px; padding: 3px 10px; }
+
+.topbar { position: fixed; top: 0; left: 0; right: 0; height: 40px; display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 13.5px; pointer-events: none; }
+.topbar > * { pointer-events: auto; }
+.topbar .timer { font-weight: 700; font-variant-numeric: tabular-nums; }
+.topbar .timer.low { color: var(--err); }
+.topbar .btn { font-size: 12.5px; padding: 4px 10px; }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #24292f; color: #fff; padding: 9px 14px; border-radius: 8px; font-size: 13.5px; display: flex; gap: 14px; align-items: center; z-index: 50; box-shadow: 0 6px 24px rgba(0,0,0,0.18); max-width: calc(100vw - 32px); }
+.toast button { font: inherit; background: none; border: 0; color: #9cc9ff; font-weight: 650; cursor: pointer; padding: 0; }
+@media (max-width: 760px) {
+  .set-table .bar-col, .set-table td:nth-child(6) { display: none; }
+  .set-nav { flex-wrap: wrap; }
+}
+.task-list li.drop-after { box-shadow: inset 0 -2px var(--accent); }
+/* views without the results column (empty screen, set view) use its width too */
+@media (min-width: 761px) { .app:has(.results.hidden) .main { grid-column: 2 / 4; } }
