@@ -2793,6 +2793,7 @@ async function openDriveBrowser({ pick = false } = {}) {
   $('#drive-browser').setAttribute('aria-label', title)
   $('#drive-browser-help').textContent = help
   $('#drive-pick').classList.toggle('hidden', !pick)
+  $('#drive-newset-wrap').classList.toggle('hidden', pick)
   $('#drive-browser').classList.remove('hidden')
   setBrowserStatus('Connecting to Google Drive…')
   try {
@@ -2931,7 +2932,7 @@ async function importDriveFile(id) {
   setBrowserStatus(`Reading “${esc(f.name)}”…`)
   try {
     await driveToken(false, true)
-    const body = { file: { id: f.id, name: f.name, mimeType: f.mimeType, link: f.webViewLink } }
+    const body = { file: { id: f.id, name: f.name, mimeType: f.mimeType, link: f.webViewLink }, newSet: $('#drive-newset').checked }
     if (kind === 'gdoc') {
       const res = await fetch(`${DRIVE_API}/files/${f.id}/export?mimeType=text/plain`, { headers: { Authorization: `Bearer ${drive.token}` } })
       if (!res.ok) throw new Error(`Drive ${res.status}`)
@@ -2951,12 +2952,13 @@ async function importDriveFile(id) {
     driveChanged()
     if (!r.found) setBrowserStatus(`No tasks found in “${esc(f.name)}”.`)
     else if (!r.created.length) setBrowserStatus(`All ${r.found} tasks of “${esc(f.name)}” are already in Desq.`)
-    else {
-      setBrowserStatus(`Made ${r.created.length} ${r.created.length === 1 ? 'task' : 'tasks'} from “${esc(f.name)}”${r.skipped ? ` (${r.skipped} already in Desq)` : ''}. <a href="#" data-open="${esc(r.created[0].id)}">Open the first one</a>`)
-    }
+    const made = () =>
+      `Made ${r.created.length} ${r.created.length === 1 ? 'task' : 'tasks'} from “${esc(f.name)}”${r.set ? ` in the new set “${esc(r.set.title)}”` : ''}${r.skipped ? ` (${r.skipped} already in Desq)` : ''}. ` +
+      (r.set ? `<a href="#" data-open-set="${esc(r.set.id)}">Open the set</a>` : `<a href="#" data-open="${esc(r.created[0].id)}">Open the first one</a>`)
+    if (r.created.length) setBrowserStatus(made())
     await renderBrowser().then(() => {
       // keep the result message visible after the list is redrawn
-      if (r.created.length) setBrowserStatus(`Made ${r.created.length} ${r.created.length === 1 ? 'task' : 'tasks'} from “${esc(f.name)}”${r.skipped ? ` (${r.skipped} already in Desq)` : ''}. <a href="#" data-open="${esc(r.created[0].id)}">Open the first one</a>`)
+      if (r.created.length) setBrowserStatus(made())
       else if (r.found) setBrowserStatus(`All ${r.found} tasks of “${esc(f.name)}” are already in Desq.`)
       else setBrowserStatus(`No tasks found in “${esc(f.name)}”.`)
     })
@@ -2998,6 +3000,10 @@ function bindDriveBrowser() {
       e.preventDefault()
       closeDriveBrowser()
       openTask(open.dataset.open)
+    } else if (e.target.closest('[data-open-set]')) {
+      e.preventDefault()
+      closeDriveBrowser()
+      openSetView(e.target.closest('[data-open-set]').dataset.openSet)
     }
   })
 }

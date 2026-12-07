@@ -621,8 +621,9 @@ async function handleData(path, request, env) {
       pdfBase64: body.pdf,
       image: body.image,
       bilingual: env.isOwner, // English + Finnish for the owner; others get the statement as written
-      apiKey: env.ANTHROPIC_API_KEY,
+      apiKey: env.ANTHROPIC_API_KEY || (env.DEV_ANTHROPIC_URL ? 'dev' : ''),
       model: env.CLAUDE_MODEL,
+      baseUrl: env.DEV_ANTHROPIC_URL, // only for local tests under wrangler dev (a mock of the Messages API)
     })
     const have = new Set((await listTasks(env)).filter((t) => t.driveFileId === file.id).map((t) => t.driveNumber))
     const created = []
@@ -652,11 +653,30 @@ async function handleData(path, request, env) {
         gradings: [],
         origin: { driveFileId: file.id, name: file.name, link: typeof file.link === 'string' ? file.link.slice(0, 300) : null, number: x.number },
       }
+      // an exercise with sub-parts a), b) ... is one task in parts (the statement is their shared introduction)
+      if (x.parts?.length) {
+        applyTaskEdit(task, { parts: x.parts.map((p) => ({ label: p.label, maxPoints: p.maxPoints, promptHtml: statementToHtml(p.statement), promptHtmlFi: statementToHtml(p.statementFi) })) }, ['parts'])
+        for (const p of task.parts || []) {
+          if (!p.promptHtmlFi) continue
+          p.promptFiSourceHash = await sha256Hex(p.promptHtml)
+          p.promptFiHash = await sha256Hex(p.promptHtmlFi)
+        }
+      }
       if (task.promptHtmlFi) await markInSync(task)
       await writeTask(env, task)
       created.push(summary(task))
     }
-    return json({ found: found.length, created, skipped })
+    // "Put them in a new set": the new tasks become a set named after the file
+    let set = null
+    if (body.newSet === true && created.length) {
+      const counts = {}
+      for (const t of created) counts[t.subject] = (counts[t.subject] || 0) + 1
+      const subject = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0]
+      set = newSet({ title: file.name.replace(/\.[a-z0-9]{1,5}$/i, '').slice(0, 200) || 'Untitled set', subject })
+      await writeSet(env, set)
+      set = await changeSetTasks(env, set, { add: created.map((t) => t.id) })
+    }
+    return json({ found: found.length, created, skipped, set })
   }
 
   if (path === '/api/images' && method === 'POST') {

@@ -354,3 +354,4 @@ body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-sof
   .exam-cols { grid-template-columns: 1fr; gap: 0; }
   .topbar .exam-name { display: none; }
 }
+.drive-newset { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
