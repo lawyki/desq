@@ -6,6 +6,7 @@ import * as Search from './search.js'
 import * as Progress from './progress.js'
 import * as Formulas from './formulas.js'
 import * as Print from './print.js'
+import * as Lean from './lean.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -245,6 +246,9 @@ const remoteStore = {
   // extra: { parts: [{ id, items, promptItems }], lang }
   grade: (id, items, promptItems, extra = {}) => api('POST', `/api/tasks/${id}/grade`, { items, promptItems, ...extra }),
   translate: (id, from, partId) => api('POST', `/api/tasks/${id}/translate`, { from, partId }),
+  // Lean (part C): body { action: statement | approve | run, partId, ... } -> { lean }
+  lean: (id, body) => api('POST', `/api/tasks/${id}/lean`, body),
+  leanStatus: () => api('GET', '/api/lean/status'),
   listSets: () => api('GET', '/api/sets'),
   createSet: (body) => api('POST', '/api/sets', body),
   updateSet: (id, body) => api('PUT', `/api/sets/${id}`, body),
@@ -372,7 +376,7 @@ const browserStore = {
     await idb.put('tasks', t)
     await recordLocalVersion(t, prev, via)
     const refused = 'gradingMode' in body ? Sets.modeChange(t, body.gradingMode) : null
-    return { ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) }
+    return { ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', leanState: Sets.leanState(t), ...(refused && !refused.ok ? { refused: refused.error } : {}) }
   },
   async remove(id) {
     const t = await browserStore.get(id)
@@ -527,7 +531,10 @@ const browserStore = {
       else t0.lastCheck = (await run(items)) || t0.lastCheck
     }
     const r = await api('POST', '/api/public/grade', {
-      task: { title, subject, source, maxPoints, guidelines, lastCheck: t0.lastCheck, parts: parts?.map((p) => ({ label: p.label, maxPoints: p.maxPoints, lastCheck: p.lastCheck })) },
+      task: {
+        title, subject, source, maxPoints, guidelines, lastCheck: t0.lastCheck, leanSummary: parts ? '' : Sets.taskLeanSummary(t0, items),
+        parts: parts?.map((p) => ({ label: p.label, maxPoints: p.maxPoints, lastCheck: p.lastCheck, leanSummary: p.leanSummary })),
+      },
       items, promptItems, lang: extra.lang,
       parts: parts?.map((p) => ({ items: p.items, promptItems: p.promptItems })),
     })
@@ -548,6 +555,28 @@ const browserStore = {
     return entry
   },
   translate: () => Promise.reject(new Error('Translation is only available to the notebook owner.')),
+  // Lean without signing in: the server keeps nothing, the task's Lean statement and results stay in this browser
+  async lean(id, body) {
+    const t0 = await browserStore.get(id)
+    const target = (t) => (body.partId ? (t.parts || []).find((p) => p.id === body.partId) : t)
+    const x = target(t0)
+    if (!x) throw new Error('not found')
+    if (body.action === 'run') {
+      const set = t0.setId ? await idb.get('sets', t0.setId) : null
+      if (Sets.checksLocked(t0, set)) throw new Error('Scored task: Lean opens after the official grading, like the step checks.')
+    }
+    const r = await api('POST', '/api/public/lean', { ...body, lean: x.lean || null })
+    const t = await browserStore.get(id)
+    const y = target(t)
+    if (!y) throw new Error('not found')
+    if (body.action !== 'statement' && y.lean?.statement !== x.lean?.statement) throw new Error('The Lean statement changed meanwhile. Approve it again.')
+    if (body.action === 'run' && !y.lean?.approvedAt) throw new Error('The task statement was edited meanwhile: approve the Lean statement again.')
+    y.lean = r.lean
+    await idb.put('tasks', t)
+    if (typeof r.freeLeft === 'number') $('#model-line').textContent = `Grading with ${state.config.model} · ${r.freeLeft} free ${r.freeLeft === 1 ? 'grading' : 'gradings'} left today`
+    return { lean: r.lean }
+  },
+  leanStatus: () => api('POST', '/api/public/lean', { action: 'status' }),
   // pasted images stay inside the task as data: URLs
   pasteImage: (file) =>
     new Promise((resolve, reject) => {
@@ -1579,6 +1608,7 @@ async function openTask(id) {
   const last = (t.gradings || []).at(-1)
   renderGrade(last)
   renderHistory()
+  leanUi.err = {}
   setTab(last ? 'grade' : 'steps')
   $('#save-state').textContent = `Saved ${fmtDate(t.updatedAt)}`
   renderSaveState()
@@ -2009,6 +2039,12 @@ function afterSave(entry, r, live, newer) {
     }
     if (!newer && !state.dirty) $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
     if (versionsOpen()) loadVersions()
+    // an edited statement clears its Lean approval on the server (sets.js applyTaskEdit): show that at once
+    if (r?.leanState) {
+      state.current.lean = r.leanState.lean || undefined
+      for (const p of state.parts || []) p.lean = r.leanState.parts.find((x) => x.id === p.id)?.lean || undefined
+      if (leanOpen()) renderLean()
+    }
     const enChanged = entry.body.promptHtml !== state.saved.en
     const fiChanged = entry.body.promptHtmlFi !== state.saved.fi
     state.saved = { en: entry.body.promptHtml, fi: entry.body.promptHtmlFi }
@@ -2471,6 +2507,241 @@ async function runCheck({ quiet } = {}) {
   }
 }
 
+// ---------------------------------------------------------------- Lean (part C, lean.js)
+// The Lean tab: the task's statement as a Lean theorem (the student approves it), then "Verify with Lean", which
+// translates the steps into a Lean proof and shows, per step, ✓ proved, ✓ proved with help, ✗ not proved (with
+// what Lean could not show) or ? not formalised. A task in parts has this per part.
+const leanUi = { status: null, timer: null, busy: {}, err: {}, feedback: {}, token: 0 }
+const leanOpen = () => state.current && !$('#tab-lean').classList.contains('hidden')
+const leanTargets = () => (state.parts?.length ? state.parts.map((p) => ({ partId: p.id, label: p.label, obj: p })) : [{ partId: null, label: null, obj: state.current }])
+const leanTarget = (partId) => leanTargets().find((x) => (x.partId || null) === (partId || null))
+
+async function openLean() {
+  renderLean()
+  pollLean(true)
+  // the stored Lean data may have changed on the server (an edited statement clears the approval)
+  const t = state.current
+  try {
+    const fresh = await store.get(t.id)
+    if (state.current !== t) return
+    t.lean = fresh.lean
+    for (const p of state.parts || []) p.lean = (fresh.parts || []).find((x) => x.id === p.id)?.lean
+    renderLean()
+  } catch {}
+}
+
+// Is Lean awake? Asking wakes it; while it loads Mathlib the tab asks again every 10 seconds.
+async function pollLean(now = false) {
+  clearTimeout(leanUi.timer)
+  if (!state.config?.canLean) return
+  if (!now && !leanOpen() && !Object.keys(leanUi.busy).length) return
+  try {
+    leanUi.status = await store.leanStatus()
+  } catch (e) {
+    leanUi.status = { ready: false, starting: true, error: e.message }
+  }
+  if (leanOpen()) renderLeanStatus()
+  if (!leanUi.status?.ready) leanUi.timer = setTimeout(() => pollLean(), 10000)
+}
+const leanReady = async () => {
+  for (let i = 0; i < 60 && !leanUi.status?.ready; i++) {
+    await pollLean(true)
+    if (!leanUi.status?.ready) await new Promise((r) => setTimeout(r, 10000))
+  }
+  return Boolean(leanUi.status?.ready)
+}
+
+function leanStatusHtml() {
+  const s = leanUi.status
+  if (!s) return '<p class="lean-status muted" role="status">Checking whether Lean is awake…</p>'
+  if (s.available === false) return '<p class="lean-status muted">Lean checking is not set up here.</p>'
+  if (s.ready) return `<p class="lean-status muted" role="status"><span class="dot ok" aria-hidden="true"></span>Lean is ready${s.lean ? ` · Lean ${esc(s.lean)}` : ''}${s.mathlib ? ` · Mathlib ${esc(String(s.mathlib).slice(0, 12))}` : ''}</p>`
+  return '<p class="lean-status muted" role="status"><span class="dot busy" aria-hidden="true"></span>Lean is starting. After a pause it takes a few minutes to load Mathlib; you can keep working meanwhile.</p>'
+}
+function renderLeanStatus() {
+  const el = $('#tab-lean .lean-status')
+  if (el) el.outerHTML = leanStatusHtml()
+}
+
+// the request body: the statement (or a part's introduction and its own statement) and the answer, as in the editors
+function leanBody(partId) {
+  const lang = state.lang === 'fi' ? 'fi' : 'en'
+  const intro = extractItems(state.promptHtml || state.promptHtmlFi)
+  if (!partId) return { lang, promptItems: intro, items: extractItems(state.answerHtml) }
+  const p = state.parts.find((x) => x.id === partId)
+  return { lang, partId, promptItems: intro, partPromptItems: extractItems(p.promptHtml || p.promptHtmlFi), items: extractItems(p.answerHtml) }
+}
+
+async function leanDo(partId, action, extra = {}) {
+  const key = partId || 'task'
+  if (leanUi.busy[key]) return
+  const t = state.current
+  leanUi.busy[key] = action
+  leanUi.err[key] = null
+  renderLean()
+  try {
+    await flushSave()
+    if ((action === 'statement' || action === 'run') && !(await leanReady())) throw new Error('Lean did not start. Try again in a few minutes.')
+    let r
+    for (let tries = 0; ; tries++) {
+      try {
+        r = await store.lean(t.id, { action, ...leanBody(partId), ...extra })
+        break
+      } catch (e) {
+        // the checker went to sleep between the status and the request: wait for it and try once more
+        if (!/Lean is starting/.test(e.message) || tries) throw e
+        leanUi.status = { ready: false, starting: true }
+        if (!(await leanReady())) throw e
+      }
+    }
+    const x = state.current === t && leanTarget(partId)
+    if (x) x.obj.lean = r.lean
+    if (action === 'statement') leanUi.feedback[key] = null
+    driveChanged()
+  } catch (e) {
+    leanUi.err[key] = e.message
+  } finally {
+    delete leanUi.busy[key]
+    if (state.current === t) renderLean()
+  }
+}
+
+function renderLean() {
+  const host = $('#tab-lean')
+  if (!state.current || !host) return
+  const targets = leanTargets()
+  const parts = targets.length > 1 || targets[0].partId
+  host.innerHTML =
+    leanStatusHtml() +
+    targets.map((x) => `<section class="lean-target" data-part="${esc(x.partId || '')}">${parts ? `<h3 class="part-steps-head">Part ${esc(x.label)})</h3>` : ''}${leanTargetHtml(x)}</section>`).join('') +
+    leanHelpHtml()
+}
+
+function leanTargetHtml({ partId, obj }) {
+  const key = partId || 'task'
+  const lean = obj?.lean || null
+  const busy = leanUi.busy[key]
+  const err = leanUi.err[key] ? `<div class="error-box">${esc(leanUi.err[key])}</div>` : ''
+  if (busy === 'statement') return `<p class="muted" role="status">Writing the task as a Lean theorem and checking that Lean can read it…</p><div class="skel-block" aria-hidden="true"><span class="skel w75"></span><span class="skel w60"></span></div>`
+  if (!lean) {
+    return `${err}<p class="muted">Lean checks a formal version of your steps against a theorem made from the task statement. First Desq writes that theorem; you check that it says what the task says.</p>
+      <button type="button" class="btn" data-lean="statement">Formalise the task</button>`
+  }
+  if (lean.suitable === false) {
+    return `${err}<p><strong>Not suitable for this task.</strong> ${esc(lean.reason || '')}</p>
+      <p class="muted">Lean is strong on algebra, inequalities, number theory, sequences and basic analysis, and weak on geometry and word problems. The grader still checks the whole answer.</p>
+      <button type="button" class="link-btn" data-lean="statement">Try formalising it anyway</button>`
+  }
+  const approved = Boolean(lean.approvedAt)
+  const fb = leanUi.feedback[key]
+  let html = `${err}<div class="lean-statement ${approved ? 'approved' : ''}">
+      <p class="lean-readable">${esc(lean.readable || '')}</p>
+      <details class="lean-code"><summary>The theorem in Lean</summary><pre>${esc(lean.statement)}</pre>${lean.answerType ? `<p class="muted">ANSWER stands for your final answer (${esc(lean.answerType)}): Lean fills it in from your steps, so the statement does not give the answer away.</p>` : ''}</details>
+      ${approved ? `<p class="lean-approved"><span aria-hidden="true">✓</span> You approved this statement ${fmtDate(lean.approvedAt)}. <button type="button" class="link-btn" data-lean="change">Change it</button></p>` : ''}
+    </div>`
+  if (!approved) {
+    html += `${lean.statementEdited ? '<p class="muted">The task statement was edited, so check this again.</p>' : ''}
+      <p class="muted">Does this say exactly what the task asks, with all its conditions? A wrong statement makes every check meaningless.</p>
+      <div class="lean-actions"><button type="button" class="btn primary" data-lean="approve">Approve</button>
+      <button type="button" class="btn" data-lean="change">It's not right…</button></div>`
+  }
+  if (fb != null) {
+    html += `<div class="lean-feedback"><label for="lean-fb-${esc(key)}">What is wrong with it? (optional)</label>
+      <textarea id="lean-fb-${esc(key)}" rows="2" data-fb="${esc(key)}" placeholder="For example: x must be positive">${esc(fb)}</textarea>
+      <div class="lean-actions"><button type="button" class="btn" data-lean="restatement">Formalise again</button> <button type="button" class="link-btn" data-lean="cancel">Cancel</button></div></div>`
+  }
+  if (!approved) return html
+  const held = checksHeld()
+  html += `<div class="lean-actions"><button type="button" class="btn primary" data-lean="run" ${busy || held ? 'disabled' : ''} ${held ? `title="${esc(heldText())}"` : ''}>${busy === 'run' ? 'Verifying…' : 'Verify with Lean'}</button>${held ? ` <span class="muted">${esc(heldText())}</span>` : ''}</div>`
+  if (busy === 'run') html += `<p class="muted" role="status">Translating your steps into Lean and checking each one. This takes about a minute.</p><div class="skel-block" aria-hidden="true"><span class="skel w90"></span><span class="skel w75"></span><span class="skel w85"></span></div>`
+  else if (lean.lastRun) html += leanRunHtml(lean.lastRun, obj)
+  return html
+}
+
+const LEAN_BADGE = { ok: ['ok', '✓ Proved'], help: ['help', '✓ Proved with help'], fail: ['error', '✗ Not proved'], none: ['unknown', '? Not formalised'] }
+
+function leanRunHtml(run, obj) {
+  if (run.unsuitable) return `<p class="muted">${esc(run.reason || 'Lean could not check this answer.')}</p>`
+  const c = Lean.counts(run.results)
+  const answerItems = extractItems(obj === state.current ? state.answerHtml : obj.answerHtml)
+  const changed = run.stepsKey && run.stepsKey !== Lean.stepsKey(Lean.studentSteps(answerItems).steps)
+  const verdict = run.proved
+    ? run.ok
+      ? '<p class="lean-verdict ok"><span aria-hidden="true">✓</span> Lean proved the whole theorem from your steps.</p>'
+      : '<p class="lean-verdict help"><span aria-hidden="true">✓</span> Lean proved the theorem, but some steps needed help.</p>'
+    : '<p class="lean-verdict error"><span aria-hidden="true">✗</span> Lean could not prove the theorem from your steps.</p>'
+  const findingFor = (n) => (run.findings || []).filter((f) => f.step === n)
+  const rows = (run.results || [])
+    .map((r) => {
+      const [cls, label] = LEAN_BADGE[r.status] || ['unknown', r.status]
+      const extra =
+        r.status === 'fail'
+          ? `${r.explanation ? `<p>${esc(r.explanation)}</p>` : ''}${r.claim ? `<p class="lean-claim">Lean could not show: <code>${esc(r.claim)}</code></p>` : ''}${r.goal ? `<p class="lean-claim">Goal left: <code>${esc(r.goal)}</code></p>` : ''}${r.message ? `<details class="parsed"><summary>Lean's message</summary><pre>${esc(r.message)}</pre></details>` : ''}`
+          : r.status === 'help'
+            ? '<p class="muted">The step is right, but Lean needed a stronger tactic or a helper lemma than the reasoning written here.</p>'
+            : r.status === 'none'
+              ? `<p class="muted">${esc(r.note || 'Not formalised.')}</p>`
+              : ''
+      const finds = findingFor(r.n)
+        .map((f) => `<p class="lean-finding"><strong>${f.kind === 'conclusion' ? 'The steps do not reach the claim.' : 'Finding.'}</strong> ${esc(f.text)}${f.goal ? ` <code>${esc(f.goal)}</code>` : ''}</p>`)
+        .join('')
+      return `<div class="step ${cls}"><div class="formula">${mathImg(r.latex)}</div><div class="msg"><span class="badge">${label}</span>${extra}${finds}</div></div>`
+    })
+    .join('')
+  const loose = (run.findings || []).filter((f) => f.step == null || !(run.results || []).some((r) => r.n === f.step))
+  return `<div class="lean-run">
+    ${verdict}
+    ${changed ? '<p class="muted"><strong>Your answer changed since this check.</strong> Verify again to check the new version; the grader only sees a Lean result that matches the answer.</p>' : ''}
+    <div class="step-summary">
+      <span class="pill ok">${c.ok} proved</span>${c.help ? `<span class="pill help">${c.help} with help</span>` : ''}
+      <span class="pill error">${c.fail} not proved</span><span class="pill unknown">${c.none} not formalised</span>
+      <span class="muted">${fmtDate(run.at)}</span>
+    </div>
+    ${run.answerReadable ? `<p class="muted">Your final answer, as Lean read it: <strong>${esc(run.answerReadable)}</strong></p>` : ''}
+    ${rows}
+    ${loose.map((f) => `<p class="lean-finding">${esc(f.text)}${f.message ? `<details class="parsed"><summary>Lean's message</summary><pre>${esc(f.message)}</pre></details>` : ''}</p>`).join('')}
+    ${run.source ? `<details class="lean-code"><summary>The Lean file</summary><pre>${esc(run.source)}</pre></details>` : ''}
+    <p class="muted lean-versions">${run.leanVersion ? `Lean ${esc(run.leanVersion)}` : ''}${run.mathlibRev ? ` · Mathlib ${esc(String(run.mathlibRev).slice(0, 12))}` : ''}</p>
+  </div>`
+}
+
+function leanHelpHtml() {
+  return `<details class="lean-help"><summary>What Lean checks</summary><ul>
+    <li>Lean checks the formal skeleton of your answer: each formula step is translated into Lean and has to be proved from the steps before it. Your explanations in words are not checked by Lean; the grader reads them.</li>
+    <li><strong>✓ Proved</strong> means Lean proved that step of the formal version. The statement you approved is what makes this meaningful, so read it carefully before approving.</li>
+    <li><strong>✗ Not proved</strong> means Lean could not prove the step from what came before: often a lost solution, a missing condition (dividing by something that can be zero, squaring both sides) or a missing case.</li>
+    <li><strong>? Not formalised</strong> means the step was only words, a picture, or too far for the standard tactics. It is not marked wrong.</li>
+    <li><strong>✓ Proved with help</strong> means the step is right, but Lean needed a stronger tactic than your written reasoning. It is shown apart from your own ✓.</li>
+    <li>Lean and Mathlib are strong on algebra, inequalities, number theory, sequences and series, and basic real analysis (limits, derivatives, integrals). They are weak on synthetic geometry and on word problems that need modelling; for those the Lean tab says the task is not suitable rather than giving a false ✗.</li>
+    <li>Each formalisation and each check counts as one grading in the daily allowance.</li>
+  </ul></details>`
+}
+
+function bindLean() {
+  $('#tab-lean').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lean]')
+    if (!b || !state.current) return
+    const partId = b.closest('.lean-target')?.dataset.part || null
+    const key = partId || 'task'
+    const x = leanTarget(partId)
+    const act = b.dataset.lean
+    if (act === 'statement') leanDo(partId, 'statement')
+    else if (act === 'approve') leanDo(partId, 'approve', { statement: x?.obj?.lean?.statement })
+    else if (act === 'run') leanDo(partId, 'run')
+    else if (act === 'change') {
+      leanUi.feedback[key] = ''
+      renderLean()
+      $(`#lean-fb-${key}`)?.focus()
+    } else if (act === 'cancel') {
+      leanUi.feedback[key] = null
+      renderLean()
+    } else if (act === 'restatement') leanDo(partId, 'statement', { feedback: leanUi.feedback[key] || '' })
+  })
+  $('#tab-lean').addEventListener('input', (e) => {
+    if (e.target.dataset.fb) leanUi.feedback[e.target.dataset.fb] = e.target.value
+  })
+}
+
 // ---------------------------------------------------------------- grading
 function renderGrade(entry) {
   const host = $('#tab-grade')
@@ -2660,8 +2931,9 @@ function setTab(name) {
     b.setAttribute('aria-selected', String(on))
     b.tabIndex = on ? 0 : -1
   })
-  for (const t of ['steps', 'grade', 'history', 'versions']) $('#tab-' + t).classList.toggle('hidden', t !== name)
+  for (const t of ['steps', 'grade', 'lean', 'history', 'versions']) $('#tab-' + t).classList.toggle('hidden', t !== name)
   if (name === 'versions') loadVersions()
+  if (name === 'lean') openLean()
 }
 
 // ---------------------------------------------------------------- version history (B2, versions.js)
@@ -3877,10 +4149,11 @@ function bind() {
   }
   $('#check-btn').onclick = () => runCheck()
   $('#grade-btn').onclick = runGrade
+  bindLean()
   document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)))
   // the tabs as a tab list: arrow keys move between them, Home and End go to the ends
   $('.tabs').addEventListener('keydown', (e) => {
-    const tabs = [...document.querySelectorAll('.tabs button')]
+    const tabs = [...document.querySelectorAll('.tabs button')].filter((b) => !b.classList.contains('hidden'))
     const i = tabs.indexOf(document.activeElement)
     if (i < 0) return
     const j = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i - 1 + tabs.length) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1
@@ -3958,6 +4231,7 @@ async function init() {
   } catch {}
   if (!auth.token()) auth.store(null)
   state.config = await api('GET', '/api/config')
+  $('#tabbtn-lean').classList.toggle('hidden', !state.config.canLean)
   const cloud = Boolean(state.config.googleClientId)
   state.signedIn = Boolean(state.config.user)
   // cloud version without a sign-in: the notebook lives in this browser

@@ -226,11 +226,13 @@
       <div class="tabs" role="tablist" aria-label="Checks, grading and history">
         <button type="button" data-tab="steps" class="active" role="tab" id="tabbtn-steps" aria-controls="tab-steps" aria-selected="true">Steps</button>
         <button type="button" data-tab="grade" role="tab" id="tabbtn-grade" aria-controls="tab-grade" aria-selected="false" tabindex="-1">Grade</button>
+        <button type="button" data-tab="lean" role="tab" id="tabbtn-lean" aria-controls="tab-lean" aria-selected="false" tabindex="-1" class="hidden" title="Verify the steps with the Lean proof assistant">Lean</button>
         <button type="button" data-tab="history" role="tab" id="tabbtn-history" aria-controls="tab-history" aria-selected="false" tabindex="-1">History</button>
         <button type="button" data-tab="versions" role="tab" id="tabbtn-versions" aria-controls="tab-versions" aria-selected="false" tabindex="-1" title="Saved versions of this task: see what changed and restore one">Versions</button>
       </div>
       <div class="tab-body" id="tab-steps" role="tabpanel" aria-labelledby="tabbtn-steps" tabindex="0"><p class="muted">Run “Check steps” to verify each formula against the previous one.</p></div>
       <div class="tab-body hidden" id="tab-grade" role="tabpanel" aria-labelledby="tabbtn-grade" tabindex="0"><p class="muted">No grading yet.</p></div>
+      <div class="tab-body hidden" id="tab-lean" role="tabpanel" aria-labelledby="tabbtn-lean" tabindex="0"></div>
       <div class="tab-body hidden" id="tab-history" role="tabpanel" aria-labelledby="tabbtn-history" tabindex="0"><p class="muted">No gradings yet.</p></div>
       <div class="tab-body hidden" id="tab-versions" role="tabpanel" aria-labelledby="tabbtn-versions" tabindex="0"></div>
     </aside>
