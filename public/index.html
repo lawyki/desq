@@ -192,7 +192,8 @@
         </details>
 
         <section class="block answer-block" id="answer-block">
-          <div class="block-head"><h2>Answer</h2><span class="hint">Ctrl+E opens a formula. Write one step per formula so each step can be checked.</span></div>
+          <div class="block-head"><h2>Answer</h2><span class="hint">Ctrl+E opens a formula. Write one step per formula so each step can be checked.</span>
+            <button type="button" class="btn ghost small fs-toggle" id="formula-btn" aria-controls="formula-panel" aria-expanded="false" aria-keyshortcuts="F" title="The formulas the exam tables allow (F)">Formula sheet</button></div>
           <div id="answer-host" class="editor-host answer"></div>
         </section>
 
@@ -231,6 +232,15 @@
       <div class="drive-pick hidden" id="drive-pick"><button class="btn primary" id="drive-pick-here">Make the Desq folder here</button></div>
     </div>
   </div>
+  <aside class="formula-panel hidden" id="formula-panel" aria-labelledby="fs-title">
+    <div class="fs-head">
+      <h2 id="fs-title">Formula sheet</h2>
+      <button type="button" class="btn ghost" id="fs-close" aria-label="Close the formula sheet">✕</button>
+    </div>
+    <input id="fs-search" class="search" type="search" placeholder="Search, e.g. derivative or sinilause" aria-label="Search formulas, in English or Finnish" autocomplete="off" />
+    <p class="fs-help">Click a formula to copy it, then paste it into an answer.</p>
+    <div id="fs-body" class="fs-body"></div>
+  </aside>
   <div id="topbar" class="topbar"></div>
   <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="app.js"></script>

@@ -4,6 +4,7 @@ import { createPalette, modKey } from './palette.js'
 import * as Versions from './versions.js'
 import * as Search from './search.js'
 import * as Progress from './progress.js'
+import * as Formulas from './formulas.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -616,6 +617,7 @@ function setSpace(space, { keepFilter = false } = {}) {
   try {
     localStorage.setItem('desq-space', space)
   } catch {}
+  if (formulasOpen()) renderFormulas()
 }
 
 function initialSpace() {
@@ -1989,6 +1991,7 @@ function setLang(lang) {
     localStorage.setItem('desq-lang', state.lang)
   } catch {}
   renderLang()
+  if (formulasOpen()) renderFormulas()
 }
 
 // ---------------------------------------------------------------- steps
@@ -2873,6 +2876,168 @@ async function openTaskAnywhere(id) {
 }
 
 // what the palette offers right now: actions that can run in this state, then every task and set
+// ---------------------------------------------------------------- formula sheet (B6)
+// A drawer with the formulas the exam tables allow (public/formulas.js), closed by default, searchable in English
+// and Finnish. The images come rendered from /formula-sheet.json (built once); a click copies a formula.
+const formulaUi = { svgs: null, loading: null, urls: new Map(), builtFor: '', open: new Set(), returnFocus: null }
+try {
+  formulaUi.open = new Set(JSON.parse(localStorage.getItem('desq-formula-open') || '[]'))
+} catch {}
+const formulasOpen = () => !$('#formula-panel').classList.contains('hidden')
+
+function toggleFormulas(show = !formulasOpen()) {
+  if (show === formulasOpen()) {
+    if (show) $('#fs-search').focus()
+    return
+  }
+  $('#formula-panel').classList.toggle('hidden', !show)
+  $('#formula-btn').setAttribute('aria-expanded', String(show))
+  if (show) {
+    formulaUi.returnFocus = document.activeElement
+    renderFormulas()
+    $('#fs-search').focus()
+    loadFormulaSvgs()
+  } else {
+    const back = formulaUi.returnFocus
+    formulaUi.returnFocus = null
+    if (back && back !== document.body && document.contains(back)) back.focus?.()
+  }
+}
+
+function loadFormulaSvgs() {
+  formulaUi.loading ||= fetch(`${BASE}/formula-sheet.json`)
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then((svgs) => {
+      // without the file each image comes from /math.svg instead
+      formulaUi.svgs = svgs && typeof svgs === 'object' ? svgs : {}
+      formulaUi.builtFor = ''
+      if (formulasOpen()) renderFormulas()
+    })
+  return formulaUi.loading
+}
+
+function formulaSrc(tex) {
+  const svg = formulaUi.svgs?.[tex]
+  if (!svg) return `${BASE}/math.svg?latex=${encodeURIComponent(tex)}`
+  if (!formulaUi.urls.has(tex)) formulaUi.urls.set(tex, URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })))
+  return formulaUi.urls.get(tex)
+}
+
+function renderFormulas() {
+  const body = $('#fs-body')
+  if (!formulaUi.svgs) {
+    body.innerHTML = '<div class="skeleton-list" aria-hidden="true"><div></div><div></div><div></div><div></div><div></div></div>'
+    return
+  }
+  const key = `${state.space}|${state.lang}`
+  if (formulaUi.builtFor !== key) {
+    const fi = state.lang === 'fi'
+    const name = (o) => (fi ? o.fi : o.en)
+    const other = (o) => (fi ? o.en : o.fi)
+    const groupName = { math: fi ? 'Matematiikka' : 'Mathematics', physics: fi ? 'Fysiikka' : 'Physics' }
+    let group = ''
+    let html = ''
+    for (const sec of Formulas.orderedSections(state.space)) {
+      if (sec.space !== group) {
+        group = sec.space
+        html += `<h3 class="fs-group">${groupName[group]}</h3>`
+      }
+      html += `<details class="fs-sec" data-sec="${sec.id}"${formulaUi.open.has(sec.id) ? ' open' : ''}><summary><span>${esc(name(sec))}</span><span class="fs-count">${sec.items.length}</span></summary><ul class="fs-list">`
+      html += sec.items
+        .map(
+          (it, i) =>
+            `<li data-i="${i}"><button type="button" class="fs-item" data-tex="${esc(it.tex)}" title="Copy"><span class="fs-name">${esc(name(it))}</span><span class="fs-alt" lang="${fi ? 'en' : 'fi'}">${esc(other(it))}</span><img alt="${esc(it.tex)}" src="${formulaSrc(it.tex)}" loading="lazy" decoding="async">${it.note ? `<span class="fs-note">${esc(fi ? it.note[1] : it.note[0])}</span>` : ''}<span class="sr-only">Copy</span></button></li>`,
+        )
+        .join('')
+      html += '</ul></details>'
+    }
+    body.innerHTML = html + '<p class="fs-empty hidden" id="fs-empty" role="status"></p>'
+    formulaUi.builtFor = key
+  }
+  filterFormulas()
+}
+
+function filterFormulas() {
+  const body = $('#fs-body')
+  if (!body.querySelector('.fs-sec')) return
+  const q = $('#fs-search').value.trim()
+  let shown = 0
+  for (const det of body.querySelectorAll('.fs-sec')) {
+    const sec = Formulas.SECTIONS.find((s) => s.id === det.dataset.sec)
+    let n = 0
+    for (const li of det.querySelectorAll('li')) {
+      const ok = Formulas.matchItem(sec.items[li.dataset.i], sec, q)
+      li.classList.toggle('hidden', !ok)
+      if (ok) n++
+    }
+    det.classList.toggle('hidden', !n)
+    det.querySelector('.fs-count').textContent = q ? `${n} of ${sec.items.length}` : String(sec.items.length)
+    // while searching every section with a match is open; afterwards the ones the student opened
+    det.open = q ? n > 0 : formulaUi.open.has(sec.id)
+    shown += n
+  }
+  for (const h of body.querySelectorAll('.fs-group')) {
+    let any = false
+    for (let el = h.nextElementSibling; el && !el.classList.contains('fs-group'); el = el.nextElementSibling) {
+      if (el.classList.contains('fs-sec') && !el.classList.contains('hidden')) any = true
+    }
+    h.classList.toggle('hidden', !any)
+  }
+  const empty = $('#fs-empty')
+  empty.classList.toggle('hidden', shown > 0)
+  empty.textContent = shown ? '' : `No formula matches “${q}”. Try another word, in English or Finnish.`
+}
+
+async function copyFormula(tex) {
+  try {
+    if (window.ClipboardItem && navigator.clipboard?.write) {
+      // plain text (LaTeX) for a formula box, HTML (the formula image) for the answer itself
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([tex], { type: 'text/plain' }), 'text/html': new Blob([mathImg(tex)], { type: 'text/html' }) })])
+    } else {
+      await navigator.clipboard.writeText(tex)
+    }
+    toast(`Formula copied. Paste it into the answer with ${modKey()}+V.`)
+  } catch {
+    toast('Could not copy: the browser did not allow it.')
+  }
+}
+
+function bindFormulas() {
+  $('#formula-btn').onclick = () => toggleFormulas()
+  $('#fs-close').onclick = () => toggleFormulas(false)
+  $('#fs-search').oninput = filterFormulas
+  $('#fs-body').onclick = (e) => {
+    const b = e.target.closest('.fs-item')
+    if (b) copyFormula(b.dataset.tex)
+  }
+  // remember which sections the student keeps open (not the ones a search opened)
+  $('#fs-body').addEventListener(
+    'toggle',
+    (e) => {
+      const det = e.target
+      if (!det.classList?.contains('fs-sec') || $('#fs-search').value.trim()) return
+      if (det.open) formulaUi.open.add(det.dataset.sec)
+      else formulaUi.open.delete(det.dataset.sec)
+      try {
+        localStorage.setItem('desq-formula-open', JSON.stringify([...formulaUi.open]))
+      } catch {}
+    },
+    true,
+  )
+  $('#formula-panel').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    e.preventDefault()
+    e.stopPropagation()
+    const input = $('#fs-search')
+    if (input.value) {
+      input.value = ''
+      filterFormulas()
+      input.focus()
+    } else toggleFormulas(false)
+  })
+}
+
 function paletteCommands() {
   const cmds = []
   const act = (label, run, extra = {}) => cmds.push({ group: 'Actions', label, run, ...extra })
@@ -2918,6 +3083,7 @@ function paletteCommands() {
   act('Progress', () => openProgress(), { words: 'progress statistics stats average trend course issues' })
   act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
   act('Search in content', () => openSearch(''), { keys: '/', words: 'find statement answer guidelines filter course score' })
+  act(formulasOpen() ? 'Close the formula sheet' : 'Formula sheet', () => toggleFormulas(), { keys: 'F', words: 'formulas maol table tables taulukko taulukot kaava kaavat constants vakiot' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
 
   const setTitle = (id) => state.sets.find((s) => s.id === id)?.title || ''
@@ -2939,6 +3105,7 @@ function shortcutList() {
     [`${m}+K`, 'Command palette: open a task or set, or run a command'],
     ['?', 'This list'],
     ['/', 'Search in statements, answers and guidelines'],
+    ['F', 'Open or close the formula sheet'],
     ['Ctrl+E', 'New formula in the editor'],
     [`${m}+S`, 'Save now (Desq also saves by itself)'],
     ['J / Ctrl+→', 'Next task in the set'],
@@ -2970,6 +3137,9 @@ function bindPalette() {
       } else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement) && !palette.isOpen()) {
         e.preventDefault()
         openSearch(state.query)
+      } else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement) && !palette.isOpen()) {
+        e.preventDefault()
+        toggleFormulas()
       }
     },
     true,
@@ -2979,6 +3149,7 @@ function bindPalette() {
 function bind() {
   bindExam()
   bindPalette()
+  bindFormulas()
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()

@@ -17,4 +17,19 @@ fs.copyFileSync(
 fs.cpSync(path.dirname(require.resolve('@digabi/mathquill/build/mathquill.css')), path.join(OUT, 'mathquill'), {
   recursive: true,
 })
-console.log('cloud assets ready in', path.relative(ROOT, OUT))
+// the formula sheet (B6): every formula rendered once here, with the editor's own MathJax setup, so the panel opens
+// at once instead of asking the container for each image; if this fails the panel falls back to /math.svg
+;(async () => {
+  try {
+    const { allTex } = await import('../public/formulas.js')
+    const { latexToSvg } = require('rich-text-editor/server/mathSvg.js')
+    const svgs = {}
+    for (const tex of allTex()) svgs[tex] = await new Promise((resolve) => latexToSvg(tex, resolve))
+    fs.writeFileSync(path.join(OUT, 'formula-sheet.json'), JSON.stringify(svgs))
+    console.log('formula sheet:', Object.keys(svgs).length, 'formulas')
+  } catch (e) {
+    console.warn('formula sheet not rendered:', e.message)
+  }
+  console.log('cloud assets ready in', path.relative(ROOT, OUT))
+  process.exit(0)
+})()

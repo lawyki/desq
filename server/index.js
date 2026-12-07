@@ -62,6 +62,23 @@ app.get('/vendor/rich-text-editor-bundle.js', (req, res) =>
 app.use('/mathquill', express.static(path.dirname(require.resolve('@digabi/mathquill/build/mathquill.css'))))
 app.use('/images', express.static(IMG_DIR, { maxAge: '365d', immutable: true }))
 
+// the formula sheet (B6): every formula rendered once, on the first request (the cloud renders it at build time)
+let formulaSheet = null
+app.get('/formula-sheet.json', async (req, res) => {
+  formulaSheet ||= (async () => {
+    const { allTex } = await import('../public/formulas.js')
+    const svgs = {}
+    for (const tex of allTex()) svgs[tex] = await new Promise((resolve) => latexToSvg(tex, resolve))
+    return JSON.stringify(svgs)
+  })()
+  try {
+    res.type('json').set('Cache-Control', 'public, max-age=3600').send(await formulaSheet)
+  } catch (e) {
+    formulaSheet = null
+    res.status(500).json({ error: String(e.message || e) })
+  }
+})
+
 // ---------- math rendering (same MathJax setup as the exam), cached in memory
 const svgCache = new Map()
 const SVG_CACHE_MAX = 5000
