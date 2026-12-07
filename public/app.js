@@ -3,6 +3,7 @@ import * as Sets from './sets.js'
 import { createPalette, modKey } from './palette.js'
 import * as Versions from './versions.js'
 import * as Search from './search.js'
+import * as Progress from './progress.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -254,6 +255,8 @@ const remoteStore = {
   restoreTask: (id) => api('POST', `/api/trash/tasks/${id}/restore`),
   restoreSet: (id) => api('POST', `/api/trash/sets/${id}/restore`),
   searchIndex: () => api('GET', '/api/search-index'),
+  progressData: () => api('GET', '/api/progress-data'),
+  progressTopics: (lang) => api('POST', '/api/progress/topics', { lang }),
   async pasteImage(file) {
     const headers = { 'Content-Type': file.type }
     if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
@@ -424,6 +427,8 @@ const browserStore = {
     return t
   },
   searchIndex: async () => (await idb.all('tasks')).map(Search.searchDoc),
+  progressData: async () => (await idb.all('tasks')).map(Progress.progressDoc),
+  progressTopics: null, // grouping by topic needs Claude: signed-in notebooks only
   async listTrash() {
     const newest = (a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || '')
     const tasks = (await idb.all('trash')).map((t) => ({ id: t.id, title: t.title || 'Untitled', subject: t.subject || '', setId: t.setId, deletedAt: t.deletedAt || t.updatedAt || '' }))
@@ -963,7 +968,9 @@ function showView(name) {
   $('#trash-view').classList.toggle('hidden', name !== 'trash')
   $('#search-view').classList.toggle('hidden', name !== 'search')
   $('#review-view').classList.toggle('hidden', name !== 'review')
+  $('#progress-view').classList.toggle('hidden', name !== 'progress')
   if (name !== 'set') state.setView = null
+  state.progressView = name === 'progress'
   state.trashView = name === 'trash'
   state.searchView = name === 'search'
   state.reviewView = name === 'review'
@@ -2481,6 +2488,137 @@ async function duplicateTask() {
   })
 }
 
+// ---------------------------------------------------------------- the progress page (B5, progress.js)
+const progressUi = { token: 0 }
+async function openProgress() {
+  await flushSave()
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView('progress')
+  if (location.hash !== '#progress') location.hash = 'progress'
+  renderList()
+  $('#main').scrollTop = 0
+  if (isPhone()) setSidebar(false)
+  await renderProgress()
+}
+const pctText = (v) => (v == null ? '·' : `${v}%`)
+const pctClass = (v) => (v == null ? '' : v >= 75 ? 'good' : v >= 45 ? 'mid' : 'low')
+// the larger sparkline: one bar per grading (the last 60), the average of the last five as a line
+function trendSvg(trend) {
+  const pts = trend.slice(-60)
+  if (pts.length < 2) return '<p class="muted">The trend shows once there are two gradings.</p>'
+  const W = 600
+  const H = 150
+  const bw = W / pts.length
+  const y = (pct) => H - (H - 10) * (pct / 100)
+  const roll = pts.map((_, i) => {
+    const w = pts.slice(Math.max(0, i - 4), i + 1)
+    return w.reduce((a, p) => a + p.pct, 0) / w.length
+  })
+  const bars = pts
+    .map((p, i) => `<rect class="${pctClass(p.pct)}" x="${(i * bw + bw * 0.15).toFixed(1)}" y="${y(p.pct).toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${(H - y(p.pct)).toFixed(1)}" rx="2"><title>${esc(p.title)} · ${p.pct}% · ${esc(fmtDate(p.at))}</title></rect>`)
+    .join('')
+  const line = roll.map((v, i) => `${(i * bw + bw / 2).toFixed(1)},${y(v).toFixed(1)}`).join(' ')
+  const label = `Trend of the last ${pts.length} gradings, ${fmtDate(pts[0].at)} to ${fmtDate(pts.at(-1).at)}: the average of five went from ${Math.round(roll[4] ?? roll.at(-1))}% to ${Math.round(roll.at(-1))}%`
+  return `<figure class="trend"><svg viewBox="0 0 ${W} ${H + 2}" role="img" aria-label="${esc(label)}" preserveAspectRatio="none">
+      <line class="grid" x1="0" x2="${W}" y1="${y(50)}" y2="${y(50)}" /><line class="grid" x1="0" x2="${W}" y1="${y(100)}" y2="${y(100)}" />
+      ${bars}<polyline class="roll" points="${line}" /></svg>
+    <figcaption class="muted small"><span>${esc(fmtDate(pts[0].at))}</span><span>bars: each grading · line: average of the last five · grid: 50% and 100%</span><span>${esc(fmtDate(pts.at(-1).at))}</span></figcaption></figure>`
+}
+const miniSpark = (trend) =>
+  trend.length
+    ? `<span class="pg-spark" aria-hidden="true">${trend
+        .slice(-16)
+        .map((p) => `<i class="${pctClass(p.pct)}" style="height:${Math.max(8, p.pct)}%"></i>`)
+        .join('')}</span>`
+    : ''
+function statLine(x) {
+  const parts = [`<span class="pg-done">${x.done}/${x.total} done</span>`, `<span class="pg-avg ${pctClass(x.avg)}" title="Average">${pctText(x.avg)}</span>`]
+  if (x.scoredCount) parts.push(`<span class="muted small" title="Scored average: official scores only">scored ${pctText(x.scoredAvg)}</span>`)
+  if (x.purpleCount) parts.push(`<span class="pg-purple small" title="University-level sets">purple ${pctText(x.purpleAvg)}</span>`)
+  return parts.join('')
+}
+async function renderProgress() {
+  const host = $('#progress-body')
+  const token = ++progressUi.token
+  host.innerHTML = '<div class="skeleton-list" aria-label="Loading"><div></div><div></div><div></div></div>'
+  let docs
+  try {
+    docs = await store.progressData()
+  } catch (e) {
+    host.innerHTML = `<div class="error-box">${esc(e.message)}</div>`
+    return
+  }
+  if (token !== progressUi.token || !state.progressView) return
+  const m = Progress.progressModel(docs, state.sets)
+  const o = m.overall
+  if (!o.total) {
+    host.innerHTML = '<div class="empty-note"><p>No tasks yet.</p><p class="muted">Write and grade a few tasks; their scores, the trend and the most frequent issues show here.</p></div>'
+    return
+  }
+  const card = (label, value, sub = '', cls = '') => `<div class="pg-card ${cls}"><div class="pg-label">${label}</div><div class="pg-value">${value}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div>`
+  const cards = [
+    card('Tasks done', `${o.done}/${o.total}`, 'graded at least once'),
+    card('Average', pctText(o.avg), 'official or latest grade', pctClass(o.avg)),
+    card('Scored average', pctText(o.scoredAvg), o.scoredCount ? `${plural(o.scoredCount, 'official score', 'official scores')}` : 'no official scores yet', pctClass(o.scoredAvg)),
+    card('Drill average', pctText(o.drillAvg), 'latest grading of drill tasks', pctClass(o.drillAvg)),
+    o.purpleCount ? card('Purple', pctText(o.purpleAvg), `${o.purpleDone}/${o.purpleCount} done in university-level sets`, 'purple') : '',
+  ].join('')
+  const groups = m.groups
+    .map(
+      (g) => `<div class="pg-course"><div class="pg-row pg-head"><span class="pg-name">${esc(g.course)}</span>${statLine(g)}${miniSpark(g.trend)}</div>
+        ${g.sets.length ? `<ul class="pg-sets">${g.sets
+          .map((s) => `<li class="pg-row${s.tier === 'purple' ? ' purple' : ''}"><a href="#set=${esc(s.id)}" data-set="${esc(s.id)}" class="pg-name">${esc(s.title)}</a>${
+            s.hidden ? '<span class="muted small">exam not submitted: scores hidden</span>' : statLine(s) + miniSpark(s.trend)
+          }</li>`)
+          .join('')}</ul>` : ''}</div>`,
+    )
+    .join('')
+  host.innerHTML = `<section class="pg-cards">${cards}</section>
+    <section><h2 class="pg-h">Trend</h2>${trendSvg(o.trend)}</section>
+    <section><h2 class="pg-h">Most frequent issues</h2><div id="pg-issues">${issuesByType(m)}</div></section>
+    <section><h2 class="pg-h">By course and set</h2>${groups}</section>`
+  if (m.issues.length && store.progressTopics && state.config?.canGroupTopics) loadTopics(m, token)
+}
+const taskLinks = (ids) =>
+  ids
+    .slice(0, 3)
+    .map((id) => {
+      const t = rowOf(id)
+      return t ? `<a href="#${esc(id)}" data-task="${esc(id)}">${esc(t.title || 'Untitled task')}</a>` : ''
+    })
+    .filter(Boolean)
+    .join(', ')
+function issuesByType(m) {
+  if (!m.byType.length) return '<p class="muted">No issues in the latest gradings. Well done.</p>'
+  return `<ol class="pg-issues">${m.byType
+    .map((k) => `<li><span class="pg-topic">${esc(k.label)}</span> <span class="muted small">${[k.major ? `${k.major} major` : '', k.minor ? `${k.minor} minor` : ''].filter(Boolean).join(', ')} · in ${plural(k.tasks.length, 'task', 'tasks')}</span><div class="small">${taskLinks(k.tasks)}</div></li>`)
+    .join('')}</ol><p class="muted small">Grouped by the kind of mistake in each task's latest grading.</p>`
+}
+async function loadTopics(m, token) {
+  const host = $('#pg-issues')
+  const note = document.createElement('p')
+  note.className = 'muted small'
+  note.textContent = 'Grouping the graders’ comments by topic…'
+  host.prepend(note)
+  try {
+    const r = await store.progressTopics(state.lang)
+    if (token !== progressUi.token || !state.progressView) return
+    if (!r.topics?.length) {
+      note.remove()
+      return
+    }
+    host.innerHTML = `<ol class="pg-issues">${r.topics
+      .map((t) => `<li><span class="pg-topic">${esc(t.topic)}</span> <span class="muted small">${plural(t.count, 'comment', 'comments')} · in ${plural(t.tasks.length, 'task', 'tasks')}</span><div class="small">${esc(t.advice)}</div><div class="small">${taskLinks(t.tasks)}</div></li>`)
+      .join('')}</ol><p class="muted small">The comments in each task's latest grading, grouped by topic by Claude${r.at ? ` (${esc(fmtDate(r.at))})` : ''}. Grouped again when the comments change.</p>`
+  } catch (e) {
+    if (token !== progressUi.token) return
+    note.textContent = e.code === 'limit' ? 'Grouping by topic: the daily limit is reached, so the issues are grouped by kind.' : 'Could not group the comments by topic, so they are grouped by kind.'
+  }
+}
+
 // ---------------------------------------------------------------- search across content (B3, search.js)
 // The text of every task (an index from the server, or from IndexedDB) stays here until a task changes; matching,
 // filters and snippets happen in the browser, so typing gives results at once.
@@ -2777,6 +2915,7 @@ function paletteCommands() {
   if (t) act('Try again with an empty answer', () => tryAgain(t.id), { words: 'retry practise practice copy fresh review' })
   if (t) act('Duplicate this task', () => duplicateTask(), { words: 'copy clone' })
   act('Review: tasks to practise again', () => openReview(), { words: 'review practise practice queue spaced repetition retry' })
+  act('Progress', () => openProgress(), { words: 'progress statistics stats average trend course issues' })
   act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
   act('Search in content', () => openSearch(''), { keys: '/', words: 'find statement answer guidelines filter course score' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
@@ -3034,6 +3173,13 @@ function bind() {
     })
   }
   $('#duplicate-task').onclick = () => duplicateTask()
+  $('#progress-body').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-task], a[data-set]')
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
+    e.preventDefault()
+    if (a.dataset.task) openTaskAnywhere(a.dataset.task)
+    else openSetAnywhere(a.dataset.set)
+  })
   $('#review-list').onclick = (e) => {
     const b = e.target.closest('button[data-try], button[data-open], a[data-id]')
     if (!b || e.metaKey || e.ctrlKey || e.shiftKey) return
@@ -3136,6 +3282,10 @@ async function followHash() {
     if (!state.reviewView) openReview()
     return
   }
+  if (id === 'progress') {
+    if (!state.progressView) openProgress()
+    return
+  }
   const known = () => (id.startsWith('set=') ? state.sets.some((s) => s.id === id.slice(4)) : state.tasks.some((t) => t.id === id))
   // a task or set made elsewhere (another tab, the Drive sync) since the list was loaded
   if (id && !known()) await loadTasks()
@@ -3144,7 +3294,7 @@ async function followHash() {
     if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
     if (state.current?.id !== id && known()) openTask(id)
-  } else if (state.current || state.setView || state.trashView || state.searchView || state.reviewView) closeTask()
+  } else if (state.current || state.setView || state.trashView || state.searchView || state.reviewView || state.progressView) closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)

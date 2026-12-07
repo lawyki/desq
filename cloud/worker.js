@@ -16,6 +16,8 @@ import * as DriveToken from './drivetoken.mjs'
 import { driveClient, syncPass } from '../public/drivesync.js'
 import { FIELDS as VERSION_FIELDS, KEY_RE, keyToIso, planSave, pruneKeys } from '../public/versions.js'
 import { searchDoc } from '../public/search.js'
+import { progressDoc, progressModel, topicItems } from '../public/progress.js'
+import { groupIssues, topicsKey } from '../server/topics.mjs'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -198,6 +200,23 @@ async function writeTask(env, task) {
     httpMetadata: { contentType: 'application/json' },
     customMetadata: meta.length < 1900 ? { summary: meta } : {},
   })
+}
+
+// every task, read 25 at a time (search index, progress page)
+async function readAllTasks(env) {
+  const keys = []
+  let cursor
+  do {
+    const page = await env.DATA.list({ prefix: 'tasks/', cursor })
+    keys.push(...page.objects.map((o) => o.key))
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+  const out = []
+  for (let i = 0; i < keys.length; i += 25) {
+    const batch = await Promise.all(keys.slice(i, i + 25).map(async (k) => (await env.DATA.get(k))?.json().catch(() => null)))
+    for (const t of batch) if (t?.id) out.push(t)
+  }
+  return out
 }
 
 // ---------------------------------------------------------------- the trash: trash/<taskId>.json, trash/sets/<setId>.json
@@ -957,21 +976,29 @@ async function handleData(path, request, env) {
 
   // everything, for copying to a folder (extras/sync-from-cloud.js) and for the Drive sync;
   // trash lists the ids of deleted tasks (trash/<id>.json), so the sync can tell "deleted" from "missing"
-  // the text of every task for searching (B3, public/search.js): read in batches, the app keeps it until a task changes
-  if (path === '/api/search-index' && method === 'GET') {
-    const keys = []
-    let cursor
-    do {
-      const page = await env.DATA.list({ prefix: 'tasks/', cursor })
-      keys.push(...page.objects.map((o) => o.key))
-      cursor = page.truncated ? page.cursor : undefined
-    } while (cursor)
-    const docs = []
-    for (let i = 0; i < keys.length; i += 25) {
-      const batch = await Promise.all(keys.slice(i, i + 25).map(async (k) => (await env.DATA.get(k))?.json().catch(() => null)))
-      for (const t of batch) if (t?.id) docs.push(searchDoc(t))
-    }
-    return json(docs)
+  // the text of every task for searching (B3, public/search.js): the app keeps it until a task changes
+  if (path === '/api/search-index' && method === 'GET') return json((await readAllTasks(env)).map(searchDoc))
+
+  // the progress page (B5, public/progress.js): scores and the graders' issues of every task
+  if (path === '/api/progress-data' && method === 'GET') return json((await readAllTasks(env)).map(progressDoc))
+  // the graders' comments grouped by topic: one Claude call, kept until the comments change
+  if (path === '/api/progress/topics' && method === 'POST') {
+    const body = await request.json().catch(() => ({}))
+    const lang = body.lang === 'fi' ? 'fi' : 'en'
+    const model = progressModel((await readAllTasks(env)).map(progressDoc), await listSets(env))
+    const items = topicItems(model.issues)
+    if (!items.length) return json({ topics: [], at: null })
+    const key = await topicsKey(items, lang)
+    const cacheKey = `meta/progress-topics-${lang}.json`
+    const cached = await (await env.DATA.get(cacheKey))?.json().catch(() => null)
+    if (cached?.key === key) return json({ topics: cached.topics, at: cached.at, cached: true })
+    const apiKey = env.ANTHROPIC_API_KEY || (env.DEV_ANTHROPIC_URL ? 'dev' : '')
+    if (!apiKey) return json({ error: 'Grouping by topic needs the Claude API.', code: 'off' }, 501)
+    if (!(await underDailyLimit(env, 'topics', Number(env.GUEST_TOPICS_PER_DAY || 5)))) return json({ error: 'Daily limit for grouping the comments reached.', code: 'limit' }, 429)
+    const topics = await groupIssues(items, { lang, apiKey, model: env.CLAUDE_MODEL, baseUrl: env.DEV_ANTHROPIC_URL })
+    const at = new Date().toISOString()
+    await env.DATA.put(cacheKey, JSON.stringify({ key, topics, at }))
+    return json({ topics, at })
   }
 
   if (path === '/api/export' && method === 'GET') {
@@ -1195,6 +1222,7 @@ export default {
         user: email,
         isOwner,
         canTranslate: isOwner && Boolean(env.ANTHROPIC_API_KEY),
+        canGroupTopics: Boolean(env.ANTHROPIC_API_KEY || env.DEV_ANTHROPIC_URL),
         signedInWith: who.via,
         // Drive sync with no tab open: set up on this server, and connected for this user
         driveOffline: DriveToken.offlineReady(env),

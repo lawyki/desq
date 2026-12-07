@@ -23,6 +23,8 @@ fs.mkdirSync(SET_DIR, { recursive: true })
 const setsLib = import('../public/sets.js')
 const versionsLib = import('../public/versions.js')
 const searchLib = import('../public/search.js')
+const progressLib = import('../public/progress.js')
+const topicsLib = import('./topics.mjs')
 
 const app = express()
 
@@ -514,6 +516,38 @@ app.get(
   }),
 )
 
+// ---------- the progress page (B5, public/progress.js) and the graders' comments grouped by topic
+const allTasks = () => fs.readdirSync(TASK_DIR).filter((f) => f.endsWith('.json')).map((f) => tryRead(f.slice(0, -5))).filter(Boolean)
+app.get(
+  '/api/progress-data',
+  route(async (req, res) => {
+    const { progressDoc } = await progressLib
+    res.json(allTasks().map(progressDoc))
+  }),
+)
+app.post(
+  '/api/progress/topics',
+  route(async (req, res) => {
+    const { progressDoc, progressModel, topicItems } = await progressLib
+    const { groupIssues, mockTopics, topicsKey } = await topicsLib
+    const lang = req.body?.lang === 'fi' ? 'fi' : 'en'
+    const items = topicItems(progressModel(allTasks().map(progressDoc), listSets()).issues)
+    if (!items.length) return res.json({ topics: [], at: null })
+    const key = await topicsKey(items, lang)
+    const file = path.join(DATA_DIR, 'meta', `progress-topics-${lang}.json`)
+    const cached = readJson(file)
+    if (cached?.key === key) return res.json({ topics: cached.topics, at: cached.at, cached: true })
+    let topics
+    if (process.env.GRADER_MOCK === '1') topics = mockTopics(items, lang)
+    else if (!process.env.ANTHROPIC_API_KEY) return res.status(501).json({ error: 'Grouping by topic needs the Claude API.', code: 'off' })
+    else topics = await groupIssues(items, { lang, apiKey: process.env.ANTHROPIC_API_KEY, model: process.env.CLAUDE_MODEL, baseUrl: process.env.ANTHROPIC_BASE_URL })
+    const at = new Date().toISOString()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ key, topics, at }, null, 2))
+    res.json({ topics, at })
+  }),
+)
+
 // ---------- everything at once: the same /api/export and /api/import as the cloud version
 app.get('/api/export', (req, res) => {
   const tasks = fs.readdirSync(TASK_DIR).filter((f) => f.endsWith('.json')).map((f) => tryRead(f.slice(0, -5))).filter(Boolean)
@@ -631,6 +665,7 @@ app.get('/api/config', (req, res) => {
   res.json({
     hasApiKey: Boolean(process.env.ANTHROPIC_API_KEY) || process.env.GRADER_MOCK === '1',
     canTranslate: Boolean(process.env.ANTHROPIC_API_KEY),
+    canGroupTopics: Boolean(process.env.ANTHROPIC_API_KEY) || process.env.GRADER_MOCK === '1',
     model: process.env.CLAUDE_MODEL || 'claude-sonnet-5-5',
   })
 })
