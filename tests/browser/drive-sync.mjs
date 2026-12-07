@@ -199,7 +199,7 @@ try {
   const subNames = drive.children(st.folderId).map((f) => f.name).sort()
   ok('subfolders made', JSON.stringify(subNames) === JSON.stringify(['Inbox', 'Mathematics', 'Other', 'Physics', 'Trash', 'data', 'images']), subNames.join())
   const line = (await sidebar()).split('\n')[0]
-  ok('sidebar: "Drive · synced HH:MM · Sync now · Open folder"', /^Drive · synced \d\d:\d\d · Sync now · Open folder$/.test(line), line)
+  ok('sidebar: "Google Drive · synced HH:MM · Sync now · Open folder"', /^Google Drive · synced \d\d:\d\d · Sync now · Open folder$/.test(line), line)
   const mathFiles = drive.children(st.subfolders.Mathematics).map((f) => f.name).sort()
   ok('one .md per task in the subject folders', mathFiles.length === 3 && drive.children(st.subfolders.Physics).length === 1 && drive.children(st.subfolders.Other).length === 1, mathFiles.join(' | '))
   ok('file names "<title> · <id>.md"', mathFiles.includes('Extreme values of a cubic · c0ffee.md'), mathFiles.join(' | '))

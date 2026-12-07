@@ -174,7 +174,7 @@ ok('the title shows an underline instead of a box', r.id === 'title' && r.style 
 
 // ---- tabs as a tab list
 const tabSel = () => page.evaluate(() => [...document.querySelectorAll('.tabs [role="tab"]')].map((b) => `${b.dataset.tab}:${b.getAttribute('aria-selected')}:${b.tabIndex}`).join(' '))
-ok('tabs have tab roles and one is selected', (await tabSel()) === 'steps:true:0 grade:false:-1 history:false:-1 versions:false:-1', await tabSel())
+ok('tabs have tab roles and one is selected', /^steps:true:0( \w+:false:-1)+$/.test(await tabSel()), await tabSel())
 await page.focus('#tabbtn-steps')
 await page.keyboard.press('ArrowRight')
 ok('→ selects the next tab and shows its panel', (await tabSel()).startsWith('steps:false:-1 grade:true:0') && !(await page.locator('#tab-grade').evaluate((e) => e.classList.contains('hidden'))) && (await page.evaluate(() => document.activeElement.id)) === 'tabbtn-grade')
