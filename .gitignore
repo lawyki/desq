@@ -6,3 +6,5 @@ desq.log
 .DS_Store
 .wrangler/
 .cloud-assets/
+tests/browser/shots/
+tests/browser/.state/

@@ -127,6 +127,7 @@ A task JSON can carry the Finnish statement itself in `promptHtmlFi` (next to th
 - `server/` Node/Express server: serves the editor, renders formulas with the exam's MathJax setup, stores tasks, calls the Claude API for grading
 - `checker/stepcheck.py` SymPy step checker (runs as a background worker)
 - `public/` the notebook UI (plain JavaScript)
+- `tests/browser/` browser tests (Playwright, with mocks for Claude, Google and the containers): `npm run test:browser` runs them all; to run one, see `tests/browser/README.md`
 
 ## Credits and licences
 

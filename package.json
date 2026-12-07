@@ -8,7 +8,8 @@
   "scripts": {
     "start": "node server/index.js",
     "test": "node --test \"test/*.test.mjs\"",
-    "test:lean": "node checker/lean-tests/run.mjs"
+    "test:lean": "node checker/lean-tests/run.mjs",
+    "test:browser": "bash tests/browser/run-all.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

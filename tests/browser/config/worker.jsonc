@@ -1,0 +1,17 @@
+// Signed in as the owner (ALLOW_PUBLIC), grader and step checker on the local server (GRADER_MOCK), Claude mocked.
+// Test values only: none of these is a real secret.
+{
+  "name": "desq-localtest",
+  "main": "../../../cloud/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "../../../.cloud-assets", "binding": "ASSETS", "run_worker_first": true },
+  "r2_buckets": [{ "binding": "DATA", "bucket_name": "desq-data-local" }],
+  "vars": {
+    "ALLOW_PUBLIC": "1",
+    "OWNER_EMAIL": "owner@example.test",
+    "GOOGLE_CLIENT_ID": "local-test-client",
+    "DEV_COMPUTE_URL": "http://127.0.0.1:5590",
+    "DEV_ANTHROPIC_URL": "http://127.0.0.1:5591"
+  }
+}
