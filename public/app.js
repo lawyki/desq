@@ -1,5 +1,6 @@
 // Desq front end. Vanilla JS around the official YTL rich-text-editor bundle.
 import * as Sets from './sets.js'
+import { createPalette, modKey } from './palette.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -2116,12 +2117,21 @@ function setTab(name) {
 
 async function newTask({ setId } = {}) {
   await flushSave()
-  const set = setId ? state.sets.find((s) => s.id === setId) : null
-  const subject = set?.subject || (state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject)
-  const t = await store.create({ title: 'Untitled task', subject, ...(set ? { setId: set.id } : {}) })
-  driveChanged()
-  await loadTasks()
-  await openTask(t.id)
+  // until the new task is open, nothing typed can land in the task that was open before
+  const main = $('#main')
+  main.inert = true
+  try {
+    const set = setId ? state.sets.find((s) => s.id === setId) : null
+    const subject = set?.subject || (state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject)
+    const t = await store.create({ title: 'Untitled task', subject, ...(set ? { setId: set.id } : {}) })
+    driveChanged()
+    await loadTasks()
+    main.inert = false
+    await openTask(t.id)
+  } finally {
+    main.inert = false
+  }
+  $('#title').focus()
   $('#title').select()
 }
 
@@ -2135,8 +2145,119 @@ function closeTask() {
   renderList()
 }
 
+// ---------------------------------------------------------------- command palette (Ctrl/Cmd+K) and shortcuts (?)
+const SPACE_NAME = { math: 'Mathematics', physics: 'Physics' }
+async function openSetAnywhere(id) {
+  const set = state.sets.find((s) => s.id === id)
+  if (set && spaceOf(set.subject) !== state.space) {
+    setSpace(spaceOf(set.subject))
+    renderList()
+  }
+  await openSetView(id)
+  if (isPhone()) setSidebar(false)
+}
+async function openTaskAnywhere(id) {
+  await openTask(id)
+  renderList()
+  if (isPhone()) setSidebar(false)
+}
+
+// what the palette offers right now: actions that can run in this state, then every task and set
+function paletteCommands() {
+  const cmds = []
+  const act = (label, run, extra = {}) => cmds.push({ group: 'Actions', label, run, ...extra })
+  const t = state.current
+  const viewSet = state.setView ? state.sets.find((s) => s.id === state.setView) : null
+  const set = viewSet || setOfCurrent()
+  act('New task', () => newTask(), { words: 'add create write' })
+  if (viewSet) act(`New task in “${viewSet.title || 'Untitled set'}”`, () => newTask({ setId: viewSet.id }), { words: 'add create set' })
+  act('New set', () => newSet(), { words: 'add create group sheet exam' })
+  if (t && !$('#check-btn').disabled) act('Check steps', () => runCheck(), { words: 'sympy verify step check' })
+  if (t && !$('#grade-btn').disabled) act('Grade answer', () => runGrade(), { words: 'grade score points claude' })
+  if (t) {
+    const other = state.lang === 'fi' ? 'en' : 'fi'
+    act(other === 'fi' ? 'Show the statement in Finnish' : 'Show the statement in English', () => setLang(other), { words: 'language toggle en fi suomi english finnish', keys: other.toUpperCase() })
+  }
+  const otherSpace = state.space === 'math' ? 'physics' : 'math'
+  act(`Switch to ${SPACE_NAME[otherSpace]}`, async () => {
+    await flushSave()
+    setSpace(otherSpace)
+    if (state.current && spaceOf(state.current.subject) !== state.space) closeTask()
+    renderList()
+  }, { words: 'space subject mathematics physics' })
+  const running = runningExam()
+  if (running) act(`Submit the exam “${running.title || 'Untitled set'}”`, () => submitExam(running.id), { words: 'exam submit finish' })
+  else if (set && set.mode === 'exam' && Sets.examPhase(set) === 'ready' && (set.taskIds || []).length) {
+    act(`Start the exam “${set.title || 'Untitled set'}”`, async () => {
+      if (state.setView !== set.id) await openSetAnywhere(set.id)
+      startExam()
+    }, { words: 'exam start timer' })
+  }
+  if (t && setOf(rowOf(t.id) || t)) {
+    act('Next task in the set', () => stepTask(1), { keys: 'J' })
+    act('Previous task in the set', () => stepTask(-1), { keys: 'K' })
+  }
+  if (t || viewSet) act('Back to the notebook', () => closeTask(), { words: 'close home empty' })
+  if (!$('#drive-open').classList.contains('hidden')) act('Open from Drive', () => openDriveBrowser(), { words: 'google drive import file pdf' })
+  if (drive.sync?.folderId && !drive.sync.disconnected) act('Sync with Google Drive now', () => runPass({ interactive: true }), { words: 'drive sync now' })
+  act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar' })
+  act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
+
+  const setTitle = (id) => state.sets.find((s) => s.id === id)?.title || ''
+  const tasks = [...state.tasks].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+  for (const x of tasks) {
+    const st = x.setId ? setTitle(x.setId) : ''
+    cmds.push({ group: 'Tasks', label: x.title || 'Untitled task', hint: [x.subject, st].filter(Boolean).join(' · '), words: [x.source, st, x.subject].filter(Boolean).join(' '), run: () => openTaskAnywhere(x.id) })
+  }
+  for (const s of state.sets) {
+    const n = (s.taskIds || []).length
+    cmds.push({ group: 'Sets', label: s.title || 'Untitled set', hint: ['Set', s.course, plural(n, 'task', 'tasks'), s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · '), words: [s.course, s.subject, s.description].filter(Boolean).join(' '), run: () => openSetAnywhere(s.id) })
+  }
+  return cmds
+}
+
+function shortcutList() {
+  const m = modKey()
+  return [
+    [`${m}+K`, 'Command palette: open a task or set, or run a command'],
+    ['?', 'This list'],
+    ['Ctrl+E', 'New formula in the editor'],
+    [`${m}+S`, 'Save now (Desq also saves by itself)'],
+    ['J / Ctrl+→', 'Next task in the set'],
+    ['K / Ctrl+←', 'Previous task in the set'],
+    ['Alt+↑ / Alt+↓', 'Move a task up or down in its set'],
+    [`${m}+click / Shift+click`, 'Select several tasks in the sidebar'],
+    [`${m}+Z`, 'Undo the last action, right after it (outside the editors)'],
+    ['Esc', 'Close the palette or a dialog'],
+  ]
+}
+
+const palette = createPalette({ commands: paletteCommands, shortcuts: shortcutList })
+
+function bindPalette() {
+  $('#palette-btn').textContent = `${modKey()} K`
+  $('#palette-btn').title = `Commands (${modKey()}+K)`
+  $('#palette-btn').onclick = () => palette.open()
+  // capture: works inside the editors too
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        e.stopPropagation()
+        palette.open()
+      } else if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement) && !palette.isOpen()) {
+        e.preventDefault()
+        palette.openSheet()
+      }
+    },
+    true,
+  )
+}
+
 function bind() {
   bindExam()
+  bindPalette()
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
