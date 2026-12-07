@@ -546,3 +546,46 @@ body.palette-open { overflow: hidden; }
   .block-head { flex-wrap: wrap; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* print (B7): the dialog, and the document that replaces the page when printing */
+.print-card { width: min(460px, 100%); gap: 12px; }
+.print-field { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.print-field legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.print-opt { font-size: 13.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.print-opt select { font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.print-root { display: none; }
+@page { size: A4; margin: 16mm 16mm 18mm; }
+@media print {
+  body.printing > :not(#print-root) { display: none !important; }
+  body.printing::before { display: none !important; }
+  body.printing { background: #fff; }
+  body.printing #print-root { display: block; }
+}
+.pr-doc { font: 11pt/1.5 Georgia, 'Times New Roman', serif; color: #000; }
+.pr-doc h1 { font-size: 18pt; margin: 0 0 2pt; }
+.pr-doc h2 { font-size: 13.5pt; margin: 0 0 4pt; display: flex; gap: 6pt; align-items: baseline; break-after: avoid; }
+.pr-doc h3 { font-size: 11pt; margin: 10pt 0 3pt; display: flex; gap: 6pt; align-items: baseline; break-after: avoid; }
+.pr-doc h4 { font-size: 10.5pt; margin: 8pt 0 2pt; break-after: avoid; }
+.pr-pts { margin-left: auto; font-weight: 400; font-size: 10.5pt; white-space: nowrap; }
+.pr-n { min-width: 1.4em; }
+.pr-head { border-bottom: 1.5pt solid #000; padding-bottom: 6pt; margin-bottom: 14pt; }
+.pr-name { display: flex; gap: 24pt; margin-top: 12pt; font-size: 10.5pt; }
+.pr-name span { flex: 1; border-bottom: 0.75pt solid #000; padding-bottom: 14pt; }
+.pr-name span:last-child { flex: 0 0 30%; }
+.pr-muted { color: #555; }
+.pr-small { font-size: 9.5pt; margin: 0 0 4pt; }
+.pr-task + .pr-task { break-before: page; }
+.pr-doc.paper .pr-task + .pr-task { break-before: auto; margin-top: 20pt; }
+.pr-doc.paper .pr-task { break-inside: avoid; }
+.pr-statement img, .pr-answer img, .pr-grading img { vertical-align: middle; max-width: 100%; }
+.pr-part { margin-top: 6pt; }
+.pr-answer { border-left: 2pt solid #999; padding: 2pt 0 2pt 10pt; margin-top: 8pt; }
+.pr-answer h3 { margin-top: 0; }
+.pr-grading { border: 0.75pt solid #999; border-radius: 4pt; padding: 6pt 10pt; margin-top: 12pt; font-size: 10pt; }
+.pr-grading h3 { margin-top: 0; }
+.pr-grading ul { margin: 2pt 0; padding-left: 16pt; }
+.pr-table { border-collapse: collapse; width: 100%; font-size: 9.5pt; }
+.pr-table td { border-top: 0.5pt solid #ccc; padding: 3pt 6pt 3pt 0; vertical-align: top; }
+.pr-num { white-space: nowrap; text-align: right; }
+.pr-example { color: #333; font-style: italic; }

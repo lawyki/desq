@@ -5,6 +5,7 @@ import * as Versions from './versions.js'
 import * as Search from './search.js'
 import * as Progress from './progress.js'
 import * as Formulas from './formulas.js'
+import * as Print from './print.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -3038,6 +3039,120 @@ function bindFormulas() {
   })
 }
 
+// ---------------------------------------------------------------- print / PDF (B7)
+// A task or a whole set as a clean document (public/print.js) in #print-root, which replaces the page when
+// printing. The browser's print dialog also saves it as PDF; formulas stay SVG, so they are vector graphics.
+const printUi = { taskId: null, setId: null, title: '' }
+const printSetOf = () => (printUi.setId ? state.sets.find((s) => s.id === printUi.setId) || null : null)
+const radioValue = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value
+
+function openPrint({ setId = null, paper = false } = {}) {
+  const taskId = setId ? null : state.current?.id || null
+  const set = setId ? state.sets.find((s) => s.id === setId) || null : taskId ? setOf(rowOf(taskId) || state.current) : null
+  if (!taskId && !set) return toast('Open a task or a set to print it.')
+  printUi.taskId = taskId
+  printUi.setId = set?.id || null
+  // "this task or the whole set" only when both make sense
+  $('#print-scope-box').classList.toggle('hidden', !(taskId && set))
+  document.querySelector(`input[name="print-scope"][value="${taskId ? 'task' : 'set'}"]`).checked = true
+  if (set) $('#print-set-label').textContent = `The whole set “${set.title || 'Untitled set'}” (${plural((set.taskIds || []).length, 'task', 'tasks')})`
+  document.querySelector(`input[name="print-mode"][value="${paper ? 'paper' : 'answers'}"]`).checked = true
+  $('#print-lang').value = state.lang
+  updatePrintOptions()
+  printUi.returnFocus = document.activeElement
+  $('#print-dialog').classList.remove('hidden')
+  $('#print-go').focus()
+}
+
+function closePrintDialog() {
+  $('#print-dialog').classList.add('hidden')
+  const back = printUi.returnFocus
+  printUi.returnFocus = null
+  if (back && back !== document.body && document.contains(back)) back.focus?.()
+}
+
+function updatePrintOptions() {
+  const paper = radioValue('print-mode') === 'paper'
+  const scopeSet = radioValue('print-scope') === 'set' ? printSetOf() : printUi.taskId ? setOf(rowOf(printUi.taskId)) : null
+  const hidden = Sets.gradingWaits(scopeSet)
+  const box = $('#print-grading')
+  box.disabled = paper || hidden
+  if (box.disabled) box.checked = false
+  $('#print-grading-hint').textContent = paper ? '(not on an exam paper)' : hidden ? '(hidden until the exam is submitted)' : ''
+}
+
+async function runPrint() {
+  const scope = printUi.taskId && radioValue('print-scope') !== 'set' ? 'task' : 'set'
+  const paper = radioValue('print-mode') === 'paper'
+  const withGrading = $('#print-grading').checked && !paper
+  const lang = $('#print-lang').value === 'fi' ? 'fi' : 'en'
+  const set = scope === 'set' ? printSetOf() : null
+  closePrintDialog()
+  await flushSave()
+  const ids = set ? set.taskIds || [] : [printUi.taskId]
+  const tasks = (await Promise.all(ids.map((id) => store.get(id).catch(() => null)))).filter(Boolean)
+  if (!tasks.length) return toast(set ? 'This set has no tasks to print.' : 'Could not load the task to print.')
+  const gradingHidden = Sets.gradingWaits(set || setOf(rowOf(tasks[0].id) || tasks[0]))
+  const html = Print.printDocument({ set, tasks }, { paper, withGrading, gradingHidden, lang, safe: safeHtml, rich: richText })
+  const name = set ? set.title || 'Untitled set' : tasks[0].title || 'Untitled task'
+  await printNow(html, paper ? `${name} (exam paper)` : name)
+}
+
+async function printNow(html, title) {
+  const root = $('#print-root')
+  root.innerHTML = html
+  document.body.classList.add('printing')
+  // the formulas must be loaded before the browser takes its snapshot
+  const pending = [...root.querySelectorAll('img')].filter((i) => !i.complete)
+  if (pending.length) {
+    const slow = setTimeout(() => toast(`Preparing ${plural(pending.length, 'formula', 'formulas')} for printing...`), 600)
+    const loaded = Promise.all(pending.map((i) => new Promise((r) => (i.addEventListener('load', r, { once: true }), i.addEventListener('error', r, { once: true })))))
+    await Promise.race([loaded, new Promise((r) => setTimeout(r, 20000))])
+    clearTimeout(slow)
+    if ($('#toast').textContent.startsWith('Preparing')) $('#toast').classList.add('hidden')
+  }
+  // the title is the file name the browser suggests for a PDF
+  printUi.title ||= document.title
+  document.title = title
+  window.print()
+}
+
+function endPrint() {
+  document.body.classList.remove('printing')
+  $('#print-root').innerHTML = ''
+  if (printUi.title) document.title = printUi.title
+  printUi.title = ''
+}
+
+// printing from the browser's menu without the dialog: the open task with its answer, as it is on screen
+function printFallback() {
+  if (document.body.classList.contains('printing') || !state.current || state.setView) return
+  const t = { ...state.current, title: $('#title').value.trim() || 'Untitled task', source: $('#source').value.trim(), promptHtml: state.promptHtml, promptHtmlFi: state.promptHtmlFi, answerHtml: state.answerHtml, parts: state.parts || undefined }
+  $('#print-root').innerHTML = Print.printDocument({ tasks: [t] }, { lang: state.lang, safe: safeHtml, rich: richText })
+  document.body.classList.add('printing')
+}
+
+function bindPrint() {
+  $('#print-task').onclick = () => openPrint()
+  $('#print-set').onclick = () => state.setView && openPrint({ setId: state.setView })
+  $('#print-close').onclick = closePrintDialog
+  $('#print-cancel').onclick = closePrintDialog
+  $('#print-go').onclick = runPrint
+  $('#print-dialog').addEventListener('change', updatePrintOptions)
+  $('#print-dialog').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closePrintDialog()
+    }
+  })
+  $('#print-dialog').addEventListener('click', (e) => {
+    if (e.target.id === 'print-dialog') closePrintDialog()
+  })
+  window.addEventListener('beforeprint', printFallback)
+  window.addEventListener('afterprint', endPrint)
+}
+
 function paletteCommands() {
   const cmds = []
   const act = (label, run, extra = {}) => cmds.push({ group: 'Actions', label, run, ...extra })
@@ -3083,6 +3198,10 @@ function paletteCommands() {
   act('Progress', () => openProgress(), { words: 'progress statistics stats average trend course issues' })
   act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
   act('Search in content', () => openSearch(''), { keys: '/', words: 'find statement answer guidelines filter course score' })
+  if (t || viewSet) {
+    act(viewSet ? 'Print this set' : 'Print this task', () => openPrint({ setId: viewSet?.id || null }), { keys: `${modKey()}+P`, words: 'print pdf paper save' })
+    act('Print as exam paper', () => openPrint({ setId: viewSet?.id || null, paper: true }), { words: 'print pdf paper exam statements no answers' })
+  }
   act(formulasOpen() ? 'Close the formula sheet' : 'Formula sheet', () => toggleFormulas(), { keys: 'F', words: 'formulas maol table tables taulukko taulukot kaava kaavat constants vakiot' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
 
@@ -3106,6 +3225,7 @@ function shortcutList() {
     ['?', 'This list'],
     ['/', 'Search in statements, answers and guidelines'],
     ['F', 'Open or close the formula sheet'],
+    [`${m}+P`, 'Print the task or set, or save it as PDF'],
     ['Ctrl+E', 'New formula in the editor'],
     [`${m}+S`, 'Save now (Desq also saves by itself)'],
     ['J / Ctrl+→', 'Next task in the set'],
@@ -3131,6 +3251,11 @@ function bindPalette() {
         e.preventDefault()
         e.stopPropagation()
         palette.open()
+      } else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p' && (state.current || state.setView) && !palette.isOpen()) {
+        // Ctrl+P: the print dialog of Desq (task or set, answers or exam paper) instead of printing the page
+        e.preventDefault()
+        e.stopPropagation()
+        openPrint({ setId: state.setView || null })
       } else if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement) && !palette.isOpen()) {
         e.preventDefault()
         palette.openSheet()
@@ -3150,6 +3275,7 @@ function bind() {
   bindExam()
   bindPalette()
   bindFormulas()
+  bindPrint()
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()

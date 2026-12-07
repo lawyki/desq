@@ -1158,7 +1158,7 @@ export default {
     )
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     let path = url.pathname
     const BASE = '/desq'
@@ -1190,7 +1190,14 @@ export default {
 
     if (!needsIdentity) {
       // formula images (MathJax) come from the container; nothing else of it is reachable
-      return path === '/math.svg' ? compute(env).fetch(request) : new Response('Not found', { status: 404 })
+      if (path !== '/math.svg') return new Response('Not found', { status: 404 })
+      // the same LaTeX always gives the same image: keep it in the edge cache (printing a set needs many at once)
+      const cache = request.method === 'GET' ? globalThis.caches?.default : null
+      const hit = cache ? await cache.match(request).catch(() => null) : null
+      if (hit) return hit
+      const res = await compute(env).fetch(request)
+      if (cache && res.ok && ctx?.waitUntil) ctx.waitUntil(cache.put(request, res.clone()).catch(() => {}))
+      return res
     }
 
     if (path.startsWith('/api/public/')) {
