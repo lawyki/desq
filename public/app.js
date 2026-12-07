@@ -226,9 +226,10 @@ const remoteStore = {
   create: (body) => api('POST', '/api/tasks', body),
   update: (id, body) => api('PUT', `/api/tasks/${id}`, body),
   remove: (id) => api('DELETE', `/api/tasks/${id}`),
-  check: (id, items) => api('POST', `/api/tasks/${id}/check`, { items }),
-  grade: (id, items, promptItems) => api('POST', `/api/tasks/${id}/grade`, { items, promptItems }),
-  translate: (id, from) => api('POST', `/api/tasks/${id}/translate`, { from }),
+  check: (id, items, partId) => api('POST', `/api/tasks/${id}/check`, { items, partId }),
+  // extra: { parts: [{ id, items, promptItems }], lang }
+  grade: (id, items, promptItems, extra = {}) => api('POST', `/api/tasks/${id}/grade`, { items, promptItems, ...extra }),
+  translate: (id, from, partId) => api('POST', `/api/tasks/${id}/translate`, { from, partId }),
   listSets: () => api('GET', '/api/sets'),
   createSet: (body) => api('POST', '/api/sets', body),
   updateSet: (id, body) => api('PUT', `/api/sets/${id}`, body),
@@ -280,7 +281,7 @@ function taskSummary(t) {
   return {
     id: t.id, title: t.title, subject: t.subject, source: t.source, maxPoints: t.maxPoints,
     updatedAt: t.updatedAt, createdAt: t.createdAt,
-    lastScore: last ? last.result.points : null,
+    lastScore: t.officialGrade ? t.officialGrade.points : last ? last.result.points : null,
     gradedAt: last ? last.at : null,
     stepErrors: steps.filter((r) => r.status === 'error').length,
     stepWarnings: steps.filter((r) => r.status === 'warn').length,
@@ -311,6 +312,7 @@ const browserStore = {
       answerHtml: '', answerText: '', createdAt: now, updatedAt: now, lastCheck: null, gradings: [],
     }
     if (body.parts) Sets.applyTaskEdit(t, { parts: body.parts }, ['parts'])
+    Sets.creationFields(t, body)
     await idb.put('tasks', t)
     if (body.setId && (await idb.get('sets', body.setId))) {
       await browserStore.setTasks(body.setId, { add: [t.id], index: body.index })
@@ -323,7 +325,8 @@ const browserStore = {
     Sets.applyTaskEdit(t, body, EDITABLE)
     t.updatedAt = new Date().toISOString()
     await idb.put('tasks', t)
-    return { ok: true, updatedAt: t.updatedAt }
+    const refused = 'gradingMode' in body ? Sets.modeChange(t, body.gradingMode) : null
+    return { ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) }
   },
   async remove(id) {
     const t = await browserStore.get(id)
@@ -391,20 +394,47 @@ const browserStore = {
     await idb.put('sets', next)
     return next
   },
-  async check(id, items) {
+  async check(id, items, partId) {
+    const t0 = await browserStore.get(id)
+    const set0 = t0.setId ? await idb.get('sets', t0.setId) : null
+    if (Sets.checksLocked(t0, set0)) throw new Error('Scored task: step checks open after the official grading.')
     const out = await api('POST', '/api/public/check', { items })
     const t = await browserStore.get(id)
-    t.lastCheck = { at: new Date().toISOString(), items, results: out.results || [] }
+    const check = { at: new Date().toISOString(), items, results: out.results || [] }
+    const part = partId ? (t.parts || []).find((p) => p.id === partId) : null
+    if (part) part.lastCheck = check
+    else t.lastCheck = check
     await idb.put('tasks', t)
-    return t.lastCheck
+    return check
   },
-  async grade(id, items, promptItems) {
+  async grade(id, items, promptItems, extra = {}) {
+    const t0 = await browserStore.get(id)
+    const set = t0.setId ? await idb.get('sets', t0.setId) : null
+    const { title, subject, source, maxPoints, guidelines } = t0
+    const parts = Sets.gradeParts(t0, extra.parts)
+    // a scored task's step checks wait for the official grading: the grader still gets one, made here
+    const checkHere = Sets.checksLocked(t0, set)
+    if (checkHere) {
+      const run = async (list) => (list.some((i) => i.kind === 'math') ? { at: new Date().toISOString(), items: list, results: (await api('POST', '/api/public/check', { items: list })).results || [] } : null)
+      if (parts) for (const p of parts) p.lastCheck = (await run(p.items)) || p.lastCheck
+      else t0.lastCheck = (await run(items)) || t0.lastCheck
+    }
+    const r = await api('POST', '/api/public/grade', {
+      task: { title, subject, source, maxPoints, guidelines, lastCheck: t0.lastCheck, parts: parts?.map((p) => ({ label: p.label, maxPoints: p.maxPoints, lastCheck: p.lastCheck })) },
+      items, promptItems, lang: extra.lang,
+      parts: parts?.map((p) => ({ items: p.items, promptItems: p.promptItems })),
+    })
     const t = await browserStore.get(id)
-    const { title, subject, source, maxPoints, guidelines, lastCheck } = t
-    const r = await api('POST', '/api/public/grade', { task: { title, subject, source, maxPoints, guidelines, lastCheck }, items, promptItems })
-    const entry = { at: r.at, model: r.model, answerSnapshot: t.answerHtml, usage: r.usage, result: r.result }
-    t.gradings = [...(t.gradings || []), entry]
+    if (checkHere) {
+      t.lastCheck = t0.lastCheck
+      for (const p of t.parts || []) p.lastCheck = parts?.find((x) => x.id === p.id)?.lastCheck ?? p.lastCheck
+    }
+    const entry = Sets.recordGrading(t, { model: r.model, usage: r.usage, result: r.result, lang: extra.lang }, set, r.at, t0)
     await idb.put('tasks', t)
+    entry.after = {
+      officialGrade: t.officialGrade || null, mode: Sets.effectiveMode(t, set), lastCheck: t.lastCheck || null,
+      partChecks: (t.parts || []).map((p) => ({ id: p.id, lastCheck: p.lastCheck || null })),
+    }
     if (typeof r.freeLeft === 'number') {
       $('#model-line').textContent = `Grading with ${state.config.model} · ${r.freeLeft} free ${r.freeLeft === 1 ? 'grading' : 'gradings'} left today`
     }
@@ -943,8 +973,12 @@ async function runGrade() {
     await runCheck({ quiet: true })
     const items = extractItems(state.answerHtml)
     const promptItems = extractItems(state.promptHtml)
-    const entry = await store.grade(state.current.id, items, promptItems)
+    const { after, ...entry } = await store.grade(state.current.id, items, promptItems, { lang: state.lang === 'fi' ? 'fi' : 'en' })
     state.current.gradings = [...(state.current.gradings || []), entry]
+    if (after) {
+      state.current.officialGrade = after.officialGrade || undefined
+      if (after.lastCheck) state.current.lastCheck = after.lastCheck
+    }
     driveChanged()
     renderGrade(entry)
     renderHistory()

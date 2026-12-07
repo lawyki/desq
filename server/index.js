@@ -241,7 +241,7 @@ app.get('/api/tasks', (req, res) => {
           maxPoints: t.maxPoints,
           updatedAt: t.updatedAt,
           createdAt: t.createdAt,
-          lastScore: last ? last.result.points : null,
+          lastScore: t.officialGrade ? t.officialGrade.points : last ? last.result.points : null,
           gradedAt: last ? last.at : null,
           stepErrors: steps.filter((r) => r.status === 'error').length,
           stepWarnings: steps.filter((r) => r.status === 'warn').length,
@@ -258,7 +258,7 @@ app.get('/api/tasks', (req, res) => {
 })
 
 app.post('/api/tasks', route(async (req, res) => {
-  const { applyTaskEdit } = await setsLib
+  const { applyTaskEdit, creationFields } = await setsLib
   const now = new Date().toISOString()
   const id = now.slice(0, 10) + '-' + crypto.randomBytes(3).toString('hex')
   const task = {
@@ -280,6 +280,7 @@ app.post('/api/tasks', route(async (req, res) => {
     gradings: [],
   }
   if (req.body.parts) applyTaskEdit(task, { parts: req.body.parts }, ['parts'])
+  creationFields(task, req.body)
   writeTask(task)
   // a new task made inside a set
   const set = typeof req.body.setId === 'string' ? readSet(req.body.setId) : null
@@ -298,11 +299,11 @@ app.get('/api/tasks/:id', (req, res) => {
   }
 })
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts', 'gradingMode']
 const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex')
 app.put('/api/tasks/:id', async (req, res) => {
   try {
-    const { applyTaskEdit } = await setsLib
+    const { applyTaskEdit, modeChange } = await setsLib
     const task = readTask(req.params.id)
     const before = { en: task.promptHtml || '', fi: task.promptHtmlFi || '' }
     applyTaskEdit(task, req.body, EDITABLE)
@@ -313,7 +314,8 @@ app.put('/api/tasks/:id', async (req, res) => {
     }
     task.updatedAt = new Date().toISOString()
     writeTask(task)
-    res.json({ ok: true, updatedAt: task.updatedAt })
+    const refused = 'gradingMode' in req.body ? modeChange(task, req.body.gradingMode) : null
+    res.json({ ok: true, updatedAt: task.updatedAt, gradingMode: task.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) })
   } catch (e) {
     res.status(400).json({ error: String(e.message || e) })
   }
@@ -348,7 +350,7 @@ app.get('/api/export', (req, res) => {
 app.post(
   '/api/import',
   route(async (req, res) => {
-    const { importedSet, newSet, updateSet, importedParts, partsTotal } = await setsLib
+    const { importedSet, newSet, updateSet, importedParts, partsTotal, protectScored } = await setsLib
     const body = req.body || {}
     const sets = new Map()
     for (const s of Array.isArray(body.sets) ? body.sets : []) {
@@ -376,6 +378,9 @@ app.post(
         else t.maxPoints = partsTotal(t.parts)
       }
       const old = tryRead(t.id)
+      if (t.gradingMode !== 'scored') delete t.gradingMode
+      if (t.allowStepCheck !== true) delete t.allowStepCheck
+      protectScored(old, t) // an official grading can't be changed or cleared
       if (!t.setId && old?.setId) t.setId = old.setId
       if (t.setId && !sets.has(t.setId) && !readSet(t.setId)) delete t.setId
       writeTask(t)
@@ -388,14 +393,21 @@ app.post(
 
 // ---------- step checking (SymPy worker)
 const checker = new StepChecker(ROOT)
+// partId: the check of one part of a task in parts. Scored tasks keep their step checks here (only the cloud
+// version holds them back until the official grading).
 app.post('/api/tasks/:id/check', async (req, res) => {
   try {
     const items = req.body.items || []
-    const out = await checker.check(items)
     const task = readTask(req.params.id)
-    task.lastCheck = { at: new Date().toISOString(), items, results: out.results || [] }
-    writeTask(task)
-    res.json(task.lastCheck)
+    const part = req.body.partId ? (task.parts || []).find((p) => p.id === req.body.partId) : null
+    if (req.body.partId && !part) return res.status(404).json({ error: 'not found' })
+    const out = await checker.check(items)
+    const fresh = readTask(req.params.id)
+    const check = { at: new Date().toISOString(), items, results: out.results || [] }
+    const target = part ? (fresh.parts || []).find((p) => p.id === part.id) : fresh
+    if (target) target.lastCheck = check
+    writeTask(fresh)
+    res.json(check)
   } catch (e) {
     res.status(500).json({ error: String(e.message || e) })
   }
@@ -405,9 +417,13 @@ app.post('/api/tasks/:id/check', async (req, res) => {
 // from: 'en' (English edited -> make the Finnish) or 'fi' (Finnish edited -> make the English)
 app.post('/api/tasks/:id/translate', async (req, res) => {
   try {
-    const task = readTask(req.params.id)
     const from = req.body?.from === 'fi' ? 'fi' : 'en'
-    const pair = (t, extra = {}) => ({ promptHtml: t.promptHtml || '', promptHtmlFi: t.promptHtmlFi || '', promptFiSourceHash: t.promptFiSourceHash, promptFiHash: t.promptFiHash, ...extra })
+    // partId: one part's statement; otherwise the task's own (the introduction of a task in parts)
+    const partId = typeof req.body?.partId === 'string' ? req.body.partId : null
+    const target = (t) => (partId ? (t.parts || []).find((p) => p.id === partId) : t)
+    const task = target(readTask(req.params.id))
+    if (!task) return res.status(404).json({ error: 'not found' })
+    const pair = (t, extra = {}) => ({ partId, promptHtml: t.promptHtml || '', promptHtmlFi: t.promptHtmlFi || '', promptFiSourceHash: t.promptFiSourceHash, promptFiHash: t.promptFiHash, ...extra })
     const source = (from === 'en' ? task.promptHtml : task.promptHtmlFi) || ''
     const hash = sha256(source)
     if ((from === 'en' ? task.promptFiSourceHash : task.promptFiHash) === hash) return res.json(pair(task, { cached: true }))
@@ -415,13 +431,15 @@ app.post('/api/tasks/:id/translate', async (req, res) => {
     const out = source.trim()
       ? await translateHtml(source, { from, apiKey: process.env.ANTHROPIC_API_KEY, model: process.env.TRANSLATE_MODEL || process.env.CLAUDE_MODEL, baseUrl: process.env.ANTHROPIC_BASE_URL })
       : ''
-    const fresh = readTask(req.params.id)
+    const whole = readTask(req.params.id)
+    const fresh = target(whole)
+    if (!fresh) return res.status(404).json({ error: 'not found' })
     if (sha256((from === 'en' ? fresh.promptHtml : fresh.promptHtmlFi) || '') !== hash) return res.json(pair(fresh, { stale: true }))
     if (from === 'en') fresh.promptHtmlFi = out
     else fresh.promptHtml = out
     fresh.promptFiSourceHash = sha256(fresh.promptHtml)
     fresh.promptFiHash = sha256(fresh.promptHtmlFi)
-    writeTask(fresh)
+    writeTask(whole)
     res.json(pair(fresh))
   } catch (e) {
     res.status(500).json({ error: String(e.message || e) })
@@ -439,21 +457,27 @@ app.get('/api/config', (req, res) => {
 
 app.post('/api/tasks/:id/grade', async (req, res) => {
   try {
+    const { gradeParts, recordGrading, effectiveMode } = await setsLib
     const task = readTask(req.params.id)
+    const set = task.setId ? readSet(task.setId) : null
+    const lang = req.body.lang === 'fi' ? 'fi' : 'en'
     const items = req.body.items || []
     const promptItems = req.body.promptItems || []
-    const result = await gradeAnswer({ task, items, promptItems, imgDir: IMG_DIR })
-    task.gradings = task.gradings || []
-    const entry = {
-      at: new Date().toISOString(),
-      model: result.model,
-      answerSnapshot: task.answerHtml,
-      usage: result.usage,
-      result: result.grade,
-    }
-    task.gradings.push(entry)
-    writeTask(task)
-    res.json(entry)
+    const parts = gradeParts(task, req.body.parts)
+    const result = await gradeAnswer({ task, items, promptItems, parts, lang, imgDir: IMG_DIR })
+    // read again: the task may have been saved while Claude was grading
+    const fresh = readTask(req.params.id)
+    const entry = recordGrading(fresh, { model: result.model, usage: result.usage, result: result.grade, lang }, set, undefined, task)
+    writeTask(fresh)
+    res.json({
+      ...entry,
+      after: {
+        officialGrade: fresh.officialGrade || null,
+        mode: effectiveMode(fresh, set),
+        lastCheck: fresh.lastCheck || null,
+        partChecks: (fresh.parts || []).map((p) => ({ id: p.id, lastCheck: p.lastCheck || null })),
+      },
+    })
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: String(e.message || e) })
@@ -471,8 +495,8 @@ app.post('/internal/check', async (req, res) => {
 })
 app.post('/internal/grade', async (req, res) => {
   try {
-    const { task, items = [], promptItems = [] } = req.body
-    res.json(await gradeAnswer({ task, items, promptItems, imgDir: IMG_DIR }))
+    const { task, items = [], promptItems = [], parts, lang } = req.body
+    res.json(await gradeAnswer({ task, items, promptItems, parts, lang, imgDir: IMG_DIR }))
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: String(e.message || e) })

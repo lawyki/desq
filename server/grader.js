@@ -80,6 +80,27 @@ const GRADE_TOOL = {
   },
 }
 
+// a task in parts (a, b, c, ...): the same tool, plus points per part; points is then their sum
+const PARTS_PROPERTY = {
+  type: 'array',
+  description: 'Points per part, one entry per part of the task, in order. points must be the sum of these.',
+  items: {
+    type: 'object',
+    properties: {
+      label: { type: 'string', description: 'The part label, e.g. "a".' },
+      points: { type: 'integer', description: 'Points awarded for this part, 0..max_points of the part.' },
+      max_points: { type: 'integer' },
+      comments: { type: 'string', description: 'One to three sentences on this part.' },
+    },
+    required: ['label', 'points', 'max_points', 'comments'],
+  },
+}
+function gradeTool(parts) {
+  if (!parts) return GRADE_TOOL
+  const schema = GRADE_TOOL.input_schema
+  return { ...GRADE_TOOL, input_schema: { ...schema, properties: { ...schema.properties, parts: PARTS_PROPERTY }, required: [...schema.required, 'parts'] } }
+}
+
 function systemPrompt(language) {
   return `You are an experienced grader (sensori) of the Finnish matriculation examination (ylioppilastutkinto). You grade one worked answer the way the Matriculation Examination Board's graders would.
 
@@ -98,7 +119,11 @@ The answer may be written in any language (often Finnish or English, sometimes a
 
 Full points do not require perfection: like the Board's graders, give full points to an answer that is complete and correct in everything essential, even if it could be polished. But always list in improvements what would make it better, also at full points, unless it is truly flawless; and give quality, an honest 0..100 estimate of how close it is to a model answer.
 
-Quote the student's own steps when you point out issues (keep their wording, in whatever language they wrote). Always write all of your own comments, verdicts and suggestions in ${language}, whatever the language of the answer. Respond only by calling the submit_grade tool.`
+Quote the student's own steps when you point out issues (keep their wording, in whatever language they wrote). Always write all of your own comments, verdicts and suggestions in ${language}, whatever the language of the answer.${
+    language === 'Finnish'
+      ? ' Write as a Finnish YTL grader (sensori) would: natural Finnish with the correct Finnish mathematical and scientific terms (for example derivaatta, kulmakerroin, merkkikaavio, ääriarvo, nollakohta, määrittelyjoukko, yhtäpitävä, perustelu, yksikkö), not word-for-word translations from English.'
+      : ''
+  } Respond only by calling the submit_grade tool.`
 }
 
 function itemsToText(items) {
@@ -129,24 +154,27 @@ function imageBlock(src, imgDir) {
   return null
 }
 
-function stepCheckSummary(task) {
-  const r = task.lastCheck?.results || []
+function stepCheckSummary(check) {
+  const r = check?.results || []
   if (!r.length) return '(not run)'
   return r
     .map((x, i) => `${i + 1}. [${x.status}] $${x.latex}$: ${x.message}`)
     .join('\n')
 }
 
-async function gradeAnswer({ task, items, promptItems, imgDir }) {
+// parts: [{ label, maxPoints, promptItems, items, lastCheck }] for a task in parts (then promptItems is the shared
+// introduction and items is usually empty). lang 'fi': the feedback is written in Finnish, otherwise in English;
+// the answer itself may be in either language.
+async function gradeAnswer({ task, items = [], promptItems = [], parts, imgDir, lang }) {
   const model = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5'
-  // feedback is always in English, also when the answer is written in Finnish
-  const language = 'English'
-  const maxPoints = Number(task.maxPoints) || 12
+  const language = lang === 'fi' ? 'Finnish' : 'English'
+  parts = Array.isArray(parts) && parts.length ? parts : null
+  const maxPoints = parts ? parts.reduce((a, p) => a + (Number(p.maxPoints) || 0), 0) || 12 : Number(task.maxPoints) || 12
 
   // number images across prompt and answer so the text can refer to them
   let n = 0
   const images = []
-  for (const list of [promptItems, items]) {
+  for (const list of [promptItems, items, ...(parts || []).flatMap((p) => [p.promptItems || [], p.items || []])]) {
     for (const it of list) {
       if (it.kind === 'image') {
         it.n = ++n
@@ -155,20 +183,44 @@ async function gradeAnswer({ task, items, promptItems, imgDir }) {
     }
   }
 
-  const text = `TASK: ${task.title} (${task.subject}${task.source ? ', ' + task.source : ''})
-Maximum points: ${maxPoints}
+  const head = `TASK: ${task.title} (${task.subject}${task.source ? ', ' + task.source : ''})
+Maximum points: ${maxPoints}${parts ? ` (${parts.map((p) => `${p.label}) ${Number(p.maxPoints) || 0} p`).join(', ')})` : ''}
+`
+  const guidelines = `MARKING GUIDELINES:
+${(task.guidelines || '').trim() || '(none provided)'}`
+  const text = parts
+    ? `${head}
+This task is in ${parts.length} parts. Grade each part against its own maximum and give the points per part in "parts"; points is their sum. A mistake carried from an earlier part into a later one is penalised once.
 
+TASK STATEMENT (shared introduction):
+${itemsToText(promptItems) || '(none)'}
+
+${guidelines}
+${itemsToText(items) ? `\nSTUDENT'S GENERAL NOTES:\n${itemsToText(items)}\n` : ''}${parts
+        .map(
+          (p) => `
+=== PART ${p.label}) (max ${Number(p.maxPoints) || 0} points) ===
+STATEMENT:
+${itemsToText(p.promptItems || []) || '(see the introduction)'}
+
+STUDENT ANSWER:
+${itemsToText(p.items || []) || '(empty)'}
+
+AUTOMATED STEP CHECK (SymPy, may misread notation):
+${stepCheckSummary(p.lastCheck)}`,
+        )
+        .join('\n')}`
+    : `${head}
 TASK STATEMENT:
 ${itemsToText(promptItems) || '(no statement given; infer the task from the answer and say so in the verdict)'}
 
-MARKING GUIDELINES:
-${(task.guidelines || '').trim() || '(none provided)'}
+${guidelines}
 
 STUDENT ANSWER:
 ${itemsToText(items) || '(empty)'}
 
 AUTOMATED STEP CHECK (SymPy, may misread notation):
-${stepCheckSummary(task)}`
+${stepCheckSummary(task.lastCheck)}`
 
   const content = [{ type: 'text', text }]
   for (const img of images) {
@@ -180,7 +232,7 @@ ${stepCheckSummary(task)}`
   }
 
   if (process.env.GRADER_MOCK === '1') {
-    return { model: 'mock', usage: null, grade: mockGrade(maxPoints), request: text }
+    return { model: 'mock', usage: null, grade: normalise(mockGrade(maxPoints, parts, language), maxPoints, parts), request: text }
   }
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error('No ANTHROPIC_API_KEY found. Add it to the .env file in the app folder and restart.')
@@ -192,7 +244,7 @@ ${stepCheckSummary(task)}`
     model,
     max_tokens: 16000,
     system: systemPrompt(language) + '\n\nAlways answer by calling the submit_grade tool exactly once.',
-    tools: [GRADE_TOOL],
+    tools: [gradeTool(parts)],
     tool_choice: { type: 'tool', name: 'submit_grade' },
     messages: [{ role: 'user', content }],
   }
@@ -206,13 +258,42 @@ ${stepCheckSummary(task)}`
   }
   const tool = msg.content.find((b) => b.type === 'tool_use')
   if (!tool) throw new Error('The model did not return a grade.')
-  const grade = tool.input
-  grade.points = Math.max(0, Math.min(maxPoints, Math.round(Number(grade.points) || 0)))
-  grade.max_points = maxPoints
-  return { model: msg.model, usage: msg.usage, grade }
+  return { model: msg.model, usage: msg.usage, grade: normalise(tool.input, maxPoints, parts) }
 }
 
-function mockGrade(maxPoints) {
+// whole points within the maximum; with parts, each part within its own maximum and points = their sum
+function normalise(grade, maxPoints, parts) {
+  const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)))
+  if (parts) {
+    const given = Array.isArray(grade.parts) ? grade.parts : []
+    grade.parts = parts.map((p, i) => {
+      const g = given.find((x) => String(x?.label).replace(/\)$/, '').trim() === String(p.label)) || given[i] || {}
+      const max = Number(p.maxPoints) || 0
+      return { label: p.label, points: clamp(g.points, max), max_points: max, comments: typeof g.comments === 'string' ? g.comments : '' }
+    })
+    grade.points = grade.parts.reduce((a, p) => a + p.points, 0)
+  } else {
+    delete grade.parts
+    grade.points = clamp(grade.points, maxPoints)
+  }
+  grade.max_points = maxPoints
+  return grade
+}
+
+function mockGrade(maxPoints, parts, language) {
+  if (language === 'Finnish') {
+    return {
+      ...mockGrade(maxPoints, parts),
+      verdict: 'Testiarviointi (GRADER_MOCK=1). Menetelmä on oikea, mutta yksi vaihe on perustelematta.',
+      to_full_points: 'Perustele ääriarvojen laatu merkkikaaviolla.',
+    }
+  }
+  if (parts) {
+    return {
+      ...mockGrade(maxPoints),
+      parts: parts.map((p, i) => ({ label: p.label, points: Math.max(0, (Number(p.maxPoints) || 0) - (i === 0 ? 0 : 1)), max_points: Number(p.maxPoints) || 0, comments: i === 0 ? 'Correct and justified.' : 'One step lacks justification.' })),
+    }
+  }
   return {
     points: Math.max(0, maxPoints - 3),
     max_points: maxPoints,

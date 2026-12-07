@@ -27,6 +27,12 @@ function cleanFields(body = {}, base = {}) {
     out.timeLimitMin = body.timeLimitMin == null || body.timeLimitMin === '' || !(n > 0) ? null : Math.min(n, 24 * 60)
   }
   if ('exam' in body) out.exam = cleanExam(body.exam)
+  // tier 'purple': a university-level set (purple accent); always drill, so never an exam
+  if ('tier' in body) {
+    if (body.tier === 'purple') out.tier = 'purple'
+    else delete out.tier
+  }
+  if (out.tier === 'purple') out.mode = 'practice'
   return out
 }
 
@@ -131,7 +137,8 @@ export function importedParts(parts) {
 
 export const partsTotal = (parts) => (parts || []).reduce((a, p) => a + (Number(p.maxPoints) || 0), 0)
 
-// applies an edit (body with editable fields) to a stored task; parts are merged, maxPoints follows them
+// applies an edit (body with editable fields) to a stored task; parts are merged, maxPoints follows them, and a
+// mode change follows modeChange (a refused one keeps the mode: the caller compares)
 export function applyTaskEdit(task, body, editable) {
   for (const k of editable) {
     if (!(k in body)) continue
@@ -139,7 +146,8 @@ export function applyTaskEdit(task, body, editable) {
       const parts = cleanParts(body.parts, task.parts)
       if (parts) task.parts = parts
       else delete task.parts
-    } else task[k] = body[k]
+    } else if (k === 'gradingMode') task.gradingMode = modeChange(task, body.gradingMode).mode
+    else task[k] = body[k]
   }
   if (task.parts?.length) task.maxPoints = partsTotal(task.parts)
   return task
@@ -153,5 +161,115 @@ export function taskStatus(t) {
     answered: hasText(t.answerHtml) || parts.some((p) => hasText(p.answerHtml)),
     checked: Boolean(t.lastCheck || parts.some((p) => p.lastCheck)),
     partCount: parts.length || undefined,
+    gradingMode: t.gradingMode === 'scored' ? 'scored' : undefined,
+    officialPoints: t.officialGrade ? t.officialGrade.points : undefined,
   }
+}
+
+
+// task fields only set when a task is made or imported (a task-writing chat): scored mode, step checks allowed before
+// the official grading, and the task it is a practice copy of
+export function creationFields(task, body) {
+  if (body.gradingMode === 'scored') task.gradingMode = 'scored'
+  else delete task.gradingMode
+  if (body.allowStepCheck === true) task.allowStepCheck = true
+  else delete task.allowStepCheck
+  if (typeof body.copyOf === 'string' && ID_RE.test(body.copyOf)) task.copyOf = body.copyOf
+  else delete task.copyOf
+}
+
+// ---------------------------------------------------------------- grading: parts, drill and scored tasks
+// gradingMode: 'drill' (default; grade as often as you like) or 'scored' (the first grading is the official
+// score and it locks). Tasks in an exam-mode set count as scored.
+// Tasks in a purple (university-level) set are always drill.
+export const effectiveMode = (task, set) =>
+  set?.tier === 'purple' ? 'drill' : set?.mode === 'exam' ? 'scored' : task.gradingMode === 'scored' ? 'scored' : 'drill'
+export const PURPLE = '#7c3aed'
+
+// drill -> scored only while the task has no gradings; scored -> drill always (officialGrade stays)
+export function modeChange(task, wanted) {
+  const want = wanted === 'scored' ? 'scored' : 'drill'
+  const now = task.gradingMode === 'scored' ? 'scored' : 'drill'
+  if (want === now) return { mode: now, ok: true }
+  if (want === 'scored' && (task.gradings || []).length) return { mode: now, ok: false, error: 'This task already has gradings, so it can no longer become a scored task.' }
+  return { mode: want, ok: true }
+}
+
+// In the cloud, step checks of a scored task wait for its official grading (as in the real exam), unless the
+// task allows them (allowStepCheck) or its exam set does (exam.allowChecks). The local server never locks them.
+export function checksLocked(task, set) {
+  if (effectiveMode(task, set) !== 'scored' || task.officialGrade) return false
+  return !(task.allowStepCheck === true || set?.exam?.allowChecks === true)
+}
+
+// the parts as the grader gets them: label and points from the stored task, items from the request
+export function gradeParts(task, bodyParts) {
+  if (!task.parts?.length) return undefined
+  const byId = new Map((Array.isArray(bodyParts) ? bodyParts : []).map((p) => [p?.id, p]))
+  return task.parts.map((p) => {
+    const b = byId.get(p.id) || {}
+    return {
+      id: p.id,
+      label: p.label,
+      maxPoints: Number(p.maxPoints) || 0,
+      promptItems: Array.isArray(b.promptItems) ? b.promptItems.slice(0, 2000) : [],
+      items: Array.isArray(b.items) ? b.items.slice(0, 4000) : [],
+      lastCheck: p.lastCheck || null,
+    }
+  })
+}
+
+// a new grading: gets an id, its language and a snapshot of what was graded (graded: the task as it was sent to
+// the grader, when it may have been saved again meanwhile); the first grading of a scored task becomes its
+// officialGrade (and is never replaced). Returns the stored entry.
+export function recordGrading(task, { model, usage, result, lang }, set, now = new Date().toISOString(), graded = task) {
+  const entry = { id: randomHex(4), at: now, model, answerSnapshot: graded.answerHtml || '', usage: usage || null, result, lang: lang === 'fi' ? 'fi' : 'en' }
+  const gparts = graded.parts || []
+  if (gparts.length) entry.partSnapshots = gparts.map((p) => ({ id: p.id, label: p.label, answerHtml: p.answerHtml || '' }))
+  if (effectiveMode(task, set) === 'scored' && !task.officialGrade) {
+    entry.official = true
+    task.officialGrade = {
+      points: result.points, max_points: result.max_points, at: now,
+      answerHtml: graded.answerHtml || '', answerText: graded.answerText || '', gradingId: entry.id,
+      ...(gparts.length ? { parts: gparts.map((p, i) => ({ id: p.id, label: p.label, answerHtml: p.answerHtml || '', points: result.parts?.[i]?.points ?? null, max_points: Number(p.maxPoints) || 0 })) } : {}),
+    }
+  }
+  task.gradings = [...(task.gradings || []), entry]
+  return entry
+}
+
+// a task coming in through /api/import (or a Drive edit) over a stored one: an officialGrade can't be changed
+// or cleared, and a drilled task can't turn into a scored one
+export function protectScored(stored, incoming) {
+  if (!stored) {
+    if (incoming.officialGrade && !(typeof incoming.officialGrade === 'object' && Number.isFinite(Number(incoming.officialGrade.points)))) delete incoming.officialGrade
+    return incoming
+  }
+  if (stored.officialGrade) {
+    incoming.officialGrade = stored.officialGrade
+    const gid = stored.officialGrade.gradingId
+    const official = (stored.gradings || []).find((g) => gid && g.id === gid)
+    const list = Array.isArray(incoming.gradings) ? incoming.gradings : []
+    if (official && !list.some((g) => g.id === gid)) incoming.gradings = [official, ...list].sort((a, b) => String(a.at).localeCompare(String(b.at)))
+  } else delete incoming.officialGrade
+  if (incoming.gradingMode === 'scored' && stored.gradingMode !== 'scored' && (stored.gradings || []).length) incoming.gradingMode = stored.gradingMode || 'drill'
+  return incoming
+}
+
+// the score that counts: the official one for a scored task, the latest grading otherwise
+export function countingScore(task) {
+  if (task.officialGrade) return { points: task.officialGrade.points, max: task.officialGrade.max_points, official: true }
+  const last = (task.gradings || []).at(-1)
+  return last ? { points: last.result.points, max: last.result.max_points, official: false } : null
+}
+
+// the best practice grading (every grading but the official one)
+export function bestPractice(task) {
+  const gid = task.officialGrade?.gradingId
+  let best = null
+  for (const g of task.gradings || []) {
+    if ((gid && g.id === gid) || g.official) continue
+    if (!best || g.result.points / (g.result.max_points || 1) > best.points / (best.max || 1)) best = { points: g.result.points, max: g.result.max_points }
+  }
+  return best
 }

@@ -8,7 +8,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { setTaskOps, cleanParts, applyTaskEdit, newSet, updateSet, taskStatus } from '../public/sets.js'
+import {
+  setTaskOps, cleanParts, applyTaskEdit, newSet, updateSet, taskStatus, effectiveMode, modeChange, checksLocked, recordGrading,
+  protectScored, countingScore, bestPractice,
+} from '../public/sets.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -49,7 +52,48 @@ test('parts: merged by id, server-side fields kept, maxPoints is the sum', () =>
   assert.equal(t.maxPoints, 15)
   const t2 = applyTaskEdit(t, { parts: [] }, ['parts'])
   assert.equal(t2.parts, undefined, 'removing every part makes it a one-part task again')
-  assert.deepEqual(taskStatus({ answerHtml: '<br>', parts: [{ answerHtml: 'x' }] }), { answered: true, checked: false, partCount: 1 })
+  const st = taskStatus({ answerHtml: '<br>', parts: [{ answerHtml: 'x' }] })
+  assert.deepEqual([st.answered, st.checked, st.partCount, st.gradingMode], [true, false, 1, undefined])
+})
+
+test('scored tasks: the first grading is official and locks; drill -> scored only before any grading', () => {
+  const g = (points) => ({ model: 'm', result: { points, max_points: 12 } })
+  const t = { id: 't', gradingMode: 'scored', answerHtml: 'first', gradings: [] }
+  const e1 = recordGrading(t, g(7), null)
+  assert.equal(e1.official, true)
+  assert.deepEqual([t.officialGrade.points, t.officialGrade.answerHtml, t.officialGrade.gradingId], [7, 'first', e1.id])
+  t.answerHtml = 'better'
+  const e2 = recordGrading(t, { ...g(12), lang: 'fi' }, null)
+  assert.equal(e2.official, undefined, 'later gradings are practice')
+  assert.equal(e2.lang, 'fi')
+  assert.equal(t.officialGrade.points, 7, 'the official score stays')
+  assert.deepEqual(countingScore(t), { points: 7, max: 12, official: true })
+  assert.deepEqual(bestPractice(t), { points: 12, max: 12 })
+
+  assert.equal(modeChange({ gradings: [{}] }, 'scored').ok, false, 'a drilled task cannot become scored')
+  assert.equal(modeChange({ gradings: [] }, 'scored').mode, 'scored')
+  assert.equal(modeChange({ gradingMode: 'scored', gradings: [{}] }, 'drill').mode, 'drill')
+  const drilled = applyTaskEdit({ gradings: [{}] }, { gradingMode: 'scored' }, ['gradingMode'])
+  assert.notEqual(drilled.gradingMode, 'scored')
+
+  // exam sets count as scored, purple sets are always drill
+  assert.equal(effectiveMode({}, { mode: 'exam' }), 'scored')
+  assert.equal(effectiveMode({ gradingMode: 'scored' }, { tier: 'purple' }), 'drill')
+  assert.equal(newSet({ tier: 'purple', mode: 'exam' }).mode, 'practice', 'a purple set is never an exam')
+  assert.equal(newSet({ tier: 'gold' }).tier, undefined)
+
+  // step checks wait for the official grading (cloud), unless the task or the exam allows them
+  assert.equal(checksLocked({ gradingMode: 'scored' }, null), true)
+  assert.equal(checksLocked({ gradingMode: 'scored', allowStepCheck: true }, null), false)
+  assert.equal(checksLocked({ gradingMode: 'scored', officialGrade: { points: 1 } }, null), false)
+  assert.equal(checksLocked({}, { mode: 'exam', exam: { allowChecks: true } }), false)
+  assert.equal(checksLocked({}, null), false)
+
+  // an import can't change or clear the official grade, nor drop its grading
+  const incoming = protectScored(t, { id: 't', gradingMode: 'scored', officialGrade: { points: 12 }, gradings: [] })
+  assert.equal(incoming.officialGrade.points, 7)
+  assert.equal(incoming.gradings[0].id, e1.id)
+  assert.equal(protectScored({ gradings: [{}] }, { gradingMode: 'scored', officialGrade: { points: 3 } }).officialGrade, undefined)
 })
 
 // ---------------------------------------------------------------- routes
@@ -145,4 +189,81 @@ test('routes: sets keep task.setId in step, deletes go to the trash, export and 
   // and with setId: into an existing set
   await call('POST', '/api/import', { setId: s1.id, tasks: [{ id: '2026-12-07-aaa003', title: 'Chat task 3' }] })
   assert.deepEqual((await call('GET', `/api/sets/${s1.id}`)).taskIds, [t2.id, '2026-12-07-aaa003'])
+
+  // purple sets: tier kept, always practice
+  const ps = await call('POST', '/api/import', { set: { title: 'Real analysis', tier: 'purple', mode: 'exam' }, tasks: [] })
+  const purple = await call('GET', `/api/sets/${ps.set.id}`)
+  assert.deepEqual([purple.tier, purple.mode], ['purple', 'practice'])
+})
+
+// The cloud version (the Worker; DESQ_CLOUD=1 with DESQ_URL) holds scored tasks' step checks back until the
+// official grading; the local server does not.
+const CLOUD = process.env.DESQ_CLOUD === '1'
+const math = (...ls) => ls.flatMap((l, i) => [...(i ? [{ kind: 'br' }] : []), { kind: 'math', value: l }])
+
+test('grading: points per part, step checks per part, feedback language', async () => {
+  const t = await call('POST', '/api/tasks', { title: 'Three parts', parts: [{ label: 'a', maxPoints: 2 }, { label: 'b', maxPoints: 4 }, { label: 'c', maxPoints: 6 }] })
+  const ids = t.parts.map((p) => p.id)
+  const chk = await call('POST', `/api/tasks/${t.id}/check`, { partId: ids[1], items: math('x+1=2', 'x=1') })
+  assert.equal(chk.results.length, 2)
+  const after = await call('GET', `/api/tasks/${t.id}`)
+  assert.equal(after.parts[1].lastCheck.results.length, 2, 'the check is stored on its part')
+  assert.equal(after.lastCheck, null)
+  const g = await call('POST', `/api/tasks/${t.id}/grade`, {
+    items: [], promptItems: [{ kind: 'text', value: 'Intro' }], lang: 'fi',
+    parts: ids.map((id, i) => ({ id, items: math(`x=${i}`), promptItems: [{ kind: 'text', value: 'Part ' + i }] })),
+  })
+  assert.deepEqual(g.result.parts.map((p) => [p.label, p.max_points]), [['a', 2], ['b', 4], ['c', 6]])
+  assert.equal(g.result.points, g.result.parts.reduce((a, p) => a + p.points, 0), 'the total is the sum of the parts')
+  assert.equal(g.result.max_points, 12)
+  assert.equal(g.lang, 'fi')
+  assert.match(g.result.verdict, /Testiarviointi/, 'Finnish feedback when FI is on')
+  assert.equal(g.after.officialGrade, null, 'a drill task has no official grade')
+  const stored = await call('GET', `/api/tasks/${t.id}`)
+  assert.equal(stored.gradings.length, 1)
+  assert.equal(stored.gradings[0].partSnapshots.length, 3)
+  assert.equal(stored.gradings[0].after, undefined)
+})
+
+test('scored tasks over the routes: the official grade locks', async () => {
+  const t = await call('POST', '/api/tasks', { title: 'YO task', maxPoints: 12, gradingMode: 'scored' })
+  assert.equal(t.gradingMode, 'scored')
+  await call('PUT', `/api/tasks/${t.id}`, { answerHtml: 'first try' })
+  // step checks: held back in the cloud until the official grading, open on the local server
+  const r = await fetch(base + `/api/tasks/${t.id}/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: math('x+1=2', 'x=1') }) })
+  assert.equal(r.status, CLOUD ? 403 : 200)
+  const g1 = await call('POST', `/api/tasks/${t.id}/grade`, { items: math('x+1=2', 'x=1'), promptItems: [] })
+  assert.equal(g1.official, true)
+  assert.equal(g1.after.officialGrade.points, 9)
+  if (CLOUD) assert.equal(g1.after.lastCheck.results.length, 2, 'the grading made the step check itself')
+  await call('PUT', `/api/tasks/${t.id}`, { answerHtml: 'second try' })
+  const g2 = await call('POST', `/api/tasks/${t.id}/grade`, { items: [], promptItems: [] })
+  assert.equal(g2.official, undefined, 'the second grading is practice')
+  let got = await call('GET', `/api/tasks/${t.id}`)
+  assert.deepEqual([got.officialGrade.points, got.officialGrade.answerHtml, got.officialGrade.gradingId], [9, 'first try', g1.id])
+  // PUT can't touch it, import can't change or clear it
+  await call('PUT', `/api/tasks/${t.id}`, { officialGrade: null, gradings: [] })
+  await call('POST', '/api/import', { tasks: [{ ...got, officialGrade: { points: 12 }, gradings: [] }] })
+  got = await call('GET', `/api/tasks/${t.id}`)
+  assert.equal(got.officialGrade.points, 9)
+  assert.ok(got.gradings.some((x) => x.id === g1.id), 'the official grading stays in the history')
+  assert.equal((await call('GET', '/api/tasks')).find((x) => x.id === t.id).lastScore, 9, 'the list shows the official score')
+  // scored -> drill is allowed and the official grade stays; drill -> scored after gradings is refused
+  const toDrill = await call('PUT', `/api/tasks/${t.id}`, { gradingMode: 'drill' })
+  assert.equal(toDrill.gradingMode, 'drill')
+  const back = await call('PUT', `/api/tasks/${t.id}`, { gradingMode: 'scored' })
+  assert.equal(back.gradingMode, 'drill')
+  assert.ok(back.refused)
+  assert.equal((await call('GET', `/api/tasks/${t.id}`)).officialGrade.points, 9)
+})
+
+test('exam sets make their tasks scored; purple sets keep them drill', async () => {
+  const a = await call('POST', '/api/tasks', { title: 'Exam task' })
+  const b = await call('POST', '/api/tasks', { title: 'Purple task', gradingMode: 'scored' })
+  await call('POST', '/api/sets', { title: 'Mock exam', mode: 'exam', taskIds: [a.id] })
+  await call('POST', '/api/sets', { title: 'Topology', tier: 'purple', taskIds: [b.id] })
+  assert.equal((await call('POST', `/api/tasks/${a.id}/grade`, { items: [], promptItems: [] })).official, true)
+  const gb = await call('POST', `/api/tasks/${b.id}/grade`, { items: [], promptItems: [] })
+  assert.equal(gb.official, undefined)
+  assert.equal(gb.after.mode, 'drill')
 })

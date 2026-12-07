@@ -8,7 +8,10 @@ import { Container, getContainer } from '@cloudflare/containers'
 import { Buffer } from 'node:buffer'
 import { translateHtml, sha256Hex } from '../server/translate.mjs'
 import { extractTasks, statementToHtml } from '../server/extract.mjs'
-import { newSet, updateSet, importedSet, setTaskOps, applyTaskEdit, importedParts, partsTotal, taskStatus } from '../public/sets.js'
+import {
+  newSet, updateSet, importedSet, setTaskOps, applyTaskEdit, importedParts, partsTotal, taskStatus,
+  gradeParts, recordGrading, checksLocked, protectScored, modeChange, effectiveMode, creationFields,
+} from '../public/sets.js'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -27,7 +30,12 @@ export class DesqCompute extends Container {
   }
 }
 
-const compute = (env) => getContainer(env.DESQ_COMPUTE, 'desq')
+// DEV_COMPUTE_URL (only for local tests under wrangler dev, never set in production): the stateless grader and step
+// checker of a local server/index.js instead of the container
+const compute = (env) =>
+  env.DEV_COMPUTE_URL
+    ? { fetch: async (req) => fetch(env.DEV_COMPUTE_URL + new URL(req.url).pathname, { method: req.method, headers: req.headers, body: await req.text() }) }
+    : getContainer(env.DESQ_COMPUTE, 'desq')
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
@@ -153,7 +161,7 @@ function summary(t) {
     maxPoints: t.maxPoints,
     updatedAt: t.updatedAt,
     createdAt: t.createdAt,
-    lastScore: last ? last.result.points : null,
+    lastScore: t.officialGrade ? t.officialGrade.points : last ? last.result.points : null,
     gradedAt: last ? last.at : null,
     stepErrors: steps.filter((r) => r.status === 'error').length,
     stepWarnings: steps.filter((r) => r.status === 'warn').length,
@@ -287,7 +295,7 @@ async function callCompute(env, path, body) {
   return data
 }
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts', 'gradingMode']
 
 // The English (promptHtml) and Finnish (promptHtmlFi) statements are "in sync" when
 // promptFiSourceHash = sha256(promptHtml) and promptFiHash = sha256(promptHtmlFi): then neither is translated again.
@@ -295,6 +303,14 @@ async function markInSync(task) {
   task.promptFiSourceHash = await sha256Hex(task.promptHtml || '')
   task.promptFiHash = await sha256Hex(task.promptHtmlFi || '')
 }
+
+// what changed on the task besides the new grading: its official grade and step checks made with the grading
+const afterGrading = (t, set) => ({
+  officialGrade: t.officialGrade || null,
+  mode: effectiveMode(t, set),
+  lastCheck: t.lastCheck || null,
+  partChecks: (t.parts || []).map((p) => ({ id: p.id, lastCheck: p.lastCheck || null })),
+})
 
 // A Finnish statement that comes with the task (import, task-writing chats) counts as the translation
 // of the English one, so it is not translated again until one of them is edited.
@@ -336,6 +352,15 @@ async function handlePublic(path, request, env) {
       guidelines: str(src.guidelines, 20000),
       lastCheck: src.lastCheck && Array.isArray(src.lastCheck.results) ? { results: src.lastCheck.results.slice(0, 400) } : null,
     }
+    // a task in parts: labels and points from the task, the statement and answer of each part from body.parts
+    const list = (v, n) => (Array.isArray(v) ? v.slice(0, n) : [])
+    const parts = list(src.parts, 26).map((p, i) => ({
+      label: str(p?.label, 8) || 'abcdefghijklmnopqrstuvwxyz'[i],
+      maxPoints: Math.max(0, Math.min(60, Math.round(Number(p?.maxPoints)) || 0)),
+      promptItems: list(body.parts?.[i]?.promptItems, 2000),
+      items: list(body.parts?.[i]?.items, 4000),
+      lastCheck: p?.lastCheck && Array.isArray(p.lastCheck.results) ? { results: p.lastCheck.results.slice(0, 400) } : null,
+    }))
     const limit = Number(env.FREE_GRADES_PER_DAY || 6)
     const ip = request.headers.get('cf-connecting-ip') || 'unknown'
     const key = `meta/free-grades/${new Date().toISOString().slice(0, 10)}/${(await sha256hex('desq-free:' + ip)).slice(0, 24)}`
@@ -344,7 +369,7 @@ async function handlePublic(path, request, env) {
       return json({ error: `You have used today's ${limit} free gradings. Sign in with Google (free) for more; step checks still work.` }, 429)
     }
     await env.DATA.put(key, String(used + 1))
-    const result = await callCompute(env, '/internal/grade', { task, items: body.items || [], promptItems: body.promptItems || [] })
+    const result = await callCompute(env, '/internal/grade', { task, items: body.items || [], promptItems: body.promptItems || [], parts: parts.length ? parts : undefined, lang: body.lang === 'fi' ? 'fi' : 'en' })
     return json({ at: new Date().toISOString(), model: result.model, usage: result.usage, result: result.grade, freeLeft: limit - used - 1 })
   }
   return null
@@ -378,6 +403,7 @@ async function handleData(path, request, env) {
       gradings: [],
     }
     if (body.parts) applyTaskEdit(task, { parts: body.parts }, ['parts'])
+    creationFields(task, body)
     await adoptFinnish(task, body)
     await writeTask(env, task)
     // a new task made inside a set
@@ -407,7 +433,8 @@ async function handleData(path, request, env) {
       }
       t.updatedAt = new Date().toISOString()
       await writeTask(env, t)
-      return json({ ok: true, updatedAt: t.updatedAt })
+      const refused = 'gradingMode' in body ? modeChange(t, body.gradingMode) : null
+      return json({ ok: true, updatedAt: t.updatedAt, gradingMode: t.gradingMode || 'drill', ...(refused && !refused.ok ? { refused: refused.error } : {}) })
     }
     if (method === 'DELETE') {
       // never deleted outright: moved to trash/
@@ -483,35 +510,62 @@ async function handleData(path, request, env) {
   if ((m = path.match(/^\/api\/tasks\/([^/]+)\/check$/)) && method === 'POST') {
     const t = await readTask(env, m[1])
     if (!t) return json({ error: 'not found' }, 404)
-    const { items = [] } = await request.json()
+    const { items = [], partId } = await request.json()
+    const part = partId ? (t.parts || []).find((p) => p.id === partId) : null
+    if (partId && !part) return json({ error: 'not found' }, 404)
+    const set = t.setId ? await readSet(env, t.setId) : null
+    if (checksLocked(t, set)) return json({ error: 'Scored task: step checks open after the official grading.' }, 403)
     const out = await callCompute(env, '/internal/check', { items })
-    t.lastCheck = { at: new Date().toISOString(), items, results: out.results || [] }
+    const check = { at: new Date().toISOString(), items, results: out.results || [] }
+    if (part) part.lastCheck = check
+    else t.lastCheck = check
     await writeTask(env, t)
-    return json(t.lastCheck)
+    return json(check)
   }
 
   if ((m = path.match(/^\/api\/tasks\/([^/]+)\/grade$/)) && method === 'POST') {
     const t = await readTask(env, m[1])
     if (!t) return json({ error: 'not found' }, 404)
     const body = await request.json()
-    const items = await inlineImages(env, body.items || [])
-    const promptItems = await inlineImages(env, body.promptItems || [])
+    const lang = body.lang === 'fi' ? 'fi' : 'en'
+    const set = t.setId ? await readSet(env, t.setId) : null
+    const parts = gradeParts(t, body.parts)
     const limit = Number(env.GUEST_GRADES_PER_DAY || 10)
     if (!(await underDailyLimit(env, 'grades', limit))) {
       return json({ error: `Daily grading limit reached (${limit}). Step checks still work.` }, 429)
     }
-    const result = await callCompute(env, '/internal/grade', { task: t, items, promptItems })
-    const entry = {
-      at: new Date().toISOString(),
-      model: result.model,
-      answerSnapshot: t.answerHtml,
-      usage: result.usage,
-      result: result.grade,
+    // a scored task's step checks wait for the official grading: the grader still gets one, made here
+    const checkHere = checksLocked(t, set)
+    if (checkHere) {
+      const check = async (list) => {
+        if (!list.some((i) => i.kind === 'math')) return null
+        const out = await callCompute(env, '/internal/check', { items: list })
+        return { at: new Date().toISOString(), items: list, results: out.results || [] }
+      }
+      if (parts) {
+        for (const p of parts) {
+          p.lastCheck = (await check(p.items)) || p.lastCheck
+          const stored = t.parts.find((x) => x.id === p.id)
+          if (stored) stored.lastCheck = p.lastCheck
+        }
+      } else t.lastCheck = (await check(body.items || [])) || t.lastCheck
     }
-    t.gradings = t.gradings || []
-    t.gradings.push(entry)
-    await writeTask(env, t)
-    return json(entry)
+    const items = await inlineImages(env, body.items || [])
+    const promptItems = await inlineImages(env, body.promptItems || [])
+    for (const p of parts || []) {
+      p.items = await inlineImages(env, p.items)
+      p.promptItems = await inlineImages(env, p.promptItems)
+    }
+    const result = await callCompute(env, '/internal/grade', { task: t, items, promptItems, parts, lang })
+    // read again: the task may have been saved while Claude was grading (step checks made above go with it)
+    const fresh = (await readTask(env, m[1])) || t
+    if (fresh !== t && checkHere) {
+      fresh.lastCheck = t.lastCheck
+      for (const p of fresh.parts || []) p.lastCheck = (t.parts || []).find((x) => x.id === p.id)?.lastCheck ?? p.lastCheck
+    }
+    const entry = recordGrading(fresh, { model: result.model, usage: result.usage, result: result.grade, lang }, set, undefined, t)
+    await writeTask(env, fresh)
+    return json({ ...entry, after: afterGrading(fresh, set) })
   }
 
   // the other language's statement, made ahead of time after one of them is saved (never on the EN/FI click).
@@ -522,22 +576,29 @@ async function handleData(path, request, env) {
     if (!t) return json({ error: 'not found' }, 404)
     const body = await request.json().catch(() => ({}))
     const from = body.from === 'fi' ? 'fi' : 'en'
-    const source = (from === 'en' ? t.promptHtml : t.promptHtmlFi) || ''
+    // partId: one part's statement (each part has its own EN/FI pair); otherwise the task's own (the introduction)
+    const partId = typeof body.partId === 'string' ? body.partId : null
+    const target = (task) => (partId ? (task.parts || []).find((p) => p.id === partId) : task)
+    const x0 = target(t)
+    if (!x0) return json({ error: 'not found' }, 404)
+    const source = (from === 'en' ? x0.promptHtml : x0.promptHtmlFi) || ''
     const hash = await sha256Hex(source)
-    const pair = (x, extra = {}) => json({ promptHtml: x.promptHtml || '', promptHtmlFi: x.promptHtmlFi || '', promptFiSourceHash: x.promptFiSourceHash, promptFiHash: x.promptFiHash, ...extra })
-    if ((from === 'en' ? t.promptFiSourceHash : t.promptFiHash) === hash) return pair(t, { cached: true })
+    const pair = (x, extra = {}) => json({ partId, promptHtml: x.promptHtml || '', promptHtmlFi: x.promptHtmlFi || '', promptFiSourceHash: x.promptFiSourceHash, promptFiHash: x.promptFiHash, ...extra })
+    if ((from === 'en' ? x0.promptFiSourceHash : x0.promptFiHash) === hash) return pair(x0, { cached: true })
     const out = source.trim()
       ? await translateHtml(source, { from, apiKey: env.ANTHROPIC_API_KEY, model: env.TRANSLATE_MODEL || env.CLAUDE_MODEL })
       : ''
     // read again just before writing, so an edit saved during the translation is not lost
     const fresh = (await readTask(env, m[1])) || t
-    const freshSource = (from === 'en' ? fresh.promptHtml : fresh.promptHtmlFi) || ''
-    if ((await sha256Hex(freshSource)) !== hash) return pair(fresh, { stale: true })
-    if (from === 'en') fresh.promptHtmlFi = out
-    else fresh.promptHtml = out
-    await markInSync(fresh)
+    const x = target(fresh)
+    if (!x) return json({ error: 'not found' }, 404)
+    const freshSource = (from === 'en' ? x.promptHtml : x.promptHtmlFi) || ''
+    if ((await sha256Hex(freshSource)) !== hash) return pair(x, { stale: true })
+    if (from === 'en') x.promptHtmlFi = out
+    else x.promptHtml = out
+    await markInSync(x)
     await writeTask(env, fresh)
-    return pair(fresh)
+    return pair(x)
   }
 
   // a study file from the user's own Google Drive -> separate tasks (the browser reads the file and sends its content)
@@ -701,6 +762,9 @@ async function handleData(path, request, env) {
         else t.maxPoints = partsTotal(t.parts)
       }
       const old = await readTask(env, t.id)
+      if (t.gradingMode !== 'scored') delete t.gradingMode
+      if (t.allowStepCheck !== true) delete t.allowStepCheck
+      protectScored(old, t) // an official grading can't be changed or cleared
       // membership comes from the sets: keep the stored one unless this import says otherwise
       if (!t.setId && old?.setId) t.setId = old.setId
       if (t.setId && !sets.has(t.setId) && !(await readSet(env, t.setId))) delete t.setId
