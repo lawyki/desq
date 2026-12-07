@@ -8,6 +8,7 @@ import { Container, getContainer } from '@cloudflare/containers'
 import { Buffer } from 'node:buffer'
 import { translateHtml, sha256Hex } from '../server/translate.mjs'
 import { extractTasks, statementToHtml } from '../server/extract.mjs'
+import { newSet, updateSet, importedSet, setTaskOps, applyTaskEdit, importedParts, partsTotal, taskStatus } from '../public/sets.js'
 
 export class DesqCompute extends Container {
   defaultPort = 8080
@@ -159,6 +160,8 @@ function summary(t) {
     driveFileId: t.origin?.driveFileId || undefined,
     driveNumber: t.origin?.number || undefined,
     driveConflict: t.driveConflict ? true : undefined,
+    setId: t.setId || undefined,
+    ...taskStatus(t),
   }
 }
 
@@ -175,6 +178,63 @@ async function writeTask(env, task) {
     httpMetadata: { contentType: 'application/json' },
     customMetadata: meta.length < 1900 ? { summary: meta } : {},
   })
+}
+
+// ---------------------------------------------------------------- task sets (docs/roadmap-sets-polish-lean.md, A)
+const setKey = (id) => {
+  if (!ID_RE.test(id)) throw new Error('bad id')
+  return `sets/${id}.json`
+}
+async function readSet(env, id) {
+  const obj = await env.DATA.get(setKey(id))
+  return obj ? obj.json() : null
+}
+async function writeSet(env, set) {
+  await env.DATA.put(setKey(set.id), JSON.stringify(set, null, 2), { httpMetadata: { contentType: 'application/json' } })
+}
+async function listSets(env) {
+  const out = []
+  let cursor
+  do {
+    const page = await env.DATA.list({ prefix: 'sets/', cursor })
+    for (const o of page.objects) {
+      const s = await (await env.DATA.get(o.key))?.json().catch(() => null)
+      if (s) out.push(s)
+    }
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+  return out.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+}
+
+// add, remove or reorder the tasks of a set; tasks that join leave their old set, and task.setId follows
+async function changeSetTasks(env, set, ops) {
+  const now = new Date().toISOString()
+  const { set: next, added, removed } = setTaskOps(set, ops)
+  const others = new Map()
+  for (const id of added) {
+    const t = await readTask(env, id)
+    if (!t) {
+      next.taskIds = next.taskIds.filter((x) => x !== id)
+      continue
+    }
+    if (t.setId && t.setId !== next.id) {
+      const old = others.get(t.setId) || (await readSet(env, t.setId))
+      if (old) others.set(old.id, { ...old, taskIds: (old.taskIds || []).filter((x) => x !== id) })
+    }
+    t.setId = next.id
+    await writeTask(env, t)
+  }
+  for (const id of removed) {
+    const t = await readTask(env, id)
+    if (t && t.setId === next.id) {
+      delete t.setId
+      await writeTask(env, t)
+    }
+  }
+  for (const o of others.values()) await writeSet(env, { ...o, updatedAt: now })
+  next.updatedAt = now
+  await writeSet(env, next)
+  return next
 }
 
 async function listTasks(env) {
@@ -227,7 +287,7 @@ async function callCompute(env, path, body) {
   return data
 }
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
 
 // The English (promptHtml) and Finnish (promptHtmlFi) statements are "in sync" when
 // promptFiSourceHash = sha256(promptHtml) and promptFiHash = sha256(promptHtmlFi): then neither is translated again.
@@ -317,8 +377,15 @@ async function handleData(path, request, env) {
       lastCheck: null,
       gradings: [],
     }
+    if (body.parts) applyTaskEdit(task, { parts: body.parts }, ['parts'])
     await adoptFinnish(task, body)
     await writeTask(env, task)
+    // a new task made inside a set
+    const set = typeof body.setId === 'string' && ID_RE.test(body.setId) ? await readSet(env, body.setId) : null
+    if (set) {
+      await changeSetTasks(env, set, { add: [task.id], index: Number.isInteger(body.index) ? body.index : undefined })
+      task.setId = set.id
+    }
     return json(task)
   }
 
@@ -333,7 +400,7 @@ async function handleData(path, request, env) {
       if (!t) return json({ error: 'not found' }, 404)
       const body = await request.json()
       const before = { en: t.promptHtml || '', fi: t.promptHtmlFi || '' }
-      for (const k of EDITABLE) if (k in body) t[k] = body[k]
+      applyTaskEdit(t, body, EDITABLE)
       // both statements sent changed in one request (e.g. a task-writing chat): they belong together
       if ((t.promptHtml || '') !== before.en && (t.promptHtmlFi || '') !== before.fi && (t.promptHtmlFi || '').trim()) {
         await markInSync(t)
@@ -346,10 +413,58 @@ async function handleData(path, request, env) {
       // never deleted outright: moved to trash/
       const obj = await env.DATA.get(taskKey(id))
       if (!obj) return json({ error: 'not found' }, 404)
-      await env.DATA.put(`trash/${id}.json`, await obj.text())
+      const text = await obj.text()
+      await env.DATA.put(`trash/${id}.json`, text)
       await env.DATA.delete(taskKey(id))
+      // it leaves its set (the trashed copy keeps setId, so a restore can put it back)
+      let t = {}
+      try {
+        t = JSON.parse(text)
+      } catch {}
+      if (t.setId) {
+        const set = await readSet(env, t.setId)
+        if (set) await writeSet(env, { ...set, taskIds: (set.taskIds || []).filter((x) => x !== id), updatedAt: new Date().toISOString() })
+      }
       return json({ ok: true })
     }
+  }
+
+  // ---------------------------------------------------------------- sets
+  if (path === '/api/sets' && method === 'GET') return json(await listSets(env))
+  if (path === '/api/sets' && method === 'POST') {
+    const body = await request.json().catch(() => ({}))
+    let set = newSet({ ...body, id: undefined })
+    await writeSet(env, set)
+    if (Array.isArray(body.taskIds) && body.taskIds.length) set = await changeSetTasks(env, set, { add: body.taskIds })
+    return json(set)
+  }
+  if ((m = path.match(/^\/api\/sets\/([^/]+)$/))) {
+    const set = await readSet(env, m[1])
+    if (!set) return json({ error: 'not found' }, 404)
+    if (method === 'GET') return json(set)
+    if (method === 'PUT') {
+      const next = updateSet(set, await request.json().catch(() => ({})))
+      await writeSet(env, next)
+      return json(next)
+    }
+    if (method === 'DELETE') {
+      // moved to trash/sets/; its tasks stay, ungrouped
+      await env.DATA.put(`trash/sets/${set.id}.json`, JSON.stringify(set, null, 2))
+      for (const id of set.taskIds || []) {
+        const t = await readTask(env, id)
+        if (t && t.setId === set.id) {
+          delete t.setId
+          await writeTask(env, t)
+        }
+      }
+      await env.DATA.delete(setKey(set.id))
+      return json({ ok: true })
+    }
+  }
+  if ((m = path.match(/^\/api\/sets\/([^/]+)\/tasks$/)) && method === 'POST') {
+    const set = await readSet(env, m[1])
+    if (!set) return json({ error: 'not found' }, 404)
+    return json(await changeSetTasks(env, set, await request.json().catch(() => ({}))))
   }
 
   // two-way Drive sync: the task was edited in Drive and in Desq between two passes, and the Drive version was
@@ -552,21 +667,49 @@ async function handleData(path, request, env) {
         cursor = page.truncated ? page.cursor : undefined
       } while (cursor)
     }
-    return json({ exportedAt: new Date().toISOString(), tasks, images, trash })
+    return json({ exportedAt: new Date().toISOString(), tasks, sets: await listSets(env), images, trash })
   }
 
-  // bring tasks over from a local Desq (same JSON as data/tasks/*.json)
+  // bring tasks over from a local Desq (same JSON as data/tasks/*.json), the browser notebook, or a course chat.
+  // sets: whole sets (as /api/export gives them). set: one set (new, or an existing id) that gets all the imported
+  // tasks in their order; setId: an existing set that gets them. A task's own setId is kept when that set exists.
   if (path === '/api/import' && method === 'POST') {
     const body = await request.json()
+    const now = new Date().toISOString()
+    const sets = new Map()
+    for (const s of Array.isArray(body.sets) ? body.sets : []) {
+      if (!s || typeof s !== 'object') continue
+      const set = importedSet(s, now)
+      await writeSet(env, set)
+      sets.set(set.id, set)
+    }
+    let target = null
+    if (body.set && typeof body.set === 'object') {
+      const existing = ID_RE.test(body.set.id || '') ? await readSet(env, body.set.id) : null
+      target = existing ? updateSet(existing, body.set, now) : newSet(body.set, now)
+      await writeSet(env, target)
+    } else if (typeof body.setId === 'string' && ID_RE.test(body.setId)) target = await readSet(env, body.setId)
     let n = 0
+    const ids = []
     for (const t of body.tasks || []) {
       if (!t || !ID_RE.test(t.id || '')) continue
       // a task that brings its own Finnish statement skips the translation
       if (t.promptHtmlFi && !t.promptFiSourceHash) await markInSync(t)
+      if (t.parts) {
+        t.parts = importedParts(t.parts)
+        if (!t.parts) delete t.parts
+        else t.maxPoints = partsTotal(t.parts)
+      }
+      const old = await readTask(env, t.id)
+      // membership comes from the sets: keep the stored one unless this import says otherwise
+      if (!t.setId && old?.setId) t.setId = old.setId
+      if (t.setId && !sets.has(t.setId) && !(await readSet(env, t.setId))) delete t.setId
       await writeTask(env, t)
+      ids.push(t.id)
       n++
     }
-    return json({ imported: n })
+    if (target) target = await changeSetTasks(env, target, { add: ids, order: [...(target.taskIds || []).filter((id) => !ids.includes(id)), ...ids] })
+    return json({ imported: n, sets: sets.size, set: target ? { id: target.id, title: target.title } : null })
   }
 
   return null

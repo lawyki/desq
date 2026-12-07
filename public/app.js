@@ -1,4 +1,6 @@
 // Desq front end. Vanilla JS around the official YTL rich-text-editor bundle.
+import * as Sets from './sets.js'
+
 const $ = (sel) => document.querySelector(sel)
 
 const state = {
@@ -227,6 +229,11 @@ const remoteStore = {
   check: (id, items) => api('POST', `/api/tasks/${id}/check`, { items }),
   grade: (id, items, promptItems) => api('POST', `/api/tasks/${id}/grade`, { items, promptItems }),
   translate: (id, from) => api('POST', `/api/tasks/${id}/translate`, { from }),
+  listSets: () => api('GET', '/api/sets'),
+  createSet: (body) => api('POST', '/api/sets', body),
+  updateSet: (id, body) => api('PUT', `/api/sets/${id}`, body),
+  removeSet: (id) => api('DELETE', `/api/sets/${id}`),
+  setTasks: (id, ops) => api('POST', `/api/sets/${id}/tasks`, ops),
   async pasteImage(file) {
     const headers = { 'Content-Type': file.type }
     if (auth.token()) headers.Authorization = 'Bearer ' + auth.token()
@@ -239,11 +246,16 @@ const idb = {
   db: null,
   open() {
     return (idb.db ||= new Promise((resolve, reject) => {
-      const r = indexedDB.open('desq', 1)
+      const r = indexedDB.open('desq', 2)
       r.onupgradeneeded = () => {
-        for (const n of ['tasks', 'trash', 'moved']) r.result.createObjectStore(n, { keyPath: 'id' })
+        for (const n of ['tasks', 'trash', 'moved', 'sets', 'setTrash', 'movedSets']) {
+          if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n, { keyPath: 'id' })
+        }
       }
-      r.onsuccess = () => resolve(r.result)
+      r.onsuccess = () => {
+        r.result.onversionchange = () => r.result.close() // a newer Desq in another tab upgrades the database
+        resolve(r.result)
+      }
       r.onerror = () => reject(r.error)
     }))
   },
@@ -272,10 +284,12 @@ function taskSummary(t) {
     gradedAt: last ? last.at : null,
     stepErrors: steps.filter((r) => r.status === 'error').length,
     stepWarnings: steps.filter((r) => r.status === 'warn').length,
+    setId: t.setId || undefined,
+    ...Sets.taskStatus(t),
   }
 }
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
 const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('')
 
 const browserStore = {
@@ -296,12 +310,17 @@ const browserStore = {
       promptHtml: body.promptHtml || '', promptHtmlFi: body.promptHtmlFi || '', guidelines: body.guidelines || '',
       answerHtml: '', answerText: '', createdAt: now, updatedAt: now, lastCheck: null, gradings: [],
     }
+    if (body.parts) Sets.applyTaskEdit(t, { parts: body.parts }, ['parts'])
     await idb.put('tasks', t)
+    if (body.setId && (await idb.get('sets', body.setId))) {
+      await browserStore.setTasks(body.setId, { add: [t.id], index: body.index })
+      t.setId = body.setId
+    }
     return t
   },
   async update(id, body) {
     const t = await browserStore.get(id)
-    for (const k of EDITABLE) if (k in body) t[k] = body[k]
+    Sets.applyTaskEdit(t, body, EDITABLE)
     t.updatedAt = new Date().toISOString()
     await idb.put('tasks', t)
     return { ok: true, updatedAt: t.updatedAt }
@@ -310,6 +329,67 @@ const browserStore = {
     const t = await browserStore.get(id)
     await idb.put('trash', t)
     await idb.del('tasks', id)
+    const set = t.setId ? await idb.get('sets', t.setId) : null
+    if (set) await idb.put('sets', { ...set, taskIds: set.taskIds.filter((x) => x !== id), updatedAt: new Date().toISOString() })
+  },
+  async listSets() {
+    return (await idb.all('sets')).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+  },
+  async createSet(body) {
+    let set = Sets.newSet({ ...body, id: undefined })
+    await idb.put('sets', set)
+    if (Array.isArray(body.taskIds) && body.taskIds.length) set = await browserStore.setTasks(set.id, { add: body.taskIds })
+    return set
+  },
+  async updateSet(id, body) {
+    const set = await idb.get('sets', id)
+    if (!set) throw new Error('Not found')
+    const next = Sets.updateSet(set, body)
+    await idb.put('sets', next)
+    return next
+  },
+  async removeSet(id) {
+    const set = await idb.get('sets', id)
+    if (!set) return
+    for (const tid of set.taskIds || []) {
+      const t = await idb.get('tasks', tid)
+      if (t && t.setId === id) {
+        delete t.setId
+        await idb.put('tasks', t)
+      }
+    }
+    await idb.put('setTrash', set)
+    await idb.del('sets', id)
+  },
+  // add, remove or reorder; tasks that join leave their old set, and task.setId follows (as on the server)
+  async setTasks(id, ops) {
+    const set = await idb.get('sets', id)
+    if (!set) throw new Error('Not found')
+    const now = new Date().toISOString()
+    const { set: next, added, removed } = Sets.setTaskOps(set, ops)
+    for (const tid of added) {
+      const t = await idb.get('tasks', tid)
+      if (!t) {
+        next.taskIds = next.taskIds.filter((x) => x !== tid)
+        continue
+      }
+      if (t.setId && t.setId !== id) {
+        const old = await idb.get('sets', t.setId)
+        if (old) await idb.put('sets', { ...old, taskIds: old.taskIds.filter((x) => x !== tid), updatedAt: now })
+      }
+      t.setId = id
+      await idb.put('tasks', t)
+    }
+    for (const tid of removed) {
+      const t = await idb.get('tasks', tid)
+      if (t && t.setId === id) {
+        delete t.setId
+        await idb.put('tasks', t)
+      }
+    }
+    next.updatedAt = now
+    await idb.put('sets', next)
+    return next
   },
   async check(id, items) {
     const out = await api('POST', '/api/public/check', { items })
@@ -346,8 +426,10 @@ let store = remoteStore
 // after signing in: tasks written in this browser while signed out can move into the account
 async function offerMove() {
   let local = []
+  let localSets = []
   try {
     local = await idb.all('tasks')
+    localSets = await idb.all('sets')
   } catch {
     return
   }
@@ -359,10 +441,14 @@ async function offerMove() {
     e.preventDefault()
     el.textContent = 'Moving…'
     try {
-      await api('POST', '/api/import', { tasks: local })
+      await api('POST', '/api/import', { tasks: local, sets: localSets })
       for (const t of local) {
         await idb.put('moved', t)
         await idb.del('tasks', t.id)
+      }
+      for (const s of localSets) {
+        await idb.put('movedSets', s)
+        await idb.del('sets', s.id)
       }
       el.textContent = `Moved ${local.length} ${local.length === 1 ? 'task' : 'tasks'} to your account.`
       await loadTasks()

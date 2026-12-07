@@ -15,8 +15,12 @@ const PORT = Number(process.env.PORT || 5180)
 const DATA_DIR = process.env.DATA_DIR || path.join(ROOT, 'data')
 const TASK_DIR = path.join(DATA_DIR, 'tasks')
 const IMG_DIR = path.join(DATA_DIR, 'images')
+const SET_DIR = path.join(DATA_DIR, 'sets')
 fs.mkdirSync(TASK_DIR, { recursive: true })
 fs.mkdirSync(IMG_DIR, { recursive: true })
+fs.mkdirSync(SET_DIR, { recursive: true })
+// task sets and multi-part tasks: the same rules as the cloud version and the browser (public/sets.js, an ES module)
+const setsLib = import('../public/sets.js')
 
 const app = express()
 
@@ -91,6 +95,134 @@ const writeTask = (task) => {
   fs.writeFileSync(tmp, JSON.stringify(task, null, 2))
   fs.renameSync(tmp, taskPath(task.id))
 }
+const tryRead = (id) => {
+  try {
+    return readTask(id)
+  } catch {
+    return null
+  }
+}
+
+// ---------- task sets (data/sets/<id>.json; deleted ones go to data/trash/sets/)
+const setPath = (id) => {
+  if (!/^[a-z0-9-]+$/i.test(id)) throw new Error('bad id')
+  return path.join(SET_DIR, id + '.json')
+}
+const readSet = (id) => {
+  try {
+    return JSON.parse(fs.readFileSync(setPath(id), 'utf8'))
+  } catch {
+    return null
+  }
+}
+const writeSet = (set) => {
+  const tmp = setPath(set.id) + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(set, null, 2))
+  fs.renameSync(tmp, setPath(set.id))
+}
+const listSets = () =>
+  fs
+    .readdirSync(SET_DIR)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => readSet(f.slice(0, -5)))
+    .filter(Boolean)
+    .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
+
+// add, remove or reorder the tasks of a set; tasks that join leave their old set, and task.setId follows
+async function changeSetTasks(set, ops) {
+  const { setTaskOps } = await setsLib
+  const now = new Date().toISOString()
+  const { set: next, added, removed } = setTaskOps(set, ops)
+  const others = new Map()
+  for (const id of added) {
+    const t = tryRead(id)
+    if (!t) {
+      next.taskIds = next.taskIds.filter((x) => x !== id)
+      continue
+    }
+    if (t.setId && t.setId !== next.id) {
+      const old = others.get(t.setId) || readSet(t.setId)
+      if (old) others.set(old.id, { ...old, taskIds: (old.taskIds || []).filter((x) => x !== id) })
+    }
+    t.setId = next.id
+    writeTask(t)
+  }
+  for (const id of removed) {
+    const t = tryRead(id)
+    if (t && t.setId === next.id) {
+      delete t.setId
+      writeTask(t)
+    }
+  }
+  for (const o of others.values()) writeSet({ ...o, updatedAt: now })
+  next.updatedAt = now
+  writeSet(next)
+  return next
+}
+
+const route = (fn) => async (req, res) => {
+  try {
+    await fn(req, res)
+  } catch (e) {
+    res.status(400).json({ error: String(e.message || e) })
+  }
+}
+
+app.get('/api/sets', (req, res) => res.json(listSets()))
+app.post(
+  '/api/sets',
+  route(async (req, res) => {
+    const { newSet } = await setsLib
+    let set = newSet({ ...req.body, id: undefined })
+    writeSet(set)
+    if (Array.isArray(req.body.taskIds) && req.body.taskIds.length) set = await changeSetTasks(set, { add: req.body.taskIds })
+    res.json(set)
+  }),
+)
+app.get('/api/sets/:id', (req, res) => {
+  const set = readSet(req.params.id)
+  return set ? res.json(set) : res.status(404).json({ error: 'not found' })
+})
+app.put(
+  '/api/sets/:id',
+  route(async (req, res) => {
+    const { updateSet } = await setsLib
+    const set = readSet(req.params.id)
+    if (!set) return res.status(404).json({ error: 'not found' })
+    const next = updateSet(set, req.body || {})
+    writeSet(next)
+    res.json(next)
+  }),
+)
+app.delete(
+  '/api/sets/:id',
+  route(async (req, res) => {
+    const set = readSet(req.params.id)
+    if (!set) return res.status(404).json({ error: 'not found' })
+    const trash = path.join(DATA_DIR, 'trash', 'sets')
+    fs.mkdirSync(trash, { recursive: true })
+    for (const id of set.taskIds || []) {
+      const t = tryRead(id)
+      if (t && t.setId === set.id) {
+        delete t.setId
+        writeTask(t)
+      }
+    }
+    fs.renameSync(setPath(set.id), path.join(trash, set.id + '.json'))
+    res.json({ ok: true })
+  }),
+)
+app.post(
+  '/api/sets/:id/tasks',
+  route(async (req, res) => {
+    const set = readSet(req.params.id)
+    if (!set) return res.status(404).json({ error: 'not found' })
+    res.json(await changeSetTasks(set, req.body || {}))
+  }),
+)
+
+let statusOf = () => ({})
+setsLib.then((m) => (statusOf = m.taskStatus))
 
 app.get('/api/tasks', (req, res) => {
   const tasks = fs
@@ -113,6 +245,8 @@ app.get('/api/tasks', (req, res) => {
           gradedAt: last ? last.at : null,
           stepErrors: steps.filter((r) => r.status === 'error').length,
           stepWarnings: steps.filter((r) => r.status === 'warn').length,
+          setId: t.setId || undefined,
+          ...statusOf(t),
         }
       } catch {
         return null
@@ -123,7 +257,8 @@ app.get('/api/tasks', (req, res) => {
   res.json(tasks)
 })
 
-app.post('/api/tasks', (req, res) => {
+app.post('/api/tasks', route(async (req, res) => {
+  const { applyTaskEdit } = await setsLib
   const now = new Date().toISOString()
   const id = now.slice(0, 10) + '-' + crypto.randomBytes(3).toString('hex')
   const task = {
@@ -144,9 +279,16 @@ app.post('/api/tasks', (req, res) => {
     lastCheck: null,
     gradings: [],
   }
+  if (req.body.parts) applyTaskEdit(task, { parts: req.body.parts }, ['parts'])
   writeTask(task)
+  // a new task made inside a set
+  const set = typeof req.body.setId === 'string' ? readSet(req.body.setId) : null
+  if (set) {
+    await changeSetTasks(set, { add: [task.id], index: Number.isInteger(req.body.index) ? req.body.index : undefined })
+    task.setId = set.id
+  }
   res.json(task)
-})
+}))
 
 app.get('/api/tasks/:id', (req, res) => {
   try {
@@ -156,13 +298,14 @@ app.get('/api/tasks/:id', (req, res) => {
   }
 })
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
 const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex')
-app.put('/api/tasks/:id', (req, res) => {
+app.put('/api/tasks/:id', async (req, res) => {
   try {
+    const { applyTaskEdit } = await setsLib
     const task = readTask(req.params.id)
     const before = { en: task.promptHtml || '', fi: task.promptHtmlFi || '' }
-    for (const k of EDITABLE) if (k in req.body) task[k] = req.body[k]
+    applyTaskEdit(task, req.body, EDITABLE)
     // both statements changed in one request (e.g. a task-writing chat): they belong together
     if ((task.promptHtml || '') !== before.en && (task.promptHtmlFi || '') !== before.fi && (task.promptHtmlFi || '').trim()) {
       task.promptFiSourceHash = sha256(task.promptHtml)
@@ -180,12 +323,68 @@ app.delete('/api/tasks/:id', (req, res) => {
   try {
     const trash = path.join(DATA_DIR, 'trash')
     fs.mkdirSync(trash, { recursive: true })
+    const t = tryRead(req.params.id)
     fs.renameSync(taskPath(req.params.id), path.join(trash, req.params.id + '.json'))
+    // it leaves its set (the trashed copy keeps setId, so a restore can put it back)
+    const set = t?.setId ? readSet(t.setId) : null
+    if (set) writeSet({ ...set, taskIds: (set.taskIds || []).filter((x) => x !== t.id), updatedAt: new Date().toISOString() })
     res.json({ ok: true })
   } catch (e) {
     res.status(400).json({ error: String(e.message || e) })
   }
 })
+
+// ---------- everything at once: the same /api/export and /api/import as the cloud version
+app.get('/api/export', (req, res) => {
+  const tasks = fs.readdirSync(TASK_DIR).filter((f) => f.endsWith('.json')).map((f) => tryRead(f.slice(0, -5))).filter(Boolean)
+  const images = fs.readdirSync(IMG_DIR).map((name) => ({ name, size: fs.statSync(path.join(IMG_DIR, name)).size }))
+  let trash = []
+  try {
+    trash = fs.readdirSync(path.join(DATA_DIR, 'trash')).filter((f) => /^[a-z0-9-]+\.json$/i.test(f)).map((f) => f.slice(0, -5))
+  } catch {}
+  res.json({ exportedAt: new Date().toISOString(), tasks, sets: listSets(), images, trash })
+})
+// sets: whole sets; set: one set (new, or an existing id) that gets all the imported tasks; setId: an existing set
+app.post(
+  '/api/import',
+  route(async (req, res) => {
+    const { importedSet, newSet, updateSet, importedParts, partsTotal } = await setsLib
+    const body = req.body || {}
+    const sets = new Map()
+    for (const s of Array.isArray(body.sets) ? body.sets : []) {
+      if (!s || typeof s !== 'object') continue
+      const set = importedSet(s)
+      writeSet(set)
+      sets.set(set.id, set)
+    }
+    let target = null
+    if (body.set && typeof body.set === 'object') {
+      const existing = /^[a-z0-9-]+$/i.test(body.set.id || '') ? readSet(body.set.id) : null
+      target = existing ? updateSet(existing, body.set) : newSet(body.set)
+      writeSet(target)
+    } else if (typeof body.setId === 'string') target = readSet(body.setId)
+    const ids = []
+    for (const t of body.tasks || []) {
+      if (!t || !/^[a-z0-9-]+$/i.test(t.id || '')) continue
+      if (t.promptHtmlFi && !t.promptFiSourceHash) {
+        t.promptFiSourceHash = sha256(t.promptHtml || '')
+        t.promptFiHash = sha256(t.promptHtmlFi)
+      }
+      if (t.parts) {
+        t.parts = importedParts(t.parts)
+        if (!t.parts) delete t.parts
+        else t.maxPoints = partsTotal(t.parts)
+      }
+      const old = tryRead(t.id)
+      if (!t.setId && old?.setId) t.setId = old.setId
+      if (t.setId && !sets.has(t.setId) && !readSet(t.setId)) delete t.setId
+      writeTask(t)
+      ids.push(t.id)
+    }
+    if (target) target = await changeSetTasks(target, { add: ids, order: [...(target.taskIds || []).filter((id) => !ids.includes(id)), ...ids] })
+    res.json({ imported: ids.length, sets: sets.size, set: target ? { id: target.id, title: target.title } : null })
+  }),
+)
 
 // ---------- step checking (SymPy worker)
 const checker = new StepChecker(ROOT)
