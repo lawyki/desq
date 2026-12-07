@@ -50,7 +50,7 @@ async function api(method, url, body, retried = false) {
     throw new Error('Signed out: sign in again.')
   }
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(data.error || res.statusText)
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code })
   return data
 }
 
@@ -2379,6 +2379,10 @@ async function followHash() {
 // drivesync.js. Uses the drive.file scope (Desq sees only what it made) and, for the Inbox, drive.readonly.
 const drive = {
   token: null, tokenUntil: 0, canRead: false, client: null,
+  // phase 2: the Worker keeps a lasting Drive permission (config.driveOffline: set up on the server;
+  // connected: this user gave it) and hands out access tokens, so there is no "sign in again"
+  connected: false,
+  holder: 'tab-' + Math.random().toString(36).slice(2, 10), // this tab, for the sync lock shared with the server
   sync: null, // meta/drive-sync.json
   oldBackup: null, // meta/drive.json of the old one-way "Desq backup", if there was one
   syncing: false, again: false, timer: null, report: null, error: null, needSignIn: false, notices: [],
@@ -2406,6 +2410,7 @@ function loadGsi() {
 // by itself (Google includes the scopes granted earlier)
 async function driveToken(interactive, read = false) {
   if (drive.token && Date.now() < drive.tokenUntil && (!read || drive.canRead)) return drive.token
+  if (state.config.driveOffline) return driveTokenFromServer(interactive, read)
   if (!interactive && read && !drive.canRead) throw new Error('sign in to Google Drive again')
   if (!interactive && (!drive.token || Date.now() >= drive.tokenUntil)) throw new Error('sign in to Google Drive again')
   await loadGsi()
@@ -2431,6 +2436,62 @@ async function driveToken(interactive, read = false) {
 }
 
 const driveTokenValid = () => Boolean(drive.token && Date.now() < drive.tokenUntil)
+// a pass can start without a click: the token is valid, or the Worker makes a new one
+const driveCanPass = () => driveTokenValid() || drive.connected
+
+const DRIVE_FILE = 'https://www.googleapis.com/auth/drive.file'
+function useServerToken(t) {
+  drive.token = t.access_token
+  drive.tokenUntil = Date.now() + (Number(t.expires_in || 3600) - 60) * 1000
+  drive.canRead = Boolean(t.canRead)
+  drive.connected = true
+  drive.needSignIn = false
+  state.config.driveConnected = true
+  return drive.token
+}
+
+// phase 2: access tokens come from the Worker, made from the lasting permission given once. Without it (never given,
+// withdrawn in the Google Account, or the read permission is needed) the Google window asks for it, after a click.
+async function driveTokenFromServer(interactive, read, fresh = false) {
+  if (drive.connected) {
+    try {
+      const t = useServerToken(await api('GET', '/api/drive/token' + (fresh ? '?fresh=1' : '')))
+      if (!read || drive.canRead) return t
+    } catch (e) {
+      if (!['not_connected', 'reconnect', 'unreadable'].includes(e.code)) throw e
+      drive.connected = false
+      state.config.driveConnected = false
+      drive.token = null
+    }
+  }
+  if (!interactive) throw new Error('sign in to Google Drive again')
+  return driveConnect(read || drive.canRead)
+}
+
+// the Google window for the lasting permission: a one-time code that the Worker trades for it
+async function driveConnect(read) {
+  await loadGsi()
+  const code = await new Promise((resolve, reject) => {
+    google.accounts.oauth2
+      .initCodeClient({
+        client_id: state.config.googleClientId,
+        scope: [DRIVE_FILE, ...(read ? [DRIVE_READ] : [])].join(' '),
+        ux_mode: 'popup',
+        include_granted_scopes: true,
+        login_hint: state.config.user || undefined,
+        callback: (r) => (r.error ? reject(new Error(r.error)) : resolve(r.code)),
+        error_callback: (e) => reject(new Error(e.type || 'popup closed')),
+      })
+      .requestCode()
+  })
+  const t = useServerToken(await api('POST', '/api/drive/connect', { code }))
+  if (drive.sync?.disconnected) {
+    delete drive.sync.disconnected
+    await api('PUT', '/api/drive/sync-state', drive.sync).catch(() => {})
+  }
+  if (read && !drive.canRead) throw new Error('access_denied')
+  return t
+}
 
 async function gd(method, url, body, headers = {}) {
   const res = await fetch(url, { method, headers: { Authorization: `Bearer ${drive.token}`, ...headers }, body })
@@ -2535,7 +2596,7 @@ function desqForSync() {
       if (!res.ok) throw new Error(`image ${name}: ${res.status}`)
       return res.blob()
     },
-    saveState: (s) => api('PUT', '/api/drive/sync-state', s),
+    saveState: (s) => api('PUT', `/api/drive/sync-state?lock=${drive.holder}`, s), // also renews this tab's lock
     setTasks: (id, ops) => api('POST', `/api/sets/${id}/tasks`, ops),
   }
 }
@@ -2549,13 +2610,14 @@ function schedulePass(delay = 20_000) {
 // something changed in this notebook: Drive follows
 const driveChanged = () => schedulePass()
 
-async function runPass({ interactive = false } = {}) {
+async function runPass({ interactive = false, retried = false } = {}) {
   if (!drive.sync?.folderId) return
+  if (drive.sync.disconnected && !interactive) return
   if (drive.syncing) {
     drive.again = true
     return
   }
-  if (!interactive && !driveTokenValid()) {
+  if (!interactive && !driveCanPass()) {
     // the browser opens the Google window only after a click
     drive.needSignIn = true
     renderDrive()
@@ -2563,31 +2625,60 @@ async function runPass({ interactive = false } = {}) {
   }
   drive.syncing = true
   renderDrive()
+  let retryNow = false
   try {
     await driveToken(interactive) // first, while the click still counts for the Google window
     await flushSave()
     const sync = await loadSync()
     const pass = async () => {
-      // the latest state: another tab or device may have synced since
-      const saved = await api('GET', '/api/drive/sync-state')
-      if (!saved.folderId) return { state: saved, report: null }
-      return sync.syncPass({ drive: driveClientNow(sync), desq: desqForSync(), state: saved, canRead: drive.canRead })
+      // one pass at a time across tabs, devices and the scheduled pass on the server
+      const lock = await api('POST', '/api/drive/lock', { holder: drive.holder }).catch((e) => (e.status === 409 ? null : Promise.reject(e)))
+      if (!lock) return { busy: true }
+      try {
+        // the latest state: another tab, device or the server may have synced since
+        const saved = await api('GET', '/api/drive/sync-state')
+        if (!saved.folderId) return { state: saved, report: null }
+        if (saved.disconnected) delete saved.disconnected
+        // the server leaves the syncing to an open tab while it keeps passing
+        saved.lastPassBy = 'browser'
+        saved.serverError = null
+        return await sync.syncPass({ drive: driveClientNow(sync), desq: desqForSync(), state: saved, canRead: drive.canRead })
+      } finally {
+        api('POST', '/api/drive/lock', { holder: drive.holder, release: true }).catch(() => {})
+      }
     }
     // one pass at a time across this browser's tabs
     const r = navigator.locks ? await navigator.locks.request('desq-drive-sync', pass) : await pass()
+    if (r.busy) {
+      // another device or the server is syncing: try again in half a minute
+      clearTimeout(drive.timer)
+      drive.timer = setTimeout(() => runPass(), 30_000)
+      return
+    }
     drive.sync = r.state
     drive.report = r.report
     drive.error = null
     if (r.report) await afterPass(r.report)
   } catch (e) {
-    if (/sign in to Google Drive again|Drive 401|popup|access_denied/.test(e.message)) {
+    if (/Drive 401/.test(e.message) && drive.connected && !retried) {
+      // the access token died early: one new one from the Worker, then the pass again
+      drive.token = null
+      try {
+        useServerToken(await api('GET', '/api/drive/token?fresh=1'))
+        retryNow = true
+      } catch {
+        drive.connected = false
+        drive.needSignIn = true
+      }
+    } else if (/sign in to Google Drive again|Drive 401|popup|access_denied/.test(e.message)) {
       drive.needSignIn = true
       if (/Drive 401/.test(e.message)) drive.token = null
     } else drive.error = e.message
   } finally {
     drive.syncing = false
     renderDrive()
-    if (drive.again) {
+    if (retryNow) setTimeout(() => runPass({ interactive, retried: true }))
+    else if (drive.again) {
       drive.again = false
       schedulePass(2000)
     }
@@ -2666,13 +2757,25 @@ function renderDrive(msg) {
     lines.push('<a href="#" data-drive="setup">Sync with Google Drive</a>')
   } else {
     const rootProblem = (s.problems || []).find((p) => p.kind === 'root')
-    if (rootProblem) {
+    if (s.disconnected) {
+      lines.push(`Drive · disconnected · <a href="#" data-drive="sync">Connect again</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>`)
+    } else if (rootProblem) {
       lines.push(`Drive: <a href="${esc(rootProblem.link || folderUrl(s.folderId))}" target="_blank" rel="noopener">${esc(rootProblem.message)}</a> · <a href="#" data-drive="sync">Sync now</a> · <a href="#" data-drive="restart">Start again</a>`)
     } else {
-      lines.push(`Drive · ${s.lastSync ? `synced ${esc(timeShort(s.lastSync))}` : 'not synced yet'} · <a href="#" data-drive="sync">Sync now</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>`)
+      const off = drive.connected ? ' · <a href="#" data-drive="disconnect" title="Desq forgets its Drive permission; the Desq folder stays in your Drive">Disconnect</a>' : ''
+      lines.push(`Drive · ${s.lastSync ? `synced ${esc(timeShort(s.lastSync))}` : 'not synced yet'} · <a href="#" data-drive="sync">Sync now</a> · <a href="${esc(folderUrl(s.folderId))}" target="_blank" rel="noopener">Open folder</a>${off}`)
     }
     const problems = []
-    if (drive.needSignIn) problems.push('<a href="#" data-drive="sync">Drive: sign in again</a>')
+    const offline = state.config.driveOffline
+    if (s.disconnected) {
+      // nothing more to show until it is connected again
+    } else if (drive.needSignIn) {
+      // with lasting access set up on the server, one click gives it, and this does not come back
+      problems.push(offline
+        ? '<a href="#" data-drive="sync" title="Give Desq lasting Drive access once: it then also syncs every 10 minutes with no tab open">Drive: connect again</a>'
+        : '<a href="#" data-drive="sync">Drive: sign in again</a>')
+    }
+    if (s.serverError && !s.disconnected) problems.push(`<span title="${esc(timeShort(s.serverError.at))}">Sync with no tab open failed: ${esc(s.serverError.message)}</span>`)
     const conflicts = state.tasks.filter((t) => t.driveConflict)
     if (conflicts.length) problems.push(`<a href="#" data-drive="conflict" title="${esc(conflicts.map((t) => t.title).join(', '))}">${plural(conflicts.length, 'conflict', 'conflicts')}</a>`)
     const unreadable = s.unreadable || []
@@ -2722,6 +2825,7 @@ async function driveInit() {
   const [s, old] = await Promise.all([api('GET', '/api/drive/sync-state').catch(() => ({})), api('GET', '/api/drive').catch(() => ({}))])
   drive.sync = s
   drive.oldBackup = old
+  drive.connected = Boolean(state.config.driveOffline && state.config.driveConnected)
   renderDrive()
   // ready before the first click: the browser lets the Google window open only right after a click
   loadGsi().catch(() => {})
@@ -2734,6 +2838,21 @@ async function driveInit() {
     const what = a.dataset.drive
     if (what === 'setup') driveSetup()
     else if (what === 'sync') runPass({ interactive: true })
+    else if (what === 'disconnect') {
+      if (!confirm('Disconnect Google Drive? Desq stops syncing and forgets its Drive permission. The Desq folder and its files stay in your Drive, and your tasks stay in Desq.')) return
+      try {
+        await api('POST', '/api/drive/disconnect')
+        drive.connected = false
+        drive.token = null
+        drive.tokenUntil = 0
+        state.config.driveConnected = false
+        drive.sync = { ...(await api('GET', '/api/drive/sync-state')), disconnected: true }
+        await api('PUT', '/api/drive/sync-state', drive.sync)
+      } catch (err) {
+        drive.error = err.message
+      }
+      renderDrive()
+    }
     else if (what === 'allow-read') {
       try {
         await driveToken(true, true)
@@ -2756,10 +2875,30 @@ async function driveInit() {
       renderDrive()
     }
   })
-  // keep syncing quietly every 5 minutes while the Google permission is still valid (about an hour)
+  // keep syncing quietly every 5 minutes: while the Google permission is valid (about an hour), or always when the
+  // Worker keeps a lasting one (then it also syncs every 10 minutes with no tab open)
   setInterval(() => {
-    if (drive.sync?.folderId && driveTokenValid()) runPass()
+    if (drive.sync?.folderId && driveCanPass()) runPass()
   }, 5 * 60 * 1000)
+  // back to a tab that slept (a closed laptop): the server may have synced meanwhile, so the open task is refreshed
+  // before it is typed in, and a pass follows
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible') return
+    const t = state.current
+    if (t && !state.dirty) {
+      const fresh = await api('GET', `/api/tasks/${t.id}`).catch(() => null)
+      if (fresh && fresh.updatedAt !== t.updatedAt && state.current === t && !state.dirty) {
+        const fields = {}
+        for (const k of ['title', 'subject', 'source', 'maxPoints', 'guidelines', 'promptHtml', 'promptHtmlFi', 'answerHtml', 'answerText', 'parts']) {
+          if (JSON.stringify(fresh[k] ?? null) !== JSON.stringify(t[k] ?? null)) fields[k] = fresh[k] ?? (k === 'parts' ? [] : '')
+        }
+        if (Object.keys(fields).length) applyToEditor(fields)
+        t.updatedAt = fresh.updatedAt
+      }
+    }
+    const last = drive.sync?.lastSync ? Date.parse(drive.sync.lastSync) : 0
+    if (drive.sync?.folderId && driveCanPass() && Date.now() - last > 2 * 60 * 1000) runPass()
+  })
 }
 
 // ---------------------------------------------------------------- Open from Drive (signed in, cloud version)

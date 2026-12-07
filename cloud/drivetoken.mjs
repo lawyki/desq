@@ -146,7 +146,8 @@ export async function accessToken(env, { fresh = false } = {}) {
     // withdrawn in the Google Account, or expired: the stored token is dead, so it goes
     if (e.code === 'invalid_grant') {
       await forget(env)
-      throw new TokenError('reconnect', 'The Drive permission was withdrawn or has expired. Connect Drive again.', 401)
+      // 409, not 401: a 401 from Desq means the Desq sign-in ran out
+      throw new TokenError('reconnect', 'The Drive permission was withdrawn or has expired. Connect Drive again.', 409)
     }
     throw e
   }

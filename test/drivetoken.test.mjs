@@ -133,7 +133,7 @@ test('drive token: connect, refresh, withdrawn permission, disconnect', async ()
     const env2 = { ...env, userPrefix: '', DATA: scoped(root, '') }
     await root.put('meta/drive-refresh.enc', await T.seal(env.DRIVE_TOKEN_KEY, '', { refreshToken: 'rt-dead', scope: '' }))
     await root.put('sys/drive-users/owner.json', JSON.stringify({ prefix: '' }))
-    await assert.rejects(T.accessToken(env2), (e) => e.code === 'reconnect' && e.status === 401)
+    await assert.rejects(T.accessToken(env2), (e) => e.code === 'reconnect' && e.status === 409)
     assert.equal(await T.hasStoredToken(env2), false)
     assert.equal((await T.listDriveUsers(root)).length, 0)
     // a refresh that works

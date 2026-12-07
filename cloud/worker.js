@@ -722,7 +722,7 @@ async function handleData(path, request, env) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'not an object' }, 400)
     await env.DATA.put('meta/drive-sync.json', JSON.stringify(body), { httpMetadata: { contentType: 'application/json' } })
     // a pass that holds the sync lock keeps it while it saves its progress
-    const holder = request.headers.get('x-desq-lock')
+    const holder = request.headers.get('x-desq-lock') || new URL(request.url).searchParams.get('lock')
     if (holder) await DriveToken.takeLock(env.DATA, holder)
     return json({ ok: true })
   }
