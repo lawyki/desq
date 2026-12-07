@@ -606,11 +606,8 @@ async function openTask(id) {
   if (link) $('#origin-link').href = link
   $('#max-points').value = t.maxPoints ?? 12
   $('#guidelines').value = t.guidelines || ''
-  // the guidelines show the answer: collapsed until a click or a grading, so the task can be solved first
-  $('#guidelines-block').open = false
-  $('#guidelines-block summary .hint').textContent = (t.guidelines || '').trim()
-    ? 'Hidden so you can solve the task first. Opens after a grading, or click to show.'
-    : 'Optional: paste the marking guidelines (hyvän vastauksen piirteet) for this task'
+  // closed by default: the guidelines usually contain the answer; open after a grading or by click
+  $('#guidelines-block').open = Boolean(t.guidelines) && Boolean((t.gradings || []).length)
   state.saved = { en: state.promptHtml, fi: state.promptHtmlFi }
   state.pendingFrom = null
   mountPrompt('en')
@@ -1234,7 +1231,7 @@ function applyToEditor(fields) {
   if ('maxPoints' in fields) $('#max-points').value = t.maxPoints
   if ('guidelines' in fields) {
     $('#guidelines').value = t.guidelines
-    if (t.guidelines) $('#guidelines-block').open = true
+    if (t.guidelines && (t.gradings || []).length) $('#guidelines-block').open = true
   }
   if ('promptHtml' in fields) {
     state.promptHtml = state.saved.en = t.promptHtml
