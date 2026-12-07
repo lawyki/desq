@@ -589,3 +589,26 @@ body.palette-open { overflow: hidden; }
 .pr-table td { border-top: 0.5pt solid #ccc; padding: 3pt 6pt 3pt 0; vertical-align: top; }
 .pr-num { white-space: nowrap; text-align: right; }
 .pr-example { color: #333; font-style: italic; }
+
+/* saving (B8): the indicator in the top bar and what is behind it */
+.save-ind { position: fixed; top: 6px; right: 12px; height: 28px; z-index: 45; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12.5px; padding: 0 10px; border-radius: 99px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
+.save-ind:hover { background: var(--bg); }
+.save-ind .si-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.save-ind.saving .si-dot { background: var(--accent); animation: si-pulse 1s ease-in-out infinite; }
+.save-ind.offline { color: var(--warn); background: var(--warn-soft); border-color: #ecd6a6; }
+.save-ind.offline .si-dot { background: var(--warn); }
+.save-ind.error { color: var(--err); background: var(--err-soft); border-color: #f0c4bf; font-weight: 600; }
+.save-ind.error .si-dot { background: var(--err); }
+@keyframes si-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .save-ind.saving .si-dot { animation: none; } }
+.save-menu { position: fixed; top: 40px; right: 12px; width: min(360px, calc(100vw - 24px)); z-index: 60; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16); }
+.save-menu ul { list-style: none; margin: 0; padding: 0; }
+.save-menu li { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.45; }
+.save-menu li:first-child { border-top: none; }
+.save-menu p { margin: 0 0 6px; }
+.save-menu p:last-child { margin-bottom: 0; }
+.sm-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+@media (max-width: 760px) {
+  .save-ind { right: 6px; padding: 0 8px; }
+  .save-ind.saved .si-text, .save-ind.saving .si-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}

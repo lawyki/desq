@@ -964,6 +964,8 @@ function bindDrag() {
 
 // ---- the set view
 function showView(name) {
+  // leaving a set with an edit not handed over yet (its fields are about to show another set or go away)
+  if (setSaveTimer && state.setView) saveSet()
   $('#empty').classList.toggle('hidden', name !== 'empty')
   $('#editor-view').classList.toggle('hidden', name !== 'task')
   $('#results').classList.toggle('hidden', name !== 'task')
@@ -985,6 +987,7 @@ async function openSetView(id, { focusTitle = false } = {}) {
   const set = state.sets.find((s) => s.id === id)
   if (!set) return
   if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  captureEdits()
   state.current = null
   state.dirty = false
   renderConflict()
@@ -1316,6 +1319,7 @@ function scheduleSetSave() {
 }
 async function saveSet() {
   clearTimeout(setSaveTimer)
+  setSaveTimer = null
   const id = state.setView
   if (!id) return
   const purple = $('#set-purple').checked
@@ -1329,18 +1333,12 @@ async function saveSet() {
     tier: purple ? 'purple' : '',
     description: $('#set-description').value,
   }
-  try {
-    const next = await store.updateSet(id, body)
-    const i = state.sets.findIndex((s) => s.id === id)
-    if (i >= 0) state.sets[i] = next
-    $('#set-save-state').textContent = `Saved ${fmtDate(next.updatedAt)}`
-    renderList()
-    renderCourseList()
-    if (state.setView === id) renderSetView()
-    driveChanged()
-  } catch (e) {
-    $('#set-save-state').textContent = 'Save failed: ' + e.message
-  }
+  const set = state.sets.find((s) => s.id === id)
+  if (set) Object.assign(set, body, { timeLimitMin: Number(body.timeLimitMin) || set.timeLimitMin })
+  renderList()
+  await queueSave('set', id, body, { base: set?.updatedAt, title: body.title })
+  const mine = saves.pending.get(`set:${id}`)
+  if (mine && state.setView === id) $('#set-save-state').textContent = saves.offline ? 'Offline: changes kept' : mine.gone ? 'Deleted elsewhere' : 'Not saved yet'
 }
 
 async function deleteSet() {
@@ -1448,7 +1446,13 @@ function mountEditor(hostId, initialValue, onChange) {
 // ---------------------------------------------------------------- task view
 async function openTask(id) {
   await flushSave()
-  const t = await store.get(id)
+  let t
+  try {
+    t = withUnsaved(await store.get(id))
+  } catch (e) {
+    toast(saves.offline || e instanceof TypeError ? 'Offline: this task opens when the connection is back.' : 'Could not open the task: ' + e.message)
+    return
+  }
   clearHighlights()
   if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
   state.current = t
@@ -1489,6 +1493,7 @@ async function openTask(id) {
   renderHistory()
   setTab(last ? 'grade' : 'steps')
   $('#save-state').textContent = `Saved ${fmtDate(t.updatedAt)}`
+  renderSaveState()
   location.hash = id
   renderList()
   // each task keeps its own scroll position (the editors settle their height a moment later)
@@ -1674,7 +1679,7 @@ function schedulePartTranslations(delay = 4000) {
 async function translateParts() {
   const t = state.current
   if (!t || !state.parts) return
-  if (state.dirty) return schedulePartTranslations(1500)
+  if (unsavedTask(t.id)) return schedulePartTranslations(1500)
   for (const p of [...state.parts]) {
     const saved = state.partSaved[p.id] || { en: '', fi: '' }
     const en = p.promptHtml || ''
@@ -1796,14 +1801,152 @@ function setSidebar(open) {
   b.textContent = open ? 'Hide tasks' : `Tasks (${state.tasks.filter((t) => spaceOf(t.subject) === state.space).length})`
 }
 
+// ---------------------------------------------------------------- saving that can be trusted (B8)
+// Every edit goes into a queue that is also kept in this browser (localStorage) until the server has it. Saves
+// retry with a growing pause while offline or failing; a reload restores what was not saved yet (and asks when
+// the task was changed elsewhere meanwhile); leaving the page with unsaved edits asks first. The indicator in
+// the top bar says where things stand: Saved, Saving, Offline (changes kept), Not saved.
+const TAB_ID = (() => {
+  try {
+    let id = sessionStorage.getItem('desq-tab')
+    if (!id) sessionStorage.setItem('desq-tab', (id = Math.random().toString(36).slice(2, 10)))
+    return id
+  } catch {
+    return 'tab'
+  }
+})()
+const UNSAVED = 'desq-unsaved:'
+const saves = {
+  pending: new Map(), // 'task:<id>' | 'set:<id>' -> { kind, id, title, body, base, at, held?, gone? }
+  live: new Map(), // key -> what the open task needs after its save (not kept in localStorage)
+  sending: null,
+  attempt: null,
+  retryTimer: null,
+  failures: 0,
+  error: '',
+  offline: typeof navigator !== 'undefined' && navigator.onLine === false,
+  open: false,
+}
+const saveOwner = () => state.config?.user || (store === browserStore ? 'browser' : 'server')
+const waiting = () => [...saves.pending.values()].filter((e) => !e.held && !e.gone)
+const unsavedTask = (id) => (state.current?.id === id && state.dirty) || Boolean(saves.pending.get(`task:${id}`))
+
+function persistUnsaved() {
+  try {
+    const key = UNSAVED + TAB_ID
+    if (!saves.pending.size) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify({ owner: saveOwner(), beat: Date.now(), entries: [...saves.pending.values()] }))
+  } catch {}
+}
+
+function queueSave(kind, id, body, { base = '', title = '', live = null } = {}) {
+  const key = `${kind}:${id}`
+  const prev = saves.pending.get(key)
+  saves.pending.set(key, { kind, id, title: title || body.title || '', body, base: prev?.base || base || '', at: new Date().toISOString() })
+  if (live) saves.live.set(key, live)
+  persistUnsaved()
+  renderSaveState()
+  return pumpSaves()
+}
+
+// one attempt at everything that waits (resolves when it is saved, or when the attempt failed and a retry is set)
+function pumpSaves() {
+  if (!saves.attempt) saves.attempt = drainSaves().finally(() => (saves.attempt = null))
+  return saves.attempt
+}
+
+async function drainSaves() {
+  clearTimeout(saves.retryTimer)
+  saves.retryTimer = null
+  for (;;) {
+    const entry = waiting()[0]
+    if (!entry) break
+    const key = `${entry.kind}:${entry.id}`
+    saves.sending = entry
+    renderSaveState()
+    try {
+      const r = entry.kind === 'task' ? await store.update(entry.id, entry.body) : await store.updateSet(entry.id, entry.body)
+      // a newer edit of the same thing may have come in meanwhile: it stays queued, now based on this save
+      const now = saves.pending.get(key)
+      if (now === entry) saves.pending.delete(key)
+      else if (now) now.base = r.updatedAt || now.base
+      const live = saves.live.get(key)
+      if (now === entry) saves.live.delete(key)
+      Object.assign(saves, { failures: 0, error: '', offline: false })
+      persistUnsaved()
+      afterSave(entry, r, live, now !== entry)
+    } catch (e) {
+      const gone = e.status === 404 || /^not found$/i.test(e.message)
+      if (gone) {
+        entry.gone = true
+        persistUnsaved()
+        continue
+      }
+      saves.failures++
+      saves.offline = e instanceof TypeError || navigator.onLine === false
+      const transient = saves.offline || !e.status || e.status >= 500 || e.status === 408 || e.status === 429
+      saves.error = saves.offline ? '' : e.message || 'unknown error'
+      const wait = transient ? Math.min(30000, 2000 * 2 ** Math.min(saves.failures - 1, 4)) : 60000
+      saves.retryTimer = setTimeout(pumpSaves, wait)
+      break
+    } finally {
+      saves.sending = null
+      renderSaveState()
+    }
+  }
+}
+
+// what the page shows once something is saved
+function afterSave(entry, r, live, newer) {
+  if (entry.kind === 'set') {
+    const i = state.sets.findIndex((x) => x.id === entry.id)
+    // keep the fields of a newer edit that is still on its way
+    if (i >= 0) state.sets[i] = { ...r, ...(newer ? saves.pending.get(`set:${entry.id}`)?.body || {} : {}) }
+    if (state.setView === entry.id && !newer) $('#set-save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
+    renderList()
+    renderCourseList()
+    if (state.setView === entry.id && !newer) renderSetView()
+    driveChanged()
+    return
+  }
+  const row = rowOf(entry.id)
+  if (row) row.updatedAt = r.updatedAt
+  if (state.current?.id === entry.id) {
+    state.current.updatedAt = r.updatedAt
+    const parts = live?.parts
+    if (parts && state.parts === parts) {
+      if (!parts.length) state.parts = null // every part removed: a one-part task again
+      state.current.parts = state.parts ? state.parts.map((p) => ({ ...p })) : undefined
+      schedulePartTranslations()
+    }
+    if (!newer && !state.dirty) $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
+    if (versionsOpen()) loadVersions()
+    const enChanged = entry.body.promptHtml !== state.saved.en
+    const fiChanged = entry.body.promptHtmlFi !== state.saved.fi
+    state.saved = { en: entry.body.promptHtml, fi: entry.body.promptHtmlFi }
+    if (enChanged || fiChanged) {
+      state.pendingFrom = enChanged && fiChanged ? state.editedSide : enChanged ? 'en' : 'fi'
+      scheduleTranslate()
+    }
+    if (searchUi.docs) {
+      searchUi.docs.set(entry.id, Search.searchDoc({ ...state.current, parts: state.parts || [] }))
+      searchUi.stamp = indexStamp()
+    }
+  }
+  renderList()
+  driveChanged()
+}
+
 function scheduleSave() {
   state.dirty = true
   $('#save-state').textContent = 'Editing…'
+  renderSaveState()
   clearTimeout(state.saveTimer)
   state.saveTimer = setTimeout(flushSave, 700)
 }
 
-async function flushSave() {
+// the open task's edits go into the queue (synchronous, so it also works while the page is closing)
+function captureEdits() {
   clearTimeout(state.saveTimer)
   if (!state.current || !state.dirty) return
   state.dirty = false
@@ -1828,34 +1971,206 @@ async function flushSave() {
   }
   const { parts: _sent, ...plain } = body
   Object.assign(state.current, plain)
-  try {
-    const r = await store.update(state.current.id, body)
-    if (parts && state.parts === parts) {
-      if (!parts.length) state.parts = null // every part removed: a one-part task again
-      state.current.parts = state.parts ? state.parts.map((p) => ({ ...p })) : undefined
-      schedulePartTranslations()
-    }
-    $('#save-state').textContent = `Saved ${fmtDate(r.updatedAt)}`
-    if (versionsOpen()) loadVersions()
-    const enChanged = body.promptHtml !== state.saved.en
-    const fiChanged = body.promptHtmlFi !== state.saved.fi
-    state.saved = { en: body.promptHtml, fi: body.promptHtmlFi }
-    if (enChanged || fiChanged) {
-      state.pendingFrom = enChanged && fiChanged ? state.editedSide : enChanged ? 'en' : 'fi'
-      scheduleTranslate()
-    }
-    const row = state.tasks.find((t) => t.id === state.current.id)
-    if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, updatedAt: r.updatedAt, partCount: state.parts?.length || undefined, answered: Sets.taskStatus({ answerHtml: body.answerHtml, parts: state.parts || [] }).answered })
-    if (searchUi.docs) {
-      searchUi.docs.set(state.current.id, Search.searchDoc({ ...state.current, parts: state.parts || [] }))
-      searchUi.stamp = indexStamp()
-    }
-    renderList()
-    driveChanged()
-  } catch (e) {
-    state.dirty = true
-    $('#save-state').textContent = 'Save failed: ' + e.message
+  // the sidebar shows the change at once
+  const row = rowOf(state.current.id)
+  if (row) Object.assign(row, { title: body.title, subject: body.subject, source: body.source, maxPoints: body.maxPoints, partCount: state.parts?.length || undefined, answered: Sets.taskStatus({ answerHtml: body.answerHtml, parts: state.parts || [] }).answered })
+  queueSave('task', state.current.id, body, { base: state.current.updatedAt, live: { parts } })
+  renderList()
+}
+
+// hand the edits over and wait for this attempt; offline it returns at once and the queue keeps them
+async function flushSave() {
+  captureEdits()
+  if (waiting().length || saves.attempt) await pumpSaves()
+}
+
+// a task opened while its edits wait (offline): show them, not the older copy from the server
+function withUnsaved(t) {
+  const e = saves.pending.get(`task:${t.id}`)
+  if (!e || e.held || e.gone) return t
+  return { ...t, ...e.body, parts: e.body.parts ?? t.parts }
+}
+
+// ---- the indicator in the top bar, and the list behind it
+function renderSaveState() {
+  const el = $('#save-indicator')
+  if (!el) return
+  const list = [...saves.pending.values()]
+  const held = list.filter((e) => e.held)
+  const gone = list.filter((e) => e.gone)
+  const wait = list.filter((e) => !e.held && !e.gone)
+  let cls = 'saved'
+  let text = 'Saved'
+  if (held.length || gone.length || (saves.error && wait.length)) [cls, text] = ['error', 'Not saved']
+  else if (saves.offline && wait.length) [cls, text] = ['offline', 'Offline · changes kept']
+  else if (state.dirty || wait.length || saves.sending) [cls, text] = ['saving', 'Saving…']
+  const show = cls !== 'saved' || state.current || state.setView
+  el.classList.toggle('hidden', !show)
+  el.className = `save-ind ${cls}${show ? '' : ' hidden'}`
+  el.querySelector('.si-text').textContent = text
+  el.title = cls === 'saved' ? 'Everything is saved' : cls === 'saving' ? 'Saving your changes' : cls === 'offline' ? 'No connection: your changes are kept in this browser and saved when it is back' : 'Some changes are not saved: open for details'
+  // the open task's own line
+  if (state.current) {
+    const mine = saves.pending.get(`task:${state.current.id}`)
+    if (mine?.held) $('#save-state').textContent = 'Unsaved text kept: see the top bar'
+    else if (mine?.gone) $('#save-state').textContent = 'Deleted elsewhere: see the top bar'
+    else if (mine && saves.offline) $('#save-state').textContent = 'Offline: changes kept'
+    else if (mine && saves.error) $('#save-state').textContent = 'Not saved yet'
   }
+  if (saves.open) renderSaveMenu()
+}
+
+function renderSaveMenu() {
+  const menu = $('#save-menu')
+  const list = [...saves.pending.values()]
+  const name = (e) => `“${esc(e.title || (e.kind === 'set' ? 'Untitled set' : 'Untitled task'))}”`
+  const rows = []
+  const wait = list.filter((e) => !e.held && !e.gone)
+  if (wait.length && saves.offline) rows.push(`<li><p>Offline. ${plural(wait.length, 'change is', 'changes are')} kept in this browser and saved as soon as the connection is back.</p><div class="sm-actions"><button type="button" class="btn small" data-save-act="retry">Try now</button></div></li>`)
+  else if (wait.length && saves.error) rows.push(`<li><p>Not saved: ${esc(saves.error)}. Desq tries again by itself; your changes are kept in this browser.</p><div class="sm-actions"><button type="button" class="btn small" data-save-act="retry">Try now</button></div></li>`)
+  else if (wait.length) rows.push(`<li><p>Saving ${plural(wait.length, 'change', 'changes')}…</p></li>`)
+  for (const e of list.filter((x) => x.held)) {
+    rows.push(`<li><p>${name(e)}: text from ${esc(fmtDate(e.at))} that was not saved, but the task was changed elsewhere since.</p><div class="sm-actions"><button type="button" class="btn small primary" data-save-act="use" data-key="${e.kind}:${e.id}">Use my text</button><button type="button" class="btn small" data-save-act="copy" data-key="${e.kind}:${e.id}">Save it as a copy</button></div><p class="hint">“Use my text” keeps the other version under Versions.</p></li>`)
+  }
+  for (const e of list.filter((x) => x.gone)) {
+    rows.push(`<li><p>${name(e)} was deleted elsewhere, so the latest changes could not be saved.</p><div class="sm-actions">${e.kind === 'task' ? `<button type="button" class="btn small primary" data-save-act="copy" data-key="${e.kind}:${e.id}">Save it as a new task</button>` : `<button type="button" class="btn small" data-save-act="drop" data-key="${e.kind}:${e.id}">OK</button>`}</div></li>`)
+  }
+  if (!rows.length) rows.push(`<li><p>Everything is saved.</p></li>`)
+  menu.innerHTML = `<ul>${rows.join('')}</ul>`
+}
+
+function toggleSaveMenu(open = !saves.open) {
+  saves.open = open
+  $('#save-menu').classList.toggle('hidden', !open)
+  $('#save-indicator').setAttribute('aria-expanded', String(open))
+  if (open) renderSaveMenu()
+}
+
+async function saveMenuAction(act, key) {
+  const e = key ? saves.pending.get(key) : null
+  if (act === 'retry') return pumpSaves()
+  if (!e) return
+  if (act === 'use') {
+    delete e.held
+    persistUnsaved()
+    await pumpSaves()
+    if (state.current?.id === e.id && !saves.pending.has(key)) await reloadOpenTask(e.id)
+    toast(`Used your text for “${e.title || 'Untitled task'}”. The other version is under Versions.`)
+  } else if (act === 'copy' && e.kind === 'task') {
+    const t = await store.create({ ...e.body, title: `${e.body.title || 'Untitled task'} (unsaved copy)` })
+    if (e.body.answerHtml || e.body.parts) await store.update(t.id, e.body.parts ? { parts: e.body.parts, answerHtml: e.body.answerHtml, answerText: e.body.answerText } : { answerHtml: e.body.answerHtml, answerText: e.body.answerText })
+    saves.pending.delete(key)
+    persistUnsaved()
+    await loadTasks()
+    toast(`Saved as a new task: “${t.title}”.`)
+    await openTask(t.id)
+  } else if (act === 'drop') {
+    saves.pending.delete(key)
+    persistUnsaved()
+  }
+  renderSaveState()
+  if (!saves.pending.size) toggleSaveMenu(false)
+}
+
+// after loading the notebook: pick up what this tab (before a reload) or a closed tab did not save
+async function restoreUnsaved() {
+  const me = saveOwner()
+  const found = []
+  try {
+    for (const k of Object.keys(localStorage)) {
+      if (!k.startsWith(UNSAVED)) continue
+      let blob = null
+      try {
+        blob = JSON.parse(localStorage.getItem(k))
+      } catch {}
+      const age = Date.now() - (blob?.beat || 0)
+      if (!blob || age > 30 * 864e5) {
+        localStorage.removeItem(k) // older than a month
+        continue
+      }
+      if (blob.owner !== me) continue // another notebook (account) on this browser
+      if (k !== UNSAVED + TAB_ID && age < 30000) continue // another open tab is still on it
+      found.push(...(blob.entries || []))
+      if (k !== UNSAVED + TAB_ID) localStorage.removeItem(k)
+    }
+  } catch {}
+  if (!found.length) return
+  let auto = 0
+  for (const e of found) {
+    const key = `${e.kind}:${e.id}`
+    if (e.held || e.gone) {
+      saves.pending.set(key, e)
+      continue
+    }
+    if (e.kind === 'set') {
+      const set = state.sets.find((x) => x.id === e.id)
+      if (!set) e.gone = true
+      saves.pending.set(key, e)
+      auto += set ? 1 : 0
+      continue
+    }
+    const row = rowOf(e.id)
+    if (!row) {
+      e.gone = true
+    } else if (row.updatedAt !== e.base) {
+      // saved since: by the page before the reload (the same text), or elsewhere (then ask)
+      const t = await store.get(e.id).catch(() => null)
+      const same = t && Object.keys(e.body).every((f) => JSON.stringify(f === 'parts' ? (t.parts || []).map((p) => ({ id: p.id, label: p.label, maxPoints: Number(p.maxPoints) || 0, promptHtml: p.promptHtml || '', promptHtmlFi: p.promptHtmlFi || '', answerHtml: p.answerHtml || '', answerText: p.answerText || '' })) : t[f] ?? '') === JSON.stringify(e.body[f] ?? ''))
+      if (same) continue
+      e.held = true
+    } else auto++
+    saves.pending.set(key, e)
+  }
+  persistUnsaved()
+  renderSaveState()
+  const held = [...saves.pending.values()].filter((e) => e.held || e.gone).length
+  if (held) toast(`${plural(held, 'change was', 'changes were')} not saved last time: see “Not saved” in the top bar.`)
+  else if (auto) toast(`Saving ${plural(auto, 'change', 'changes')} that ${auto === 1 ? 'was' : 'were'} not saved last time.`)
+  pumpSaves()
+}
+
+function bindSaving() {
+  $('#save-indicator').onclick = () => toggleSaveMenu()
+  $('#save-menu').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-save-act]')
+    if (!b) return
+    b.disabled = true
+    saveMenuAction(b.dataset.saveAct, b.dataset.key).catch((err) => toast('Could not do that: ' + err.message)).finally(() => (b.disabled = false))
+  })
+  // a click outside closes it (the path is the one at the click: an action may re-render the menu meanwhile)
+  document.addEventListener('click', (e) => {
+    if (saves.open && !e.composedPath().some((n) => n.id === 'save-menu' || n.id === 'save-indicator')) toggleSaveMenu(false)
+  })
+  document.addEventListener('keydown', (e) => {
+    if (saves.open && e.key === 'Escape') {
+      toggleSaveMenu(false)
+      $('#save-indicator').focus()
+    }
+  })
+  window.addEventListener('online', () => {
+    saves.offline = false
+    renderSaveState()
+    pumpSaves()
+  })
+  window.addEventListener('offline', () => {
+    saves.offline = true
+    renderSaveState()
+  })
+  // leaving: everything typed goes into the queue (kept in this browser); ask first while it is not saved yet
+  window.addEventListener('beforeunload', (e) => {
+    captureEdits()
+    persistUnsaved()
+    if (waiting().length || saves.sending) {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+  })
+  // a phone may close a hidden tab without any warning: save when it is hidden
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSave()
+  })
+  // keep this tab's copy marked as alive, so another tab does not take it over
+  setInterval(() => saves.pending.size && persistUnsaved(), 10000)
 }
 
 // ---------------------------------------------------------------- EN | FI task statement
@@ -1913,7 +2228,7 @@ async function translationNeeded(t) {
 async function translateIfNeeded() {
   const t = state.current
   if (!t || state.translating === t.id || !state.config?.canTranslate) return
-  if (state.dirty) return scheduleTranslate(1500) // wait until the latest edit is saved
+  if (unsavedTask(t.id)) return scheduleTranslate(1500) // wait until the latest edit is saved
   const from = await translationNeeded(t)
   if (!from) return
   const target = from === 'en' ? 'fi' : 'en'
@@ -2850,6 +3165,7 @@ async function newTask({ setId } = {}) {
 }
 
 function closeTask() {
+  captureEdits()
   state.current = null
   state.dirty = false
   renderConflict()
@@ -3276,6 +3592,7 @@ function bind() {
   bindPalette()
   bindFormulas()
   bindPrint()
+  bindSaving()
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
@@ -3507,9 +3824,6 @@ function bind() {
       flushSave()
     }
   })
-  window.addEventListener('beforeunload', () => {
-    if (state.dirty) navigator.sendBeacon && flushSave()
-  })
 }
 
 async function init() {
@@ -3560,6 +3874,7 @@ async function init() {
       ? `Grading with ${state.config.model} · ${state.config.freeGradesPerDay} free gradings a day`
       : `Grading with ${state.config.model}`
   await loadTasks()
+  await restoreUnsaved()
   followHash()
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
@@ -3776,7 +4091,7 @@ function desqForSync() {
     exportAll: () => api('GET', '/api/export'),
     async updateTask(id, fields) {
       const open = state.current?.id === id
-      if (open && state.dirty) return { skipped: true } // being typed in: the next pass treats it as a conflict
+      if (unsavedTask(id)) return { skipped: true } // being typed in or not saved yet: the next pass treats it as a conflict
       if (open) applyToEditor(fields)
       const r = await api('PUT', `/api/tasks/${id}?via=drive`, fields)
       if (state.current?.id === id) {
@@ -3786,7 +4101,7 @@ function desqForSync() {
       return r
     },
     async deleteTask(id) {
-      if (state.current?.id === id && state.dirty) return { skipped: true }
+      if (unsavedTask(id)) return { skipped: true }
       const r = await api('DELETE', `/api/tasks/${id}`)
       if (state.current?.id === id) closeTask()
       return r
@@ -4107,9 +4422,9 @@ async function driveInit() {
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible') return
     const t = state.current
-    if (t && !state.dirty) {
+    if (t && !unsavedTask(t.id)) {
       const fresh = await api('GET', `/api/tasks/${t.id}`).catch(() => null)
-      if (fresh && fresh.updatedAt !== t.updatedAt && state.current === t && !state.dirty) {
+      if (fresh && fresh.updatedAt !== t.updatedAt && state.current === t && !unsavedTask(t.id)) {
         const fields = {}
         for (const k of ['title', 'subject', 'source', 'maxPoints', 'guidelines', 'promptHtml', 'promptHtmlFi', 'answerHtml', 'answerText', 'parts']) {
           if (JSON.stringify(fresh[k] ?? null) !== JSON.stringify(t[k] ?? null)) fields[k] = fresh[k] ?? (k === 'parts' ? [] : '')

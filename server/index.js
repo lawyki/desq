@@ -368,7 +368,9 @@ const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8'
 app.put('/api/tasks/:id', async (req, res) => {
   try {
     const { applyTaskEdit, modeChange } = await setsLib
-    const task = readTask(req.params.id)
+    const task = tryRead(req.params.id)
+    // deleted (in the trash) or never there: the app keeps the edit and offers to save it as a new task
+    if (!task) return res.status(404).json({ error: 'not found' })
     const prev = structuredClone(task)
     const before = { en: task.promptHtml || '', fi: task.promptHtmlFi || '' }
     applyTaskEdit(task, req.body, EDITABLE)
