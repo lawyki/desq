@@ -324,6 +324,7 @@ function taskSummary(t) {
     stepErrors: steps.filter((r) => r.status === 'error').length,
     stepWarnings: steps.filter((r) => r.status === 'warn').length,
     setId: t.setId || undefined,
+    copyOf: t.copyOf || undefined,
     ...Sets.taskStatus(t),
   }
 }
@@ -690,6 +691,9 @@ function renderList() {
   $('#task-list').innerHTML = html || `<li class="muted" style="cursor:default">${narrowed || state.course ? 'Nothing matches' : 'No tasks yet'}</li>`
   renderSelectBar()
 
+  const due = reviewItems().length
+  $('#review-link').textContent = due ? `Review (${due})` : 'Review'
+  if (state.reviewView) renderReview()
   const graded = inSpace.filter((t) => t.lastScore != null && !hideScores(setOf(t)))
   const n = inSpace.length
   if (graded.length) {
@@ -958,9 +962,11 @@ function showView(name) {
   $('#set-view').classList.toggle('hidden', name !== 'set')
   $('#trash-view').classList.toggle('hidden', name !== 'trash')
   $('#search-view').classList.toggle('hidden', name !== 'search')
+  $('#review-view').classList.toggle('hidden', name !== 'review')
   if (name !== 'set') state.setView = null
   state.trashView = name === 'trash'
   state.searchView = name === 'search'
+  state.reviewView = name === 'review'
   if (name !== 'task') clearHighlights()
 }
 
@@ -1725,8 +1731,10 @@ function renderModeSelect() {
   const purple = set?.tier === 'purple'
   const exam = set?.mode === 'exam'
   sel.value = Sets.effectiveMode(t, set)
-  sel.disabled = purple || exam
-  sel.title = purple
+  sel.disabled = purple || exam || Boolean(t.copyOf)
+  sel.title = t.copyOf
+    ? Sets.COPY_IS_DRILL
+    : purple
     ? 'University-level sets are always drill'
     : exam
       ? 'The tasks of an exam count as scored'
@@ -2134,6 +2142,21 @@ function improvementsHtml(g, full) {
   return `<div class="improve"><h3>How to improve</h3><p class="muted">${intro}</p>${groups}</div>`
 }
 
+// the other attempts at the same task: the original and its copies (copyOf), newest first
+function attemptsHtml() {
+  const t = state.current
+  if (!t) return ''
+  const root = t.copyOf || t.id
+  const others = state.tasks.filter((x) => x.id !== t.id && (x.id === root || x.copyOf === root)).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+  if (!others.length) return ''
+  return `<h3 class="attempts-head">Earlier attempts</h3><ul class="attempts">${others
+    .map((x) => {
+      const hide = hideScores(setOf(x))
+      const score = x.lastScore != null && !hide ? `<span class="h-pts">${x.lastScore}/${x.maxPoints || 12}</span>` : `<span class="muted small">${x.lastScore != null ? 'graded' : 'not graded'}</span>`
+      return `<li><a href="#${esc(x.id)}" data-attempt="${esc(x.id)}">${esc(x.title || 'Untitled task')}</a><span class="muted small">${esc(fmtDate(x.gradedAt || x.createdAt))}</span>${score}</li>`
+    })
+    .join('')}</ul>`
+}
 function renderHistory() {
   const host = $('#tab-history')
   const gs = state.current?.gradings || []
@@ -2142,7 +2165,7 @@ function renderHistory() {
     return
   }
   if (!gs.length) {
-    host.innerHTML = '<p class="muted">No gradings yet. Every grading is kept here with a snapshot of the answer it graded.</p>'
+    host.innerHTML = '<p class="muted">No gradings yet. Every grading is kept here with a snapshot of the answer it graded.</p>' + attemptsHtml()
     return
   }
   const max = Number(state.current.maxPoints) || 12
@@ -2155,7 +2178,8 @@ function renderHistory() {
         const official = g.official || (g.id && state.current.officialGrade?.gradingId === g.id)
         return `<div class="hist" data-i="${i}"><span>${fmtDate(g.at)}${official ? '<span class="h-tag">Official</span>' : ''}</span><span class="h-pts">${g.result.points}/${g.result.max_points}</span></div>`
       })
-      .join('')
+      .join('') +
+    attemptsHtml()
 }
 
 async function runGrade() {
@@ -2202,6 +2226,7 @@ async function runGrade() {
     if (row) {
       row.lastScore = state.current.officialGrade ? state.current.officialGrade.points : entry.result.points
       row.officialPoints = state.current.officialGrade?.points
+      row.gradedAt = entry.at
       renderList()
     }
   } catch (e) {
@@ -2364,6 +2389,96 @@ async function restoreVersion(key) {
       btn.textContent = 'Restore this version'
     }
   }
+}
+
+// ---------------------------------------------------------------- the Review queue, Try again, Duplicate (B4)
+const reviewItems = () => Sets.reviewQueue(state.tasks, { hidden: (t) => hideScores(setOf(t)) })
+async function openReview() {
+  await flushSave()
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView('review')
+  if (location.hash !== '#review') location.hash = 'review'
+  renderList()
+  $('#main').scrollTop = 0
+  if (isPhone()) setSidebar(false)
+}
+function daysAgo(days) {
+  const d = Math.floor(days)
+  return d < 1 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`
+}
+function renderReview() {
+  const items = reviewItems()
+  $('#review-list').innerHTML = items.length
+    ? items
+        .map(({ task: t, started, pct, days, low, old, attempts }) => {
+          const set = setOf(t)
+          const why = [low ? 'under 75%' : '', old ? `graded ${daysAgo(days)}` : ''].filter(Boolean).join(', ')
+          const meta = [t.subject, set ? set.title || 'Untitled set' : '', attempts > 1 ? `${attempts} attempts` : ''].filter(Boolean).map(esc).join(' · ')
+          const cls = scoreClass(t.lastScore, t.maxPoints)
+          return `<li class="review-row">
+            <span class="rv-score t-score ${cls}" title="Last grade">${Math.round(pct * 100)}%</span>
+            <div class="rv-text"><a href="#${esc(t.id)}" data-id="${esc(t.id)}" class="rv-title">${esc(t.title || 'Untitled task')}</a>
+              <span class="muted small">${meta}${meta ? ' · ' : ''}${t.lastScore}/${t.maxPoints || 12}, ${old ? '' : `graded ${daysAgo(days)}, `}${esc(why)}</span></div>
+            <div class="rv-actions">${
+              started
+                ? `<button type="button" class="btn primary" data-open="${esc(started.id)}" title="A fresh copy is waiting">Continue</button>`
+                : `<button type="button" class="btn primary" data-try="${esc(t.id)}" aria-label="Try again: ${esc(t.title || 'Untitled task')}">Try again</button>`
+            }</div></li>`
+        })
+        .join('')
+    : '<li class="empty-note"><p>Nothing to review right now.</p><p class="muted">A task comes here when its last grade is under 75%, or when it was graded more than 14 days ago.</p></li>'
+}
+// the task's statement in a new drill task (copyOf the first one), with an empty answer, outside any set
+async function tryAgain(id) {
+  await flushSave()
+  const t = await store.get(id)
+  const root = t.copyOf || t.id
+  const family = state.tasks.filter((x) => x.id === root || x.copyOf === root)
+  const base = (rowOf(root)?.title || t.title || 'Untitled task').replace(/ · try \d+$/, '')
+  const copy = await store.create({
+    title: `${base} · try ${family.length + 1}`,
+    subject: t.subject, source: t.source, maxPoints: t.maxPoints,
+    promptHtml: t.promptHtml || '', promptHtmlFi: t.promptHtmlFi || '', guidelines: t.guidelines || '',
+    parts: t.parts?.length ? t.parts.map((p) => ({ id: p.id, label: p.label, maxPoints: p.maxPoints, promptHtml: p.promptHtml || '', promptHtmlFi: p.promptHtmlFi || '', answerHtml: '', answerText: '' })) : undefined,
+    copyOf: root,
+    gradingMode: 'drill',
+  })
+  driveChanged()
+  await loadTasks()
+  await openTaskAnywhere(copy.id)
+  toast('A fresh copy with an empty answer. The earlier attempts are under History.', async () => {
+    await store.remove(copy.id)
+    driveChanged()
+    if (state.current?.id === copy.id) closeTask()
+    await loadTasks()
+  })
+}
+// the whole task, answer included; a scored task gives a drill copy linked to it (copyOf)
+async function duplicateTask() {
+  if (!state.current) return
+  await flushSave()
+  const t = await store.get(state.current.id)
+  const scored = Sets.effectiveMode(t, setOf(rowOf(t.id) || t)) === 'scored' || t.officialGrade
+  const copy = await store.create({
+    title: `${t.title || 'Untitled task'} (copy)`,
+    subject: t.subject, source: t.source, maxPoints: t.maxPoints,
+    promptHtml: t.promptHtml || '', promptHtmlFi: t.promptHtmlFi || '', guidelines: t.guidelines || '',
+    parts: t.parts?.length ? t.parts.map((p) => ({ id: p.id, label: p.label, maxPoints: p.maxPoints, promptHtml: p.promptHtml || '', promptHtmlFi: p.promptHtmlFi || '', answerHtml: p.answerHtml || '', answerText: p.answerText || '' })) : undefined,
+    ...(scored ? { copyOf: t.copyOf || t.id } : {}),
+  })
+  if (t.answerHtml && !t.parts?.length) await store.update(copy.id, { answerHtml: t.answerHtml, answerText: t.answerText || '' })
+  driveChanged()
+  await loadTasks()
+  await openTaskAnywhere(copy.id)
+  toast(scored ? 'Duplicated as a drill copy (a copy never gets an official score).' : 'Duplicated.', async () => {
+    await store.remove(copy.id)
+    driveChanged()
+    if (state.current?.id === copy.id) closeTask()
+    await loadTasks()
+  })
 }
 
 // ---------------------------------------------------------------- search across content (B3, search.js)
@@ -2659,6 +2774,9 @@ function paletteCommands() {
   if (drive.sync?.folderId && !drive.sync.disconnected) act('Sync with Google Drive now', () => runPass({ interactive: true }), { words: 'drive sync now' })
   act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar' })
   if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
+  if (t) act('Try again with an empty answer', () => tryAgain(t.id), { words: 'retry practise practice copy fresh review' })
+  if (t) act('Duplicate this task', () => duplicateTask(), { words: 'copy clone' })
+  act('Review: tasks to practise again', () => openReview(), { words: 'review practise practice queue spaced repetition retry' })
   act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
   act('Search in content', () => openSearch(''), { keys: '/', words: 'find statement answer guidelines filter course score' })
   act('Keyboard shortcuts', () => palette.openSheet(), { keys: '?', words: 'help keys' })
@@ -2915,6 +3033,20 @@ function bind() {
       if (await restoreFromTrash('task', id, { quiet: true })) await openTask(id)
     })
   }
+  $('#duplicate-task').onclick = () => duplicateTask()
+  $('#review-list').onclick = (e) => {
+    const b = e.target.closest('button[data-try], button[data-open], a[data-id]')
+    if (!b || e.metaKey || e.ctrlKey || e.shiftKey) return
+    e.preventDefault()
+    if (b.dataset.try) tryAgain(b.dataset.try)
+    else openTaskAnywhere(b.dataset.open || b.dataset.id)
+  }
+  $('#tab-history').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-attempt]')
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
+    e.preventDefault()
+    openTaskAnywhere(a.dataset.attempt)
+  })
   $('#trash-body').onclick = (e) => {
     const b = e.target.closest('button[data-restore]')
     if (!b) return
@@ -3000,6 +3132,10 @@ async function followHash() {
     if (!state.searchView) openSearch(state.query)
     return
   }
+  if (id === 'review') {
+    if (!state.reviewView) openReview()
+    return
+  }
   const known = () => (id.startsWith('set=') ? state.sets.some((s) => s.id === id.slice(4)) : state.tasks.some((t) => t.id === id))
   // a task or set made elsewhere (another tab, the Drive sync) since the list was loaded
   if (id && !known()) await loadTasks()
@@ -3008,7 +3144,7 @@ async function followHash() {
     if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
     if (state.current?.id !== id && known()) openTask(id)
-  } else if (state.current || state.setView || state.trashView || state.searchView) closeTask()
+  } else if (state.current || state.setView || state.trashView || state.searchView || state.reviewView) closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)

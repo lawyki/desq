@@ -290,6 +290,7 @@ app.get('/api/tasks', (req, res) => {
           stepErrors: steps.filter((r) => r.status === 'error').length,
           stepWarnings: steps.filter((r) => r.status === 'warn').length,
           setId: t.setId || undefined,
+          copyOf: t.copyOf || undefined,
           ...statusOf(t),
         }
       } catch {

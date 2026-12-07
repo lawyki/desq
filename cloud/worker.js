@@ -180,6 +180,7 @@ function summary(t) {
     driveNumber: t.origin?.number || undefined,
     driveConflict: t.driveConflict ? true : undefined,
     setId: t.setId || undefined,
+    copyOf: t.copyOf || undefined,
     ...taskStatus(t),
   }
 }

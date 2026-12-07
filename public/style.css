@@ -452,3 +452,22 @@ body.palette-open { overflow: hidden; }
   .search-filters label, .score-range { flex: 1 1 140px; }
   .search-filters select { max-width: none; flex: 1; }
 }
+
+/* ---- the Review queue (B4) */
+.review-view { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+.review-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.review-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.review-row .rv-score { flex: none; min-width: 46px; text-align: center; }
+.rv-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.rv-title { font-weight: 600; color: var(--ink); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-title:hover, .rv-title:focus-visible { color: var(--accent); text-decoration: underline; }
+.rv-actions { flex: none; display: flex; gap: 6px; }
+.attempts-head { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 16px 0 6px; }
+.attempts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.attempts li { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 6px; }
+.attempts a { color: var(--accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.attempts a:hover { text-decoration: underline; }
+@media (max-width: 760px) {
+  .review-row { flex-wrap: wrap; }
+  .rv-actions { width: 100%; justify-content: flex-end; }
+}

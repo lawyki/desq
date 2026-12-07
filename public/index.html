@@ -31,7 +31,7 @@
       <ul id="task-list" class="task-list" aria-label="Tasks"></ul>
       <div class="sidebar-foot">
         <div id="stats"></div>
-        <nav class="foot-links" aria-label="More"><a href="#trash" id="trash-link">Trash</a></nav>
+        <nav class="foot-links" aria-label="More"><a href="#review" id="review-link">Review</a><a href="#trash" id="trash-link">Trash</a></nav>
         <div id="signin-box" class="signin-box hidden">
           <p id="signin-text">Free to use: your tasks are saved in this browser. Sign in with Google to keep them in your account on every device and sync them with Google Drive.</p>
           <div id="signin-button" class="signin-button"></div>
@@ -87,6 +87,14 @@
         </div>
       </div>
       <datalist id="course-list"></datalist>
+
+      <div class="review-view hidden" id="review-view">
+        <header class="page-head">
+          <h1>Review</h1>
+          <p class="muted">Tasks to practise again: the last grade was under 75%, or it is more than 14 days old. Lowest score first, then the oldest. “Try again” opens a fresh copy with an empty answer; the earlier attempts stay under History.</p>
+        </header>
+        <ol id="review-list" class="review-list" aria-label="Tasks to review"></ol>
+      </div>
 
       <div class="search-view hidden" id="search-view">
         <header class="page-head">
@@ -155,6 +163,7 @@
               </select>
             </label>
             <span class="save-state" id="save-state"></span>
+            <button class="btn ghost" id="duplicate-task" title="A copy of this task with its answer (a scored task gives a drill copy)">Duplicate</button>
             <button class="btn ghost danger" id="delete-task" title="Move to trash">Delete</button>
           </div>
         </header>

@@ -246,20 +246,22 @@ export function taskStatus(t) {
 // task fields only set when a task is made or imported (a task-writing chat): scored mode, step checks allowed before
 // the official grading, and the task it is a practice copy of
 export function creationFields(task, body) {
-  if (body.gradingMode === 'scored') task.gradingMode = 'scored'
+  if (typeof body.copyOf === 'string' && ID_RE.test(body.copyOf)) task.copyOf = body.copyOf
+  else delete task.copyOf
+  if (body.gradingMode === 'scored' && !task.copyOf) task.gradingMode = 'scored'
   else delete task.gradingMode
   if (body.allowStepCheck === true) task.allowStepCheck = true
   else delete task.allowStepCheck
-  if (typeof body.copyOf === 'string' && ID_RE.test(body.copyOf)) task.copyOf = body.copyOf
-  else delete task.copyOf
 }
 
 // ---------------------------------------------------------------- grading: parts, drill and scored tasks
 // gradingMode: 'drill' (default; grade as often as you like) or 'scored' (the first grading is the official
 // score and it locks). Tasks in an exam-mode set count as scored.
 // Tasks in a purple (university-level) set are always drill.
+// a copy (copyOf: "Try again", "Duplicate" of a scored task) is always drill: it never gets an official score
 export const effectiveMode = (task, set) =>
-  set?.tier === 'purple' ? 'drill' : set?.mode === 'exam' ? 'scored' : task.gradingMode === 'scored' ? 'scored' : 'drill'
+  task?.copyOf ? 'drill' : set?.tier === 'purple' ? 'drill' : set?.mode === 'exam' ? 'scored' : task.gradingMode === 'scored' ? 'scored' : 'drill'
+export const COPY_IS_DRILL = 'A copy is a drill task: it never gets an official score.'
 export const PURPLE = '#7c3aed'
 
 // drill -> scored only while the task has no gradings; scored -> drill always (officialGrade stays)
@@ -267,6 +269,7 @@ export function modeChange(task, wanted) {
   const want = wanted === 'scored' ? 'scored' : 'drill'
   const now = task.gradingMode === 'scored' ? 'scored' : 'drill'
   if (want === now) return { mode: now, ok: true }
+  if (want === 'scored' && task.copyOf) return { mode: now, ok: false, error: COPY_IS_DRILL }
   if (want === 'scored' && (task.gradings || []).length) return { mode: now, ok: false, error: 'This task already has gradings, so it can no longer become a scored task.' }
   return { mode: want, ok: true }
 }
@@ -348,4 +351,36 @@ export function bestPractice(task) {
     if (!best || g.result.points / (g.result.max_points || 1) > best.points / (best.max || 1)) best = { points: g.result.points, max: g.result.max_points }
   }
   return best
+}
+
+
+// ---------------------------------------------------------------- the Review queue (B4)
+// Tasks to practise again: the last grade (the official one for scored tasks) under 75%, or graded more than 14
+// days ago. A task and its copies (copyOf) are one family: the newest graded attempt decides, and a copy made after
+// it and not graded yet means the retry has started. rows: task summaries; hidden(row): its score is hidden (exam).
+export const REVIEW_BELOW = 0.75
+export const REVIEW_AFTER_DAYS = 14
+export function reviewQueue(rows, { now = Date.now(), hidden = () => false } = {}) {
+  const families = new Map()
+  for (const t of rows) {
+    const root = t.copyOf || t.id
+    if (!families.has(root)) families.set(root, [])
+    families.get(root).push(t)
+  }
+  const out = []
+  for (const [root, members] of families) {
+    const graded = members.filter((t) => t.lastScore != null && t.gradedAt && !hidden(t)).sort((a, b) => String(a.gradedAt).localeCompare(String(b.gradedAt)))
+    const last = graded.at(-1)
+    if (!last) continue
+    const pct = last.lastScore / (Number(last.maxPoints) || 12)
+    const days = (now - Date.parse(last.gradedAt)) / 864e5
+    const low = pct < REVIEW_BELOW
+    const old = days > REVIEW_AFTER_DAYS
+    if (!low && !old) continue
+    const started = members
+      .filter((t) => t.copyOf && t.lastScore == null && String(t.createdAt || '') > String(last.gradedAt))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0]
+    out.push({ root, task: last, started: started || null, pct, days, low, old, attempts: graded.length })
+  }
+  return out.sort((a, b) => a.pct - b.pct || String(a.task.gradedAt).localeCompare(String(b.task.gradedAt)))
 }
