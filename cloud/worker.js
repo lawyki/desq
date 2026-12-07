@@ -34,7 +34,13 @@ export class DesqCompute extends Container {
 // checker of a local server/index.js instead of the container
 const compute = (env) =>
   env.DEV_COMPUTE_URL
-    ? { fetch: async (req) => fetch(env.DEV_COMPUTE_URL + new URL(req.url).pathname, { method: req.method, headers: req.headers, body: await req.text() }) }
+    ? {
+        fetch: async (req) => {
+          const u = new URL(req.url)
+          const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await req.text()
+          return fetch(env.DEV_COMPUTE_URL + u.pathname + u.search, { method: req.method, headers: req.headers, body })
+        },
+      }
     : getContainer(env.DESQ_COMPUTE, 'desq')
 
 const json = (data, status = 200) =>
@@ -826,7 +832,7 @@ export default {
     const who = await identify(request, env)
     const common = {
       googleClientId: env.GOOGLE_CLIENT_ID || null,
-      hasApiKey: Boolean(env.ANTHROPIC_API_KEY),
+      hasApiKey: Boolean(env.ANTHROPIC_API_KEY || env.DEV_COMPUTE_URL), // under wrangler dev the local grader has its own
       model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
       freeGradesPerDay: Number(env.FREE_GRADES_PER_DAY || 6),
     }
