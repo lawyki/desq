@@ -606,7 +606,11 @@ async function openTask(id) {
   if (link) $('#origin-link').href = link
   $('#max-points').value = t.maxPoints ?? 12
   $('#guidelines').value = t.guidelines || ''
-  $('#guidelines-block').open = Boolean(t.guidelines)
+  // the guidelines show the answer: collapsed until a click or a grading, so the task can be solved first
+  $('#guidelines-block').open = false
+  $('#guidelines-block summary .hint').textContent = (t.guidelines || '').trim()
+    ? 'Hidden so you can solve the task first. Opens after a grading, or click to show.'
+    : 'Optional: paste the marking guidelines (hyvän vastauksen piirteet) for this task'
   state.saved = { en: state.promptHtml, fi: state.promptHtmlFi }
   state.pendingFrom = null
   mountPrompt('en')
@@ -975,6 +979,7 @@ async function runGrade() {
     const promptItems = extractItems(state.promptHtml)
     const { after, ...entry } = await store.grade(state.current.id, items, promptItems, { lang: state.lang === 'fi' ? 'fi' : 'en' })
     state.current.gradings = [...(state.current.gradings || []), entry]
+    if ((state.current.guidelines || '').trim()) $('#guidelines-block').open = true
     if (after) {
       state.current.officialGrade = after.officialGrade || undefined
       if (after.lastCheck) state.current.lastCheck = after.lastCheck
