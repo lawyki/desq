@@ -2601,10 +2601,13 @@ function leanBody(partId) {
   return { lang, partId, promptItems: intro, partPromptItems: extractItems(p.promptHtml || p.promptHtmlFi), items: extractItems(p.answerHtml) }
 }
 
+// busy, errors and feedback per task and part: a run keeps going (and its state stays with its task) when another
+// task is opened
+const leanKey = (partId, id = state.current?.id) => `${id}--${partId || 'task'}`
 async function leanDo(partId, action, extra = {}) {
-  const key = partId || 'task'
-  if (leanUi.busy[key]) return
   const t = state.current
+  const key = leanKey(partId, t.id)
+  if (leanUi.busy[key]) return
   leanUi.busy[key] = action
   leanUi.err[key] = null
   renderLean()
@@ -2623,7 +2626,7 @@ async function leanDo(partId, action, extra = {}) {
         if (!(await leanReady())) throw e
       }
     }
-    const x = state.current === t && leanTarget(partId)
+    const x = state.current?.id === t.id && leanTarget(partId)
     if (x) x.obj.lean = r.lean
     if (action === 'statement') leanUi.feedback[key] = null
     driveChanged()
@@ -2631,7 +2634,7 @@ async function leanDo(partId, action, extra = {}) {
     leanUi.err[key] = e.message
   } finally {
     delete leanUi.busy[key]
-    if (state.current === t) renderLean()
+    if (state.current?.id === t.id) renderLean()
   }
 }
 
@@ -2647,7 +2650,7 @@ function renderLean() {
 }
 
 function leanTargetHtml({ partId, obj }) {
-  const key = partId || 'task'
+  const key = leanKey(partId)
   const lean = obj?.lean || null
   const busy = leanUi.busy[key]
   const err = leanUi.err[key] ? `<div class="error-box">${esc(leanUi.err[key])}</div>` : ''
@@ -2751,7 +2754,7 @@ function bindLean() {
     const b = e.target.closest('[data-lean]')
     if (!b || !state.current) return
     const partId = b.closest('.lean-target')?.dataset.part || null
-    const key = partId || 'task'
+    const key = leanKey(partId)
     const x = leanTarget(partId)
     const act = b.dataset.lean
     if (act === 'statement') leanDo(partId, 'statement')
