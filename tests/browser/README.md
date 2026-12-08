@@ -28,7 +28,7 @@ tests/browser/start.sh worker
 node tests/browser/grade-switch.mjs
 ```
 
-`start.sh worker | out | p2 | lean | lean-out | local | local-lean | stop` runs the Worker under `wrangler dev` on :8787 (configs in `config/`) or the local server on :5594. Claude, the grader and Google are mocks (`mocks/`, and the local server with `GRADER_MOCK=1` on :5590), so nothing is billed and no secret is needed. The Lean modes also need the real Lean checker: build it once with `docker build -t desq-lean:test checker/lean`. Screenshots and result files go to `tests/browser/shots/` (or `SHOTS_DIR`), logs and test data to `tests/browser/.state/`; both are git-ignored.
+`start.sh worker | out | p2 | signin | lean | lean-out | local | local-lean | stop` runs the Worker under `wrangler dev` on :8787 (configs in `config/`) or the local server on :5594. Claude, the grader and Google are mocks (`mocks/`, and the local server with `GRADER_MOCK=1` on :5590), so nothing is billed and no secret is needed. The Lean modes also need the real Lean checker: build it once with `docker build -t desq-lean:test checker/lean`. Screenshots and result files go to `tests/browser/shots/` (or `SHOTS_DIR`), logs and test data to `tests/browser/.state/`; both are git-ignored.
 
 Settings for a run: `APP` (the address, default the suite's own), `NAME` (a label for the screenshot folder), `SIGNED_OUT=1` (the visitor's IndexedDB notebook: use with `start.sh out`), `DARK=1` (`c-lean`), `WAIT` (ms to wait for a grading, `grade-switch`).
 
@@ -54,6 +54,7 @@ Settings for a run: `APP` (the address, default the suite's own), `NAME` (a labe
 | `grade-switch.mjs` | `worker`, `out` or `local` | a grading or check stays on its own task when you switch, several at once, the toast |
 | `grade-set.mjs` | `worker` or `out` | "Grade answered" in a set: only new or changed answers, three at a time, scored tasks get their official score, hidden in exam sets |
 | `history-chart.mjs` | `worker` | the History tab's score chart: heights true to the scores, the latest emphasised, points or per cent, tooltip, linked row, keyboard |
+| `signin-session.mjs` | `signin` | staying signed in: one Google sign-in (mock ID tokens) gives a Worker session cookie that outlasts the one-hour token; Sign out ends it on the server |
 | `phone.mjs` | `worker` | phone layout (prints what it sees) |
 | `c-api.mjs`, `c-lean.mjs`, `lean-switch.mjs` | `lean` (`c-lean` also `lean-out`) | Lean: formalise, approve, run, the Lean tab, runs kept per task |
 | `c-grade.mjs` | `local-lean`, after `c-lean.mjs` | the grader gets the Lean summary only while the answer is the verified one |

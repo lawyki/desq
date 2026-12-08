@@ -1,0 +1,17 @@
+// Signing in with Google for real (no ALLOW_PUBLIC): ID tokens signed by the Google mock on 5592, whose keys the
+// Worker reads from DEV_GOOGLE_CERTS_URL. Test values only: none of these is a real secret.
+{
+  "name": "desq-localtest-signin",
+  "main": "../../../cloud/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "../../../.cloud-assets", "binding": "ASSETS", "run_worker_first": true },
+  "r2_buckets": [{ "binding": "DATA", "bucket_name": "desq-data-local" }],
+  "vars": {
+    "OWNER_EMAIL": "owner@example.test",
+    "GOOGLE_CLIENT_ID": "local-test-client",
+    "DEV_COMPUTE_URL": "http://127.0.0.1:5590",
+    "DEV_ANTHROPIC_URL": "http://127.0.0.1:5591",
+    "DEV_GOOGLE_CERTS_URL": "http://127.0.0.1:5592/certs"
+  }
+}

@@ -7,6 +7,7 @@
 #   tests/browser/start.sh p2          the Worker with Drive sync phase 2 (the suites start the Google mock on :5592)
 #   tests/browser/start.sh lean        the Worker with Lean, signed in (the real Lean checker, see below)
 #   tests/browser/start.sh lean-out    the same, signed out
+#   tests/browser/start.sh signin      the Worker with real Google sign-in checks (the suite starts the Google mock)
 #   tests/browser/start.sh local       the local server (server/index.js) on :5594, mock grader
 #   tests/browser/start.sh local-lean  the local server on :5594 with the Claude mock and the Lean checker
 #   tests/browser/start.sh stop        stops what this script started
@@ -58,9 +59,10 @@ case "$MODE" in
   p2) CFG=worker-p2 ;;
   lean) CFG=worker-lean ;;
   lean-out) CFG=worker-lean-out ;;
+  signin) CFG=worker-signin ;;
   local | local-lean | stop) CFG= ;;
   *)
-    sed -n '4,12p' "$0"
+    sed -n '4,13p' "$0"
     exit 2
     ;;
 esac

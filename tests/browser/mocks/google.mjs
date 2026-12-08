@@ -1,6 +1,12 @@
 // A fake Google for the phase 2 tests: the OAuth token and revoke endpoints, and a FakeDrive over HTTP
-// (the Worker under wrangler dev reaches it through DEV_GOOGLE_URL).
+// (the Worker under wrangler dev reaches it through DEV_GOOGLE_URL). Also signs Google-style ID tokens
+// (g.idToken) and serves their public keys at /certs (the Worker's DEV_GOOGLE_CERTS_URL) for the sign-in tests.
 import http from 'node:http'
+import crypto from 'node:crypto'
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+const KID = 'mock-key-1'
+const b64url = (b) => Buffer.from(b).toString('base64url')
 
 export function startGoogle(drive, port = 5592) {
   const g = {
@@ -11,6 +17,14 @@ export function startGoogle(drive, port = 5592) {
     driveCalls: 0,
     seq: 0,
     withdrawn: false,
+  }
+  // an ID token as Google Identity Services hands it over (RS256, our client id as the audience)
+  g.idToken = (email, { expiresIn = 3600, aud = 'local-test-client' } = {}) => {
+    const now = Math.floor(Date.now() / 1000)
+    const head = b64url(JSON.stringify({ alg: 'RS256', kid: KID, typ: 'JWT' }))
+    const body = b64url(JSON.stringify({ iss: 'https://accounts.google.com', aud, sub: 'sub-' + email, email, email_verified: true, iat: now, exp: now + expiresIn }))
+    const sig = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), privateKey)
+    return `${head}.${body}.${b64url(sig)}`
   }
   g.code = (scope) => {
     const c = 'code-' + ++g.seq
@@ -26,6 +40,7 @@ export function startGoogle(drive, port = 5592) {
       res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body))
     }
     const url = new URL(req.url, 'http://x')
+    if (url.pathname === '/certs') return send(200, { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', use: 'sig' }] })
     if (url.pathname === '/token') {
       const p = Object.fromEntries(new URLSearchParams(buf.toString()))
       g.tokenCalls.push({ grant: p.grant_type, redirect: p.redirect_uri, hasSecret: Boolean(p.client_secret) })

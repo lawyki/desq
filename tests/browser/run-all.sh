@@ -24,6 +24,7 @@ for t in parts-ui sets-ui exam-ui drive-sync b1-palette b2-versions b3-search b4
 done
 suite p2 p2-api.mjs
 suite p2 p2-ui.mjs
+suite signin signin-session.mjs
 suite out grade-switch.mjs SIGNED_OUT=1 NAME=out
 suite out grade-set.mjs SIGNED_OUT=1 NAME=out
 suite local grade-switch.mjs APP=http://localhost:5594 NAME=local
