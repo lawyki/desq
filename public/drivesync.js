@@ -558,6 +558,20 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
     }
 
     // 3. Inbox: each new file becomes tasks once; Desq cannot move the user's own file, inboxDone remembers it
+    // A task file may name its set ("set: <title>"): the set with that title and subject is reused, or made once.
+    let inboxSets = null
+    const inboxSet = async (fields) => {
+      if (!desq.listSets || !desq.createSet) return null
+      inboxSets = inboxSets || (await desq.listSets()) || []
+      const subject = fields.subject || 'Mathematics (long)'
+      const key = (x) => String(x || '').trim().toLowerCase()
+      let set = inboxSets.find((x) => key(x.title) === key(fields.inbox.set) && (x.subject || subject) === subject)
+      if (!set) {
+        set = await desq.createSet({ title: fields.inbox.set, subject, course: fields.inbox.course || '', ...(fields.inbox.tier ? { tier: fields.inbox.tier } : {}) })
+        inboxSets.push(set)
+      }
+      return set.id
+    }
     if (!unusable.has('Inbox')) {
       if (!canRead) report.needsRead = true
       else {
@@ -575,7 +589,8 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
             const text = kind === 'text' ? await drive.text(f.id) : null
             const p = text != null ? parseTaskMd(text) : null
             if (p?.ok) {
-              const t = await desq.createTask(newTaskFromMd(p.fields, { images: await resolveImages(p.fields) }))
+              const setId = p.fields.inbox?.set ? await inboxSet(p.fields) : null
+              const t = await desq.createTask({ ...newTaskFromMd(p.fields, { images: await resolveImages(p.fields) }), ...(setId ? { setId } : {}) })
               taskId = t.id
               report.inbox.created++
             } else if (text != null && looksLikeTaskFile(text)) {

@@ -581,6 +581,14 @@ export function parseTaskMd(text, { expectId } = {}) {
     guidelines: tidy(found.guidelines).map(unescGuideLine).join('\n'),
     answerMd: tidy(found.answerMd).join('\n'),
   }
+  // Inbox-only extras (a task-writing chat drops a file in Desq/Inbox): which set it joins and how it is graded.
+  // Desq never writes these into a synced task file, and an edit of a synced file ignores them.
+  const inbox = {}
+  if (String(meta.set ?? '').trim()) inbox.set = String(meta.set).trim().slice(0, 200)
+  if (String(meta.course ?? '').trim()) inbox.course = String(meta.course).trim().slice(0, 40)
+  if (String(meta.tier ?? '').trim().toLowerCase() === 'purple') inbox.tier = 'purple'
+  if (['scored', 'drill'].includes(String(meta.gradingMode ?? '').trim().toLowerCase())) inbox.gradingMode = String(meta.gradingMode).trim().toLowerCase()
+  if (Object.keys(inbox).length) fields.inbox = inbox
   if (partList) {
     fields.parts = partList.map((p) => ({
       label: p.label,
@@ -667,5 +675,6 @@ export function newTaskFromMd(fields, opts = {}) {
     answerHtml,
     answerText: htmlToText(answerHtml),
     ...(fields.parts ? { parts: changedParts({}, fields.parts, [], opts) } : {}),
+    ...(fields.inbox?.gradingMode === 'scored' ? { gradingMode: 'scored' } : {}),
   }
 }
