@@ -19,7 +19,7 @@ suite() { # mode, file, then VAR=value settings for the suite
 }
 
 for t in parts-ui sets-ui exam-ui drive-sync b1-palette b2-versions b3-search b4-review b5-progress b6-formulas \
-  b7-print b8-saving b9-look grade-switch grade-set history-chart; do
+  b7-print b8-saving b9-look grade-switch grade-set history-chart pack; do
   suite worker $t.mjs
 done
 suite p2 p2-api.mjs
