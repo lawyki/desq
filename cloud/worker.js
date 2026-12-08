@@ -14,6 +14,7 @@ import {
   taskLeanSummary, leanState,
 } from '../public/sets.js'
 import * as DriveToken from './drivetoken.mjs'
+import * as Session from './session.mjs'
 import { driveClient, syncPass } from '../public/drivesync.js'
 import { FIELDS as VERSION_FIELDS, KEY_RE, keyToIso, planSave, pruneKeys } from '../public/versions.js'
 import { searchDoc } from '../public/search.js'
@@ -137,18 +138,31 @@ const allowedGoogleAuds = (env) =>
   [env.GOOGLE_CLIENT_ID, ...String(env.GOOGLE_EXTRA_AUDS || '').split(',')].map((a) => String(a || '').trim()).filter(Boolean)
 
 // Who is asking? Returns { email, via } with a lower-case email, or null.
-// - in-app Google sign-in: the ID token as "Authorization: Bearer" (fetch) or the desq_gid cookie (<img> requests)
+// - in-app Google sign-in: the ID token as "Authorization: Bearer" (fetch), then the Worker's own session
+//   (desq_session cookie, cloud/session.mjs) once the browser has one, then the ID token in the desq_gid cookie
 // - backups: a Google ID token from Apps Script (ScriptApp.getIdentityToken()) as "Authorization: Bearer"
 // - fallback: a Cloudflare Access login (cf-access-jwt-assertion header or CF_Authorization cookie)
-async function identify(request, env) {
+// DEV_GOOGLE_CERTS_URL (wrangler dev tests only, never in production): the Google mock's signing keys.
+const googleIdentity = async (token, env) => {
+  const auds = allowedGoogleAuds(env)
+  const p = await verifyJwt(token, env.DEV_GOOGLE_CERTS_URL || 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
+    ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified && auds.includes(x.aud),
+  )
+  return p?.email ? { email: String(p.email).toLowerCase(), via: 'google' } : null
+}
+async function identify(request, env, ctx) {
   const bearer = (request.headers.get('authorization') || '').match(/^Bearer\s+(.+)$/i)
-  const google = bearer ? bearer[1].trim() : readCookie(request, 'desq_gid')
-  if (google) {
-    const auds = allowedGoogleAuds(env)
-    const p = await verifyJwt(google, 'https://www.googleapis.com/oauth2/v3/certs', (x) =>
-      ['https://accounts.google.com', 'accounts.google.com'].includes(x.iss) && x.email_verified && auds.includes(x.aud),
-    )
-    if (p?.email) return { email: String(p.email).toLowerCase(), via: 'google' }
+  const fromToken = bearer ? await googleIdentity(bearer[1].trim(), env) : null
+  const sid = Session.readCookie(request)
+  const fromSession = sid ? await Session.read(env.DATA, sid, { later: ctx?.waitUntil ? (p) => ctx.waitUntil(p) : undefined }).catch(() => null) : null
+  // the same person both ways: the session counts (so the app does not start another); a token for someone
+  // else wins (another account signed in)
+  if (fromSession && (!fromToken || fromToken.email === fromSession)) return { email: fromSession, via: 'session', sid }
+  if (fromToken) return fromToken
+  const gid = readCookie(request, 'desq_gid')
+  if (gid) {
+    const who = await googleIdentity(gid, env)
+    if (who) return who
   }
   const team = env.ACCESS_TEAM_DOMAIN
   const aud = env.ACCESS_AUD
@@ -1330,7 +1344,13 @@ export default {
       }
     }
 
-    const who = await identify(request, env)
+    const https = url.protocol === 'https:'
+    // signing out ends the Worker session even when nothing else identifies the browser any more
+    if (path === '/api/session/end' && request.method === 'POST') {
+      await Session.end(env.DATA, Session.readCookie(request)).catch(() => {})
+      return new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(null, { secure: https }) } })
+    }
+    const who = await identify(request, env, ctx)
     const common = {
       googleClientId: env.GOOGLE_CLIENT_ID || null,
       hasApiKey: Boolean(env.ANTHROPIC_API_KEY || env.DEV_COMPUTE_URL), // under wrangler dev the local grader has its own
@@ -1346,8 +1366,16 @@ export default {
     // the rest of the code sees only this user's part of the bucket
     const scopedEnv = { ...env, DATA: scoped(env.DATA, prefix), isOwner, userPrefix: prefix, ROOT_DATA: env.DATA }
 
+    // a fresh Google sign-in becomes a Worker session (60 days, renewed on use), so the hourly ID token no longer matters
+    if (path === '/api/session' && request.method === 'POST') {
+      if (who.via === 'session') return new Response(JSON.stringify({ ok: true, via: 'session' }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(who.sid, { secure: https }) } })
+      if (who.via !== 'google') return json({ ok: false, error: 'A Google sign-in is needed for a session.' }, 400)
+      const { id, expires } = await Session.create(env.DATA, email)
+      return new Response(JSON.stringify({ ok: true, via: 'session', expires: new Date(expires).toISOString() }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(id, { secure: https }) } })
+    }
+
     if (path === '/api/config') {
-      return json({
+      const res = json({
         ...common,
         user: email,
         isOwner,
@@ -1359,6 +1387,9 @@ export default {
         driveConnected: DriveToken.offlineReady(env) && (await DriveToken.hasStoredToken(scopedEnv)),
         logoutUrl: who.via === 'access' && env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
       })
+      // each app load moves the cookie's end 60 days on, as the record's
+      if (who.via === 'session') res.headers.set('set-cookie', Session.cookieHeader(who.sid, { secure: https }))
+      return res
     }
 
     try {
