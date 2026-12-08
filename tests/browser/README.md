@@ -52,6 +52,7 @@ Settings for a run: `APP` (the address, default the suite's own), `NAME` (a labe
 | `b9-look.mjs` | `worker` or `out` | dark mode, focus, Undo, skeletons, empty states, axe |
 | `b9-axe.mjs`, `b9-kbd.mjs`, `b9-shots.mjs` | `local` | axe report, keyboard reach, screenshots (run `b9-look` with `APP=http://localhost:5594` first so there are tasks) |
 | `grade-switch.mjs` | `worker`, `out` or `local` | a grading or check stays on its own task when you switch, several at once, the toast |
+| `grade-set.mjs` | `worker` or `out` | "Grade answered" in a set: only new or changed answers, three at a time, scored tasks get their official score, hidden in exam sets |
 | `phone.mjs` | `worker` | phone layout (prints what it sees) |
 | `c-api.mjs`, `c-lean.mjs`, `lean-switch.mjs` | `lean` (`c-lean` also `lean-out`) | Lean: formalise, approve, run, the Lean tab, runs kept per task |
 | `c-grade.mjs` | `local-lean`, after `c-lean.mjs` | the grader gets the Lean summary only while the answer is the verified one |

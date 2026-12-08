@@ -1106,6 +1106,8 @@ function renderSetView() {
         <td class="bar-col"><div class="mini-bar"><div style="width:${hide ? 0 : pct}%"></div></div></td></tr>`
     : ''
   renderExamPanel(set)
+  $('#grade-set').classList.toggle('hidden', set.mode === 'exam')
+  renderSetGrading()
 }
 // ---------------------------------------------------------------- exam mode
 // A set with mode "exam": "Start exam" starts a timer (the set's time limit, default 360 min) in the top bar. Step
@@ -1173,7 +1175,7 @@ function renderExamProgress() {
   const g = exam.grading
   if (!g) return
   const pct = g.total ? Math.round((100 * g.done) / g.total) : 0
-  const text = g.done < g.total ? `Grading task ${g.done + 1} of ${g.total}${g.title ? `: ${esc(g.title)}` : ''}…` : 'Finishing…'
+  const text = g.done < g.total ? `Graded ${g.done} of ${g.total}, ${GRADE_PARALLEL} at a time…` : 'Finishing…'
   if (state.setView === g.setId) {
     $('#set-exam').innerHTML = `<div class="exam-box"><p><strong>Grading the exam.</strong> ${text}</p><div class="exam-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${g.total}" aria-valuenow="${g.done}"><div style="width:${pct}%"></div></div></div>`
   }
@@ -1311,7 +1313,7 @@ async function gradeExam(set) {
   exam.grading = { setId: set.id, done: 0, total: ids.length, title: '', failed: [] }
   await openSetView(set.id)
   renderList()
-  for (const id of ids) {
+  await pool(ids, GRADE_PARALLEL, async (id) => {
     try {
       const t = await store.get(id)
       exam.grading.title = t.title
@@ -1322,7 +1324,7 @@ async function gradeExam(set) {
     }
     exam.grading.done++
     renderExamProgress()
-  }
+  })
   const { failed } = exam.grading
   exam.grading = null
   exam.resultKey = null
@@ -1347,6 +1349,107 @@ async function gradeStored(t, set) {
   }
   const { items, promptItems, extra } = gradeRequest(t)
   return store.grade(t.id, items, promptItems, extra)
+}
+
+// runs fn over items with at most n at a time (gradings run in parallel; each one is a normal single-task grading)
+async function pool(items, n, fn) {
+  const queue = [...items]
+  const worker = async () => {
+    while (queue.length) await fn(queue.shift())
+  }
+  await Promise.all(Array.from({ length: Math.min(n, queue.length) }, worker))
+}
+const GRADE_PARALLEL = 3
+
+// ---------------------------------------------------------------- grading a whole set
+// "Grade answered" in a practice set: every task with an answer that is new or changed since its last grading is
+// graded, three at a time. Each grading is exactly what the Grade button does for one task (same grader, same
+// marking guidelines, same step check first), so grading a set is only faster, never coarser.
+const setGrading = { run: null }
+const answerIn = (html) => Boolean(String(html || '').replace(/<[^>]*>/g, '').trim()) || /<img/i.test(String(html || ''))
+function answeredTask(t) {
+  return t.parts?.length ? t.parts.some((p) => answerIn(p.answerHtml)) : answerIn(t.answerHtml)
+}
+function changedSinceGrading(t) {
+  const last = (t.gradings || []).at(-1)
+  if (!last) return true
+  if (t.parts?.length) {
+    const snaps = new Map((last.partSnapshots || []).map((x) => [x.id, x.answerHtml || '']))
+    return t.parts.some((p) => (p.answerHtml || '') !== (snaps.get(p.id) ?? ''))
+  }
+  return (t.answerHtml || '') !== (last.answerSnapshot || '')
+}
+function renderSetGrading() {
+  const r = setGrading.run
+  const btn = $('#grade-set')
+  if (!btn) return
+  btn.disabled = Boolean(r)
+  btn.textContent = r ? `Grading ${r.done}/${r.total}…` : 'Grade answered'
+}
+async function gradeSet(setId) {
+  const set = state.sets.find((s) => s.id === setId)
+  if (!set || setGrading.run) return
+  if (!state.config?.hasApiKey) return toast('Grading needs the Claude API key on the server.')
+  if (set.mode === 'exam' || Sets.gradingWaits(set)) return toast('An exam set is graded when the exam is submitted.')
+  await flushSave()
+  const tasks = (await Promise.all((set.taskIds || []).map((id) => store.get(id).catch(() => null)))).filter(Boolean)
+  const todo = tasks.filter((t) => answeredTask(t) && changedSinceGrading(t) && !gradingNow.has(t.id))
+  if (!todo.length) return toast('Nothing new to grade: every answered task in this set is graded for its current answer.')
+  const official = todo.filter((t) => Sets.effectiveMode(t, set) === 'scored' && !t.officialGrade)
+  const msg =
+    `Grade ${plural(todo.length, 'task', 'tasks')} with a new or changed answer, ${GRADE_PARALLEL} at a time?` +
+    (official.length ? `\n\n${plural(official.length, 'scored task', 'scored tasks')}: this grading is the official score and can't be redone.` : '')
+  if (!confirm(msg)) return
+  const run = (setGrading.run = { setId, done: 0, total: todo.length, points: 0, max: 0, failed: [] })
+  for (const t of todo) gradingNow.set(t.id, { title: t.title || 'Untitled task' })
+  renderSetGrading()
+  renderList()
+  if (openCopy(state.current?.id) && gradingNow.has(state.current.id)) updateCheckButtons()
+  await pool(todo, GRADE_PARALLEL, async (t) => {
+    try {
+      const { after, ...entry } = await gradeStored(t, set)
+      run.points += Number(after?.officialGrade?.points ?? entry.result.points) || 0
+      run.max += Number(entry.result.max_points) || 0
+      const row = rowOf(t.id)
+      if (row) {
+        row.lastScore = after?.officialGrade ? after.officialGrade.points : entry.result.points
+        row.officialPoints = after?.officialGrade?.points
+        row.gradedAt = entry.at
+      }
+      const open = openCopy(t.id)
+      if (open) {
+        if (!(open.gradings || []).some((g) => (entry.id && g.id === entry.id) || g.at === entry.at)) open.gradings = [...(open.gradings || []), entry]
+        if (after) {
+          open.officialGrade = after.officialGrade || undefined
+          if (after.lastCheck) open.lastCheck = after.lastCheck
+          renderSteps(open.lastCheck)
+          renderScoreLine()
+          renderModeSelect()
+        }
+        renderGrade(entry)
+        renderHistory()
+      }
+    } catch (e) {
+      run.failed.push({ id: t.id, title: t.title, error: e.message })
+    } finally {
+      gradingNow.delete(t.id)
+      run.done++
+      renderSetGrading()
+      renderList()
+      if (state.setView === setId) renderSetView()
+    }
+  })
+  setGrading.run = null
+  renderSetGrading()
+  updateCheckButtons()
+  await loadTasks()
+  if (state.setView === setId) renderSetView()
+  driveChanged()
+  const graded = run.total - run.failed.length
+  toast(
+    `Graded ${plural(graded, 'task', 'tasks')}: ${run.points}/${run.max}` +
+      (run.failed.length ? ` · ${run.failed.length} failed (${run.failed[0].title}: ${run.failed[0].error})` : ''),
+  )
 }
 
 function bindExam() {
@@ -3872,6 +3975,7 @@ function printFallback() {
 function bindPrint() {
   $('#print-task').onclick = () => openPrint()
   $('#print-set').onclick = () => state.setView && openPrint({ setId: state.setView })
+  $('#grade-set').onclick = () => state.setView && gradeSet(state.setView)
   $('#print-close').onclick = closePrintDialog
   $('#print-cancel').onclick = closePrintDialog
   $('#print-go').onclick = runPrint
