@@ -2989,17 +2989,48 @@ function renderHistory() {
     return
   }
   const max = Number(state.current.maxPoints) || 12
+  const isOfficial = (g) => Boolean(g.official || (g.id && state.current.officialGrade?.gradingId === g.id))
   host.innerHTML =
-    `<div class="spark">${gs.map((g) => `<div title="${g.result.points}/${g.result.max_points}" style="height:${(100 * g.result.points) / (g.result.max_points || max)}%"></div>`).join('')}</div>` +
+    historyChart(gs, max, isOfficial) +
     gs
       .map((g, i) => ({ g, i }))
       .reverse()
-      .map(({ g, i }) => {
-        const official = g.official || (g.id && state.current.officialGrade?.gradingId === g.id)
-        return `<div class="hist" data-i="${i}"><span>${fmtDate(g.at)}${official ? '<span class="h-tag">Official</span>' : ''}</span><span class="h-pts">${g.result.points}/${g.result.max_points}</span></div>`
-      })
+      .map(({ g, i }) => `<button type="button" class="hist" data-i="${i}"><span>${fmtDate(g.at)}${isOfficial(g) ? '<span class="h-tag">Official</span>' : ''}</span><span class="h-pts">${g.result.points}/${g.result.max_points}</span></button>`)
       .join('') +
     attemptsHtml()
+}
+// The scores of a task's gradings, oldest first: one column per grading (the last 40) on a 0 to full-marks scale,
+// the latest in the space colour with its score on top (while the columns are wide enough), the earlier ones a lighter step. Each column opens its
+// grading; the list below is the table view.
+function historyChart(all, maxDefault, isOfficial) {
+  const first = Math.max(0, all.length - 40)
+  const gs = all.slice(first)
+  const maxOf = (g) => Number(g.result.max_points) || maxDefault
+  const sameMax = gs.every((g) => maxOf(g) === maxOf(gs[0]))
+  const m = maxOf(gs[0])
+  // gridlines at 0, half and full marks: in points when every grading had the same maximum, else in per cent
+  const ticks = sameMax ? [m, m % 2 ? null : m / 2, 0] : ['100%', '50%', '0%']
+  const day = (at) => fmtDate(at).replace(/\s+\d{1,2}:\d{2}$/, '')
+  const time = (at) => (fmtDate(at).match(/\d{1,2}:\d{2}$/) || [''])[0]
+  const oneDay = day(gs[0].at) === day(gs.at(-1).at)
+  const xLabel = (g) => (oneDay ? time(g.at) || day(g.at) : day(g.at))
+  const cols = gs
+    .map((g, k) => {
+      const i = first + k
+      const pts = g.result.points
+      const pct = Math.max(0, Math.min(100, (100 * pts) / maxOf(g)))
+      const latest = k === gs.length - 1
+      const tip = `${fmtDate(g.at)} · ${pts}/${maxOf(g)}${isOfficial(g) ? ' · Official' : ''}`
+      // the tooltip leans inwards near the ends, so it stays inside the panel
+      const side = latest && gs.length > 1 ? ' tip-end' : k === 0 || k < gs.length / 3 ? ' tip-start' : k >= (2 * gs.length) / 3 ? ' tip-end' : ''
+      return `<button type="button" class="hc-col${latest ? ' latest' : ''}${side}" data-i="${i}" data-tip="${esc(tip)}" aria-label="${esc(tip)}. Open this grading" style="--h:${pct.toFixed(1)}%">${latest && gs.length <= 8 ? `<span class="hc-val">${pts}/${maxOf(g)}</span>` : ''}<span class="hc-bar"></span></button>`
+    })
+    .join('')
+  const label = `Scores of ${gs.length === 1 ? 'the grading' : `the last ${gs.length} gradings, oldest first`}: ${gs.map((g) => `${g.result.points}/${maxOf(g)}`).join(', ')}`
+  return `<figure class="hchart" role="group" aria-label="${esc(label)}">
+    <div class="hc-y" aria-hidden="true">${ticks.map((t) => `<span>${t ?? ''}</span>`).join('')}</div>
+    <div class="hc-plot"><div class="hc-grid" aria-hidden="true"><i></i><i></i><i></i></div><div class="hc-cols">${cols}<div class="hc-x" aria-hidden="true"><span>${esc(xLabel(gs[0]))}</span>${gs.length > 1 ? `<span>${esc(xLabel(gs.at(-1)))}</span>` : ''}</div></div></div>
+  </figure>`
 }
 
 const GRADE_BUSY =
@@ -4331,11 +4362,21 @@ function bind() {
     tabs[j].focus()
   })
   $('#tab-history').onclick = (e) => {
-    const h = e.target.closest('.hist')
+    const h = e.target.closest('.hist, .hc-col')
     if (!h) return
     renderGrade(state.current.gradings[Number(h.dataset.i)])
     setTab('grade')
   }
+  // a column and its row in the list light up together
+  const histLink = (on) => (e) => {
+    const h = e.target.closest?.('.hist, .hc-col')
+    if (!h) return
+    for (const el of $('#tab-history').querySelectorAll(`.hist[data-i="${h.dataset.i}"], .hc-col[data-i="${h.dataset.i}"]`)) el.classList.toggle('linked', on)
+  }
+  $('#tab-history').addEventListener('pointerover', histLink(true))
+  $('#tab-history').addEventListener('pointerout', histLink(false))
+  $('#tab-history').addEventListener('focusin', histLink(true))
+  $('#tab-history').addEventListener('focusout', histLink(false))
   $('#delete-task').onclick = async () => {
     if (!state.current) return
     await flushSave()

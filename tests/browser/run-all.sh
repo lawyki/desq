@@ -14,12 +14,12 @@ suite() { # mode, file, then VAR=value settings for the suite
   local out code
   out=$(cd "$HERE" && env "$@" timeout 900 node "$file" 2>&1)
   code=$?
-  echo "== $file ($mode${*:+ $*}): $(grep -E '^FAIL|passed|failed|Error' <<< "$out" | tr '\n' ' ')"
+  echo "== $file ($mode${*:+ $*}): $(grep -E '^FAIL|passed|failed|ALL PASS|FAILED|Error' <<< "$out" | tr '\n' ' ')"
   [ $code -eq 0 ] || failed+=("$file${*:+ $*}")
 }
 
 for t in parts-ui sets-ui exam-ui drive-sync b1-palette b2-versions b3-search b4-review b5-progress b6-formulas \
-  b7-print b8-saving b9-look grade-switch grade-set; do
+  b7-print b8-saving b9-look grade-switch grade-set history-chart; do
   suite worker $t.mjs
 done
 suite p2 p2-api.mjs
