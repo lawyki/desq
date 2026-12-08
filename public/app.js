@@ -63,14 +63,15 @@ async function api(method, url, body, retried = false) {
 
 // ---------------------------------------------------------------- Google sign-in (cloud version)
 // "Sign in with Google" (Google Identity Services). The ID token goes to the Worker as
-// "Authorization: Bearer"; a copy in the desq_gid cookie lets <img> requests (pasted images,
-// formulas) carry it too. Google ID tokens last an hour, so a fresh one is fetched quietly
-// (auto_select / One Tap) a few minutes before that.
+// "Authorization: Bearer", and the Worker answers with its own session (an HttpOnly cookie, 60 days, renewed on
+// use; cloud/session.mjs), so the browser stays signed in after Google's one-hour ID token runs out. Without a
+// session (an older Worker), a fresh ID token is fetched quietly (auto_select / One Tap) before the hour is up.
 const TOKEN_KEY = 'desq-gid'
 const auth = {
   refreshTimer: null,
   waiting: [],
   initialized: false,
+  session: false, // the Worker session cookie is set: no hourly refresh needed
   token() {
     try {
       const t = localStorage.getItem(TOKEN_KEY)
@@ -105,7 +106,20 @@ const auth = {
       ? `desq_gid=${t}; Path=/; Max-Age=${Math.max(60, Math.floor((auth.expiry(t) - Date.now()) / 1000))}; SameSite=Lax${secure}`
       : `desq_gid=; Path=/; Max-Age=0; SameSite=Lax${secure}`
     clearTimeout(auth.refreshTimer)
-    if (t) auth.refreshTimer = setTimeout(() => auth.refresh(), Math.max(60_000, auth.expiry(t) - Date.now() - 5 * 60_000))
+    if (t && !auth.session) auth.refreshTimer = setTimeout(() => auth.session || auth.refresh(), Math.max(60_000, auth.expiry(t) - Date.now() - 5 * 60_000))
+  },
+  // trades a valid Google ID token for the Worker's session cookie; true when the browser has one
+  async startSession(t = auth.token()) {
+    if (!t) return false
+    try {
+      const res = await fetch(BASE + '/api/session', { method: 'POST', headers: { Authorization: 'Bearer ' + t } })
+      const data = await res.json().catch(() => ({}))
+      auth.session = res.ok && data.ok === true
+    } catch {
+      auth.session = false
+    }
+    if (auth.session) clearTimeout(auth.refreshTimer)
+    return auth.session
   },
   async init() {
     if (auth.initialized || !state.config?.googleClientId) return
@@ -120,9 +134,10 @@ const auth = {
     })
     auth.initialized = true
   },
-  onCredential(t) {
+  async onCredential(t) {
     const before = state.config?.user
     auth.store(t)
+    await auth.startSession(t)
     auth.waiting.splice(0).forEach((resolve) => resolve(t))
     // first sign-in, or another account: start again with that notebook
     if (!before || before !== auth.email(t)) {
@@ -151,7 +166,9 @@ const auth = {
       }
     })
   },
-  signOut() {
+  async signOut() {
+    await fetch(BASE + '/api/session/end', { method: 'POST' }).catch(() => {})
+    auth.session = false
     auth.store(null)
     try {
       localStorage.removeItem('desq-was-signed-in')
@@ -4454,13 +4471,16 @@ async function init() {
     // signed in here before: Google can sign in again by itself (auto_select)
     if (was) auth.init().then(() => google.accounts.id.prompt()).catch(() => {})
   }
+  auth.session = state.config.signedInWith === 'session'
   const t = auth.token()
-  if (t && state.signedIn) auth.store(t) // schedules the quiet refresh before the hour is up
+  if (t && state.signedIn) auth.store(t) // without a session: schedules the quiet refresh before the hour is up
+  // signed in with a Google ID token but no session yet (the first visit after this change): get one now
+  if (state.signedIn && state.config.signedInWith === 'google' && t) auth.startSession(t)
   if (cloud && state.signedIn) auth.init().catch(() => {})
   if (state.config.user && state.config.user !== 'public') {
     $('#who').innerHTML =
       `<span title="Your tasks are only visible to you">${esc(state.config.user)}</span>` +
-      (state.config.signedInWith === 'google' || state.config.logoutUrl ? ' · <a href="#" id="sign-out">Sign out</a>' : '')
+      (['google', 'session'].includes(state.config.signedInWith) || state.config.logoutUrl ? ' · <a href="#" id="sign-out">Sign out</a>' : '')
     $('#who').classList.remove('hidden')
     $('#sign-out')?.addEventListener('click', (e) => {
       e.preventDefault()
