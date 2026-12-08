@@ -4594,6 +4594,8 @@ function desqForSync() {
     },
     saveState: (s) => api('PUT', `/api/drive/sync-state?lock=${drive.holder}`, s), // also renews this tab's lock
     setTasks: (id, ops) => api('POST', `/api/sets/${id}/tasks`, ops),
+    listSets: () => api('GET', '/api/sets'),
+    createSet: (body) => api('POST', '/api/sets', body),
   }
 }
 

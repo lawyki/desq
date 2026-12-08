@@ -87,7 +87,14 @@ class FakeDesq {
         this.tasks.get(id).driveConflict = c
         return { ok: true }
       },
-      createTask: async (body) => this.add({ id: '2026-12-04-' + crypto.randomBytes(3).toString('hex'), ...body }),
+      createTask: async (body) => {
+        const { setId, ...rest } = body
+        const t = this.add({ id: '2026-12-04-' + crypto.randomBytes(3).toString('hex'), ...rest })
+        if (setId && this.sets.has(setId)) this.setTasks(setId, { add: [t.id] }) // as the Worker does
+        return this.tasks.get(t.id)
+      },
+      listSets: async () => clone([...this.sets.values()]),
+      createSet: async (body) => clone(this.addSet(body)),
       driveImport: async (body) => {
         this.imports++
         const created = [1, 2].map((n) => this.add({ id: '2026-12-04-' + crypto.randomBytes(3).toString('hex'), title: `${body.file.name} task ${n}`, origin: { driveFileId: body.file.id, number: String(n) } }))
@@ -334,6 +341,33 @@ test('5. Inbox: a task-format .md and a PDF become tasks exactly once, also afte
   // the new tasks got their own files, and the user's Inbox files are where they were
   assert.equal(Object.keys(w.desq.state.files).length, 6)
   assert.deepEqual(w.drive.files.get(mdFile.id).parents, [inbox])
+})
+
+test('5b. Inbox: "set:" groups imported tasks into one set (made once, then reused) and "gradingMode: scored" sticks', async () => {
+  const w = await world({ canRead: true })
+  await w.pass()
+  const inbox = w.sub('Inbox')
+  const file = (title, extra) =>
+    taskToMd({ id: 'x', title, subject: 'Mathematics (long)', source: '', maxPoints: 12, promptHtml: `Solve ${m('x=1')}` }).replace('id: x\n', extra)
+  w.drive.userAdd(inbox, 'a.md', file('Task A', 'set: Algebra I · Set 3\ncourse: MAA02\ngradingMode: scored\n'))
+  w.drive.userAdd(inbox, 'b.md', file('Task B', 'set: algebra i · set 3\n'))
+  w.drive.userAdd(inbox, 'c.md', file('Task C', 'set: MIT · Groups 1\ntier: purple\n'))
+  await w.pass()
+  const sets = [...w.desq.sets.values()]
+  assert.equal(sets.length, 2, 'one set per title, the second file reuses the first one (case-insensitive)')
+  const alg = sets.find((x) => x.title === 'Algebra I · Set 3')
+  const mit = sets.find((x) => x.title === 'MIT · Groups 1')
+  assert.equal(alg.course, 'MAA02')
+  assert.equal(mit.tier, 'purple')
+  const byTitle = (t) => [...w.desq.tasks.values()].find((x) => x.title === t)
+  assert.deepEqual(alg.taskIds, [byTitle('Task A').id, byTitle('Task B').id])
+  assert.deepEqual(mit.taskIds, [byTitle('Task C').id])
+  assert.equal(byTitle('Task A').gradingMode, 'scored')
+  assert.equal(byTitle('Task B').gradingMode, undefined)
+  // later passes neither import again nor make another set
+  for (let i = 0; i < 3; i++) await w.pass()
+  assert.equal(w.desq.sets.size, 2)
+  assert.equal(w.desq.tasks.size, 6)
 })
 
 test('6. an image linked in a Drive edit that Desq does not have is taken from Desq/images', async () => {

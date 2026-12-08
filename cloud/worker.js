@@ -1230,6 +1230,8 @@ function internalDesq(env, holder) {
     image: async (name) => (await call('GET', `/images/${name}`)).blob(),
     saveState: (s) => j('PUT', '/api/drive/sync-state', s), // also renews the lock (x-desq-lock)
     setTasks: (id, ops) => j('POST', `/api/sets/${id}/tasks`, ops),
+    listSets: () => j('GET', '/api/sets'),
+    createSet: (body) => j('POST', '/api/sets', body),
   }
 }
 
