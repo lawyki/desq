@@ -79,9 +79,11 @@ const stored = async (id) =>
 
 // hold gradings and checks back so there is time to switch tasks
 let gradeDelay = 4000
+let gradeStagger = 3000 // each further grading is held this much longer, so A always comes back before B
+let gradeSeq = 0
 let checkDelay = 0
 await page.route(/\/grade(\?|$)/, async (route) => {
-  await sleep(gradeDelay)
+  await sleep(gradeDelay + gradeStagger * gradeSeq++)
   await route.continue()
 })
 await page.route(/\/check(\?|$)/, async (route) => {
@@ -137,6 +139,7 @@ ok('stored: A 1 grading, B 1, C 0', sA.gradings?.length === 1 && sB.gradings?.le
 
 // 5. grade C (parts), leave, come back before it finishes: busy, then rendered there, no toast
 gradeDelay = 5000
+gradeStagger = 0
 await open(C)
 await page.click('#grade-btn')
 await page.waitForFunction(() => document.querySelector('#grade-btn').textContent === 'Grading…')
