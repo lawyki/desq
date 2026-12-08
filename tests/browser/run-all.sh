@@ -27,6 +27,7 @@ suite p2 p2-ui.mjs
 suite signin signin-session.mjs
 suite out grade-switch.mjs SIGNED_OUT=1 NAME=out
 suite out grade-set.mjs SIGNED_OUT=1 NAME=out
+suite out pack.mjs SIGNED_OUT=1 NAME=out
 suite local grade-switch.mjs APP=http://localhost:5594 NAME=local
 "$HERE/start.sh" stop
 
