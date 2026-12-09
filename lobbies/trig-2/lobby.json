@@ -1,0 +1,91 @@
+{
+  "id": "trig-2",
+  "title": "Trigonometry II",
+  "courses": [
+    "MAA05",
+    "MAA06"
+  ],
+  "kind": "school",
+  "blurb": "Addition and double-angle formulas, identities, R sin(x+φ), inverse functions, harder equations and the calculus of sine and cosine.",
+  "intro": "Trigonometry II is where the formulas start to work for you. The **addition formulas** give exact values and the double and triple angles; **identities** become proofs; and $a\\sin x+b\\cos x$ collapses into a single **$R\\sin(x+\\varphi)$**, which answers maximum questions at once.\n\n**Inverse functions** arcsin, arccos and arctan bring their ranges, **equations** mix angles and powers, and the **calculus** of sine and cosine (MAA06) closes the loop with derivatives, extreme values and the limit $\\frac{\\sin x}{x}\\to1$. Its next step is $e^{i\\theta}$ in the purple Complex analysis lobby.\n\nSets I are book level, II matriculation B level (graded once), III beyond the book.",
+  "topics": [
+    {
+      "id": "addition",
+      "title": "Addition and double-angle formulas",
+      "blurb": "Exact values like sin 75°, sin 2θ and cos 2θ."
+    },
+    {
+      "id": "identities",
+      "title": "Identities and proofs",
+      "blurb": "Transforming one side into the other, triple angles."
+    },
+    {
+      "id": "r-form",
+      "title": "a sin x + b cos x",
+      "blurb": "R sin(x+φ), equations and extreme values."
+    },
+    {
+      "id": "inverse",
+      "title": "Inverse trigonometric functions",
+      "blurb": "arcsin, arccos, arctan and their ranges."
+    },
+    {
+      "id": "equations",
+      "title": "Harder equations",
+      "blurb": "Several angles, double angles, tangent equations."
+    },
+    {
+      "id": "calculus",
+      "title": "Calculus of sine and cosine",
+      "blurb": "Derivatives, extreme values, the limit sin x / x."
+    }
+  ],
+  "covers": [
+    {
+      "item": "Beyond MAA05 · addition formulas sin(θ±φ), cos(θ±φ), tan(θ±φ)",
+      "topics": [
+        "addition",
+        "inverse"
+      ]
+    },
+    {
+      "item": "Beyond MAA05 · double and triple angles",
+      "topics": [
+        "addition",
+        "identities",
+        "equations"
+      ]
+    },
+    {
+      "item": "Beyond MAA05 · a sin x + b cos x = R sin(x+φ)",
+      "topics": [
+        "r-form"
+      ]
+    },
+    {
+      "item": "Beyond MAA05 · arcsin, arccos, arctan with their ranges",
+      "topics": [
+        "inverse"
+      ]
+    },
+    {
+      "item": "MAA05 §4+ · equations with tan and with several angles",
+      "topics": [
+        "equations"
+      ]
+    },
+    {
+      "item": "MAA06 §5 · derivatives of sin and cos, extreme values",
+      "topics": [
+        "calculus"
+      ]
+    },
+    {
+      "item": "Beyond · lim sin x / x = 1, exact cos 36°",
+      "topics": [
+        "calculus",
+        "identities"
+      ]
+    }
+  ]
+}

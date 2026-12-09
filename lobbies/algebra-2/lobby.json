@@ -1,0 +1,117 @@
+{
+  "id": "algebra-2",
+  "title": "Algebra II",
+  "courses": [
+    "MAA04",
+    "MAA05"
+  ],
+  "kind": "school",
+  "blurb": "Absolute values, powers and logarithms, systems of equations, classic inequalities and complex numbers.",
+  "intro": "Algebra II widens the toolkit beyond polynomials. **Absolute values** split a problem into cases; **powers** with fractional exponents lead to **exponential equations** and their inverse, **logarithms**.\n\n**Systems of equations** bring several unknowns at once, including systems with a parameter. **Classic inequalities** (AM-GM, Cauchy-Schwarz) turn into proofs and optimisation without calculus, and **complex numbers** finally solve every quadratic.\n\nSets I are book level, II matriculation B level (graded once), III beyond the book; the mechanical sets are long, exact calculations.",
+  "topics": [
+    {
+      "id": "absolute",
+      "title": "Absolute values",
+      "blurb": "Equations and inequalities by cases."
+    },
+    {
+      "id": "powers",
+      "title": "Powers and roots",
+      "blurb": "Fractional exponents and the power rules."
+    },
+    {
+      "id": "exponential",
+      "title": "Exponential equations",
+      "blurb": "Same base, substitutions, inequalities."
+    },
+    {
+      "id": "logarithms",
+      "title": "Logarithms",
+      "blurb": "Log rules, change of base, equations with domains."
+    },
+    {
+      "id": "systems",
+      "title": "Systems of equations",
+      "blurb": "Elimination, nonlinear systems, parameters."
+    },
+    {
+      "id": "classic-inequalities",
+      "title": "Classic inequalities",
+      "blurb": "AM-GM and Cauchy-Schwarz, minima without calculus."
+    },
+    {
+      "id": "complex",
+      "title": "Complex numbers",
+      "blurb": "Arithmetic, modulus, quadratics, roots of unity."
+    }
+  ],
+  "covers": [
+    {
+      "item": "MAA04 §3 · absolute value equations |f(x)| = a, |f(x)| = |g(x)|",
+      "topics": [
+        "absolute"
+      ]
+    },
+    {
+      "item": "Beyond · absolute value inequalities and several absolute values",
+      "topics": [
+        "absolute"
+      ]
+    },
+    {
+      "item": "MAA05 §5 · fractional powers and power rules for real exponents",
+      "topics": [
+        "powers"
+      ]
+    },
+    {
+      "item": "MAA05 §6 · exponential equations a^f(x) = a^g(x)",
+      "topics": [
+        "exponential"
+      ]
+    },
+    {
+      "item": "MAA05 §7 · logarithm rules",
+      "topics": [
+        "logarithms"
+      ]
+    },
+    {
+      "item": "MAA05 §8 · logarithm equations with the domain x > 0",
+      "topics": [
+        "logarithms"
+      ]
+    },
+    {
+      "item": "MAA04 §7 · linear systems and intersections of a line with a parabola",
+      "topics": [
+        "systems"
+      ]
+    },
+    {
+      "item": "Beyond · 3×3 systems by elimination, systems with a parameter",
+      "topics": [
+        "systems"
+      ]
+    },
+    {
+      "item": "Beyond · AM-GM, Cauchy-Schwarz, minima without derivatives",
+      "topics": [
+        "classic-inequalities"
+      ]
+    },
+    {
+      "item": "Beyond · complex numbers, modulus, quadratics with D < 0, roots of unity",
+      "topics": [
+        "complex"
+      ]
+    },
+    {
+      "item": "Beyond · irrationality proofs (log₂3, a^b rational with a, b irrational)",
+      "topics": [
+        "logarithms",
+        "powers"
+      ]
+    }
+  ]
+}

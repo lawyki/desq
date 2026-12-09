@@ -1,0 +1,112 @@
+{
+  "id": "trig-1",
+  "title": "Trigonometry I",
+  "courses": [
+    "MAA03",
+    "MAA05"
+  ],
+  "kind": "school",
+  "blurb": "Right triangles, the sine and cosine laws, radians, the unit circle, basic identities, equations and graphs.",
+  "intro": "Trigonometry I starts in the **right triangle**: sine, cosine and tangent as ratios of sides. The **sine and cosine laws** carry them to every triangle, including the case with two possible triangles.\n\n**Radians** measure angles by arc length, and the **unit circle** extends sine and cosine to every angle, with exact values and symmetries. From there come the first **identities**, **trigonometric equations** with all their solutions, and the **graphs** $a\\sin(bx+c)+d$.\n\nSets I are book level, II matriculation B level (graded once), III beyond the book; the mechanical sets are exact-value calculations.",
+  "topics": [
+    {
+      "id": "right-triangles",
+      "title": "Right triangles",
+      "blurb": "Ratios, special triangles, exact values in degrees."
+    },
+    {
+      "id": "triangle-laws",
+      "title": "Sine and cosine laws",
+      "blurb": "Any triangle, its area, the ambiguous case."
+    },
+    {
+      "id": "radians",
+      "title": "Radians, arcs and sectors",
+      "blurb": "Converting, arc length, sector area."
+    },
+    {
+      "id": "unit-circle",
+      "title": "The unit circle",
+      "blurb": "Exact values, symmetries, quadrants."
+    },
+    {
+      "id": "identities",
+      "title": "Basic identities",
+      "blurb": "sin² + cos² = 1 and tan = sin/cos, with domains."
+    },
+    {
+      "id": "equations",
+      "title": "Trigonometric equations",
+      "blurb": "Solutions on an interval and for every real x."
+    },
+    {
+      "id": "graphs",
+      "title": "Graphs of sine and cosine",
+      "blurb": "Amplitude, period, phase, building a model."
+    }
+  ],
+  "covers": [
+    {
+      "item": "MAA03 §1 · sine, cosine and tangent in a right triangle; 30-60-90 and 45-45-90",
+      "topics": [
+        "right-triangles"
+      ]
+    },
+    {
+      "item": "MAA03 §2 · area ½ab sin C",
+      "topics": [
+        "triangle-laws"
+      ]
+    },
+    {
+      "item": "MAA03 §3 · the sine and cosine laws and the ambiguous case",
+      "topics": [
+        "triangle-laws"
+      ]
+    },
+    {
+      "item": "MAA05 §1 · radians, arc length",
+      "topics": [
+        "radians"
+      ]
+    },
+    {
+      "item": "MAA05 §2 · the unit circle, sin² + cos² = 1, symmetries",
+      "topics": [
+        "unit-circle",
+        "identities"
+      ]
+    },
+    {
+      "item": "MAA05 §3 · sine and cosine functions, period, modelling a sin(bx+c)+d",
+      "topics": [
+        "graphs"
+      ]
+    },
+    {
+      "item": "MAA05 §4 · equations sin f = sin g and cos f = cos g",
+      "topics": [
+        "equations"
+      ]
+    },
+    {
+      "item": "YO B · identity proofs with stated domains",
+      "topics": [
+        "identities"
+      ]
+    },
+    {
+      "item": "Beyond · proofs in the triangle (altitude to the hypotenuse, area = abc/4R)",
+      "topics": [
+        "right-triangles",
+        "triangle-laws"
+      ]
+    },
+    {
+      "item": "Beyond · equations with two different angles",
+      "topics": [
+        "equations"
+      ]
+    }
+  ]
+}
