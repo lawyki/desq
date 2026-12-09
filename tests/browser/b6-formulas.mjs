@@ -124,6 +124,8 @@ await page.waitForSelector('#formula-panel:not(.hidden) .fs-sec')
 ok('... and the derivatives section is still open', (await page.locator('.fs-sec[data-sec="derivatives"][open]').count()) === 1)
 
 // physics space and Finnish names
+await page.hover('#home-link') // the space switch opens from the logo
+await page.waitForSelector('#brand-menu.open')
 await page.click('#spaces button[data-space="physics"]')
 await sleep(200)
 const g2 = await page.locator('.fs-group:visible').allTextContents()
@@ -137,6 +139,8 @@ const firstSec = await page.locator('.fs-sec > summary span').first().textConten
 const g3 = await page.locator('.fs-group:visible').allTextContents()
 ok('with FI on: Finnish names first', firstSec === 'Liike' && g3[0] === 'Fysiikka', `${firstSec} ${g3.join(',')}`)
 await page.evaluate(() => localStorage.setItem('desq-lang', 'en'))
+await page.hover('#home-link') // the space switch opens from the logo
+await page.waitForSelector('#brand-menu.open')
 await page.click('#spaces button[data-space="math"]')
 
 // phone

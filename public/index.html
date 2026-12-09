@@ -25,13 +25,24 @@
   <div class="app">
     <aside class="sidebar" id="sidebar" aria-label="Tasks and sets">
       <div class="brand">
-        <a href="./" class="home-link" id="home-link" title="Start page"><span class="logo" id="logo">∂</span><span>Desq</span></a>
+        <div class="brand-menu" id="brand-menu">
+          <a href="./" class="home-link" id="home-link" aria-describedby="space-now"><span class="logo" id="logo">∂</span><span>Desq</span><span class="menu-glyph" aria-hidden="true"></span></a>
+          <span class="sr-only" id="space-now">Start page. Space: Mathematics</span>
+          <div class="brand-pop" id="brand-pop">
+            <div class="spaces" id="spaces" role="tablist" aria-label="Space">
+              <button type="button" data-space="math" role="tab"><span class="sp-glyph" aria-hidden="true">∂</span>Mathematics</button>
+              <button type="button" data-space="physics" role="tab"><span class="sp-glyph" aria-hidden="true">ħ</span>Physics</button>
+            </div>
+            <nav class="quick-links" aria-label="Quick menu">
+              <a href="./" data-quick="home">Start page</a>
+              <a href="#review" data-quick="review">Review</a>
+              <a href="#progress" data-quick="progress">Progress</a>
+              <a href="#trash" data-quick="trash">Trash</a>
+            </nav>
+          </div>
+        </div>
         <button type="button" id="palette-btn" class="palette-btn" aria-keyshortcuts="Control+K Meta+K"><span class="sr-only">Commands, </span>Ctrl K</button>
         <button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-expanded="true" aria-controls="sidebar">Hide tasks</button>
-      </div>
-      <div class="spaces" id="spaces" role="tablist">
-        <button type="button" data-space="math" role="tab">Mathematics</button>
-        <button type="button" data-space="physics" role="tab">Physics</button>
       </div>
       <div class="new-row"><button id="new-task" class="btn primary">New task</button><button id="new-set" class="btn" title="An ordered group of tasks: a course session, a homework sheet, a mock exam">New set</button></div>
       <button id="drive-open" class="btn wide hidden drive-btn" title="Make tasks from a file in your Google Drive"><img class="gdrive-logo" src="google-drive-logo.png" alt="" width="18" height="18" />Open from Google Drive</button>

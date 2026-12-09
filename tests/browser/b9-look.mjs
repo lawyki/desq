@@ -258,11 +258,15 @@ ok('nothing matches: says so, with the way out', /Nothing matches “zzqqxx” i
 await page.click('#task-list [data-empty="clear"]')
 await sleep(300)
 ok('"clear the search and filter" brings the tasks back and focuses the search', (await page.inputValue('#search')) === '' && (await page.locator(`#task-list li[data-id="${A}"]`).count()) === 1 && (await page.evaluate(() => document.activeElement.id)) === 'search')
+await page.hover('#home-link') // the space switch opens from the logo
+await page.waitForSelector('#brand-menu.open')
 await page.click('#spaces button[data-space="physics"]')
 await sleep(300)
 const none = await page.textContent('#task-list')
 ok('an empty space says what to do', /No physics tasks yet/.test(none) && /Press New task/.test(none), none.trim())
 await page.screenshot({ path: `${SHOTS}/dark-empty.png` })
+await page.hover('#home-link') // the space switch opens from the logo
+await page.waitForSelector('#brand-menu.open')
 await page.click('#spaces button[data-space="math"]')
 await sleep(300)
 await page.selectOption('#course-filter', 'MAA06').catch(() => {})

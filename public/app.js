@@ -659,6 +659,7 @@ function setSpace(space, { keepFilter = false } = {}) {
   if (!keepFilter) state.filter = 'All'
   document.body.dataset.space = space
   $('#logo').textContent = SPACES[space].logo
+  $('#space-now').textContent = `Start page. Space: ${space === 'physics' ? 'Physics' : 'Mathematics'}`
   document.querySelectorAll('#spaces button').forEach((b) => {
     b.classList.toggle('active', b.dataset.space === space)
     b.setAttribute('aria-selected', b.dataset.space === space)
@@ -667,6 +668,112 @@ function setSpace(space, { keepFilter = false } = {}) {
     localStorage.setItem('desq-space', space)
   } catch {}
   if (formulasOpen()) renderFormulas()
+}
+
+// the start page (the lobbies home): the logo and name lead there
+function goHome() {
+  closeTask()
+  if (isPhone()) setSidebar(false)
+  window.scrollTo({ top: 0 })
+  $('#main').scrollTop = 0
+}
+
+// The space switch lives in a small menu that opens from the logo. With a mouse it opens on hover and stays open
+// until the pointer moves well away; a click on the logo still goes to the start page. On touch a tap on the logo
+// opens it as a quick menu (with the start page and the other views), and a tap outside closes it.
+function initBrandMenu() {
+  const menu = $('#brand-menu')
+  const link = $('#home-link')
+  const pop = $('#brand-pop')
+  const canHover = window.matchMedia('(hover: hover) and (pointer: fine)')
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
+  let openT = 0
+  let closeT = 0
+  let lastPointer = ''
+  const isOpen = () => menu.classList.contains('open')
+  const near = (x, y, pad) => {
+    const a = link.getBoundingClientRect()
+    const b = pop.getBoundingClientRect()
+    return x > Math.min(a.left, b.left) - pad && x < Math.max(a.right, b.right) + pad && y > Math.min(a.top, b.top) - pad && y < Math.max(a.bottom, b.bottom) + pad
+  }
+  const onMove = (e) => {
+    if (e.pointerType !== 'mouse' || menu.classList.contains('by-tap')) return
+    if (near(e.clientX, e.clientY, 48)) {
+      clearTimeout(closeT)
+      closeT = 0
+    } else if (!closeT) closeT = setTimeout(() => setOpen(false), 120)
+  }
+  const onOutside = (e) => {
+    if (!menu.contains(e.target)) setOpen(false)
+  }
+  function setOpen(open, how = '') {
+    clearTimeout(openT)
+    clearTimeout(closeT)
+    closeT = 0
+    menu.classList.toggle('open', open)
+    menu.classList.toggle('by-tap', open && how === 'tap')
+    menu.classList.toggle('by-key', open && how === 'key')
+    pop.inert = !open
+    document.removeEventListener('pointermove', onMove)
+    document.removeEventListener('pointerdown', onOutside, true)
+    if (open) {
+      document.addEventListener('pointermove', onMove)
+      document.addEventListener('pointerdown', onOutside, true)
+    }
+  }
+  pop.inert = true
+  menu.addEventListener('pointerenter', (e) => {
+    if (e.pointerType !== 'mouse' || !canHover.matches || isOpen()) return
+    clearTimeout(openT)
+    openT = setTimeout(() => setOpen(true, 'hover'), reduce.matches ? 0 : 50)
+  })
+  // passing over the logo on the way somewhere else does not open it
+  menu.addEventListener('pointerleave', () => clearTimeout(openT))
+  link.addEventListener('pointerdown', (e) => {
+    lastPointer = e.pointerType
+  })
+  link.addEventListener('click', (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
+    e.preventDefault()
+    const tap = lastPointer === 'touch' || lastPointer === 'pen' || (lastPointer !== 'mouse' && e.detail > 0 && !canHover.matches)
+    lastPointer = ''
+    if (tap) return setOpen(!menu.classList.contains('by-tap'), 'tap')
+    setOpen(false)
+    goHome()
+  })
+  // the keyboard reaches the switch: Tab from the logo opens the menu, Tab out of it closes it
+  link.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && !(e.key === 'Tab' && !e.shiftKey && !isOpen())) return
+    e.preventDefault()
+    setOpen(true, 'key')
+    pop.querySelector('#spaces button.active')?.focus()
+  })
+  menu.addEventListener('focusout', (e) => {
+    if (menu.classList.contains('by-key') && !menu.contains(e.relatedTarget)) setOpen(false)
+  })
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isOpen()) {
+      e.stopPropagation()
+      setOpen(false)
+      link.focus()
+    }
+  })
+  pop.addEventListener('click', (e) => {
+    const q = e.target.closest('[data-quick]')
+    if (q) {
+      if (q.dataset.quick === 'home') {
+        e.preventDefault()
+        goHome()
+      } else if (isPhone()) setSidebar(false)
+      setOpen(false)
+      return
+    }
+    // a tapped space shows its thumb slide, then the quick menu closes
+    if (e.target.closest('#spaces button') && menu.classList.contains('by-tap')) setTimeout(() => setOpen(false), reduce.matches ? 0 : 220)
+  })
+  window.addEventListener('blur', () => {
+    if (!menu.classList.contains('by-key')) setOpen(false)
+  })
 }
 
 function initialSpace() {
@@ -5033,15 +5140,7 @@ async function init() {
   }).catch(() => {})
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
-  // the logo and name go to the start page (the lobbies home)
-  $('#home-link').addEventListener('click', (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
-    e.preventDefault()
-    closeTask()
-    if (isPhone()) setSidebar(false)
-    window.scrollTo({ top: 0 })
-    $('#main').scrollTop = 0
-  })
+  initBrandMenu()
 }
 
 async function followHash() {

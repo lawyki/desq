@@ -242,16 +242,49 @@ body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 
 .palette-btn:hover { color: var(--ink); border-color: var(--line-strong); }
 .sidebar-toggle { display: none; }
 
+/* the brand menu: the space switch (and on touch, a quick menu) opens from the logo */
+.brand-menu { position: relative; display: flex; align-items: center; }
+.home-link { padding: 2px 6px 2px 2px; margin: -2px -6px -2px -2px; transition: background-color var(--dur-1) var(--ease); }
+.brand-menu.open .home-link { background: var(--hover); }
+.menu-glyph { display: none; }
+.brand-pop { position: absolute; top: calc(100% + 8px); left: -4px; z-index: 70; width: 244px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-pop); box-shadow: var(--sh-pop); transform-origin: 18px 0; opacity: 0; visibility: hidden; transform: translateY(-4px) scale(0.97); pointer-events: none; transition: opacity 130ms var(--ease), transform 160ms var(--ease), visibility 0s linear 160ms; }
+.brand-menu.open .brand-pop { opacity: 1; visibility: visible; transform: none; pointer-events: auto; transition: opacity 110ms var(--ease), transform 150ms var(--ease), visibility 0s; }
 /* the space switch: a thumb that slides to the space */
 .spaces { position: relative; isolation: isolate; display: grid; grid-template-columns: 1fr 1fr; padding: 2px; border-radius: var(--r-ctl); background: var(--track); }
 .spaces::before { content: ''; position: absolute; z-index: -1; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: var(--r-sm); background: var(--panel); box-shadow: var(--sh-1), 0 0 0 1px var(--line); transition: transform var(--dur-3) var(--ease); }
 body[data-space='physics'] .spaces::before { transform: translateX(100%); }
 :root[data-theme='dark'] .spaces { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
 :root[data-theme='dark'] .spaces::before { background: color-mix(in srgb, var(--ink) 8%, var(--panel)); }
-.spaces button { font: inherit; font-size: var(--fs-sm); font-weight: 600; min-height: 28px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); cursor: pointer; transition: color var(--dur-3) var(--ease); }
+.spaces button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font: inherit; font-size: var(--fs-sm); font-weight: 600; letter-spacing: 0; min-height: 34px; padding: 0 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); cursor: pointer; transition: color var(--dur-3) var(--ease); }
 .spaces button:hover { color: var(--ink); }
 .spaces button.active { color: var(--accent-text); }
 .spaces button:focus-visible { outline-offset: -2px; }
+.sp-glyph { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font-size: 12px; font-weight: 650; color: #fff; background: #0b5f9e; opacity: 0.55; transition: opacity var(--dur-3) var(--ease), transform var(--dur-3) var(--ease); }
+.spaces button[data-space='physics'] .sp-glyph { background: #0891b2; }
+.spaces button.active .sp-glyph { opacity: 1; transform: scale(1.06); }
+/* the quick menu rows: only when the menu was opened by a tap */
+.quick-links { display: none; margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--line); }
+.brand-menu.by-tap .quick-links { display: grid; }
+.quick-links a { display: flex; align-items: center; min-height: 44px; padding: 0 10px; border-radius: var(--r-sm); color: var(--ink); font-size: var(--fs-md); font-weight: 500; letter-spacing: 0; text-decoration: none; }
+.quick-links a:active { background: var(--hover); }
+.quick-links a[data-quick='home'] { font-weight: 600; }
+/* touch: the logo shows a small menu mark that turns when the menu opens */
+@media (hover: none), (pointer: coarse) {
+  .menu-glyph { display: inline-block; position: relative; width: 14px; height: 2px; margin: 0 1px 0 3px; border-radius: 1px; color: var(--muted); background: currentColor; transition: background-color var(--dur-2) var(--ease), color var(--dur-2) var(--ease); }
+  .menu-glyph::before, .menu-glyph::after { content: ''; position: absolute; left: 0; width: 100%; height: 2px; border-radius: 1px; background: var(--muted); transition: transform var(--dur-3) var(--ease), background-color var(--dur-2) var(--ease); }
+  .menu-glyph::before { top: -5px; }
+  .menu-glyph::after { top: 5px; }
+  .brand-menu.open .menu-glyph { background: transparent; }
+  .brand-menu.open .menu-glyph::before { transform: translateY(5px) rotate(45deg); background: var(--accent-text); }
+  .brand-menu.open .menu-glyph::after { transform: translateY(-5px) rotate(-45deg); background: var(--accent-text); }
+}
+@media (max-width: 760px) {
+  .brand-pop { top: calc(100% + 12px); left: -6px; width: min(300px, calc(100vw - 20px)); padding: 8px; }
+  .spaces button { min-height: 42px; font-size: var(--fs-md); }
+}
+@media (max-width: 760px) and (hover: none), (max-width: 760px) and (pointer: coarse) {
+  body .save-ind { left: 118px; }
+}
 
 .new-row { display: flex; gap: 6px; }
 .new-row .btn.primary { flex: 1; }
@@ -472,7 +505,6 @@ body[data-space='physics'] .spaces::before { transform: translateX(100%); }
   /* list mode: the open sidebar is the one scroll surface, and it slides in */
   body:not(.sidebar-collapsed) .sidebar > :not(.brand) { animation: d-fade-down 180ms var(--ease); }
   .task-list { max-height: none; overflow: visible; flex: none; }
-  .spaces button { min-height: 40px; font-size: var(--fs-md); }
   .chip { padding: 7px 12px; font-size: var(--fs-sm); }
   .task-list li { min-height: 46px; padding: 9px 10px 9px 12px; }
   .task-list .t-title { font-size: var(--fs-lg); }
