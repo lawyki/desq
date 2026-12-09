@@ -909,6 +909,68 @@ async function makeSetFrom(ids) {
   })
 }
 
+// ---------------------------------------------------------------- free task packs
+// A pack (public/packs/<id>.json, built by extras/build-packs.mjs) is a few ready sets of tasks. "Add" copies them into
+// this notebook, signed in or not, in order, with their scored or drill mode; a set already here (same title) is kept.
+const PACKS = { 'algebra-1': 'Algebra I pack' }
+let packAdding = false
+async function addPack(id, { ask = true } = {}) {
+  if (!PACKS[id] || packAdding) return
+  let pack
+  try {
+    const r = await fetch(`${BASE}/packs/${id}.json`, { cache: 'no-cache' })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    pack = await r.json()
+  } catch (e) {
+    return toast(`The ${PACKS[id]} could not be loaded (${e.message}).`)
+  }
+  await flushSave()
+  const have = new Set(state.sets.map((s) => s.title.trim().toLowerCase()))
+  const todo = pack.sets.filter((s) => !have.has(s.title.trim().toLowerCase()))
+  if (!todo.length) {
+    toast(`The ${pack.title} is already in your notebook.`)
+    const first = state.sets.find((s) => s.title === pack.sets[0].title)
+    if (first) openSetView(first.id)
+    return
+  }
+  const n = todo.reduce((a, s) => a + s.tasks.length, 0)
+  const where = store === browserStore ? ' They stay in this browser; sign in with Google to keep them in your account.' : ''
+  if (ask && !confirm(`Add the ${pack.title} to your notebook: ${plural(todo.length, 'set', 'sets')} with ${plural(n, 'task', 'tasks')}?${where}`)) return
+  packAdding = true
+  let made = 0
+  let firstSet = null
+  try {
+    for (const s of todo) {
+      const set = await store.createSet({ title: s.title, subject: s.subject, course: s.course || '' })
+      firstSet = firstSet || set
+      for (const t of s.tasks) {
+        await store.create({
+          title: t.title, subject: t.subject, source: t.source, maxPoints: t.maxPoints, gradingMode: t.gradingMode,
+          promptHtml: t.promptHtml, promptHtmlFi: t.promptHtmlFi, guidelines: t.guidelines, setId: set.id,
+        })
+        made++
+      }
+    }
+  } catch (e) {
+    toast(`Stopped after ${plural(made, 'task', 'tasks')}: ${e.message}`)
+  } finally {
+    packAdding = false
+  }
+  await loadTasks()
+  driveChanged()
+  if (made === n) toast(`Added the ${pack.title}: ${plural(todo.length, 'set', 'sets')}, ${plural(n, 'task', 'tasks')}.`)
+  if (firstSet) openSetView(firstSet.id)
+}
+// desq.lwyki.com/?pack=algebra-1 (the pack page's button) adds it once the notebook has loaded
+async function packFromUrl() {
+  const u = new URL(location.href)
+  const id = u.searchParams.get('pack')
+  if (!id) return
+  u.searchParams.delete('pack')
+  history.replaceState(null, '', u.pathname + u.search + u.hash)
+  await addPack(id)
+}
+
 async function newSet() {
   await flushSave()
   const subject = state.filter !== 'All' ? state.filter : SPACES[state.space].defaultSubject
@@ -4051,6 +4113,7 @@ function paletteCommands() {
   act('New task', () => newTask(), { words: 'add create write' })
   if (viewSet) act(`New task in “${viewSet.title || 'Untitled set'}”`, () => newTask({ setId: viewSet.id }), { words: 'add create set' })
   act('New set', () => newSet(), { words: 'add create group sheet exam' })
+  act('Add the free Algebra I pack', () => addPack('algebra-1'), { words: 'pack tasks algebra free starter maa02 import' })
   if (t && !$('#check-btn').disabled) act('Check steps', () => runCheck(), { words: 'sympy verify step check' })
   if (t && !$('#grade-btn').disabled) act('Grade answer', () => runGrade(), { words: 'grade score points claude' })
   if (t && state.config?.canLean) {
@@ -4182,6 +4245,7 @@ function bind() {
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
+  $('#add-pack').onclick = () => addPack('algebra-1')
   $('#new-set').onclick = newSet
   $('#task-list').onclick = (e) => {
     const empty = e.target.closest('[data-empty]')?.dataset.empty
@@ -4500,6 +4564,7 @@ async function init() {
   await loadTasks()
   await restoreUnsaved()
   followHash()
+  packFromUrl()
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
 }

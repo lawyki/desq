@@ -136,3 +136,7 @@ A task JSON can carry the Finnish statement itself in `promptHtmlFi` (next to th
 - Desq is released under the MIT licence (see `LICENSE`).
 - The math editor is YTL's [rich-text-editor](https://github.com/digabi/rich-text-editor) (MIT), installed from npm. The formula input uses [MathQuill](https://github.com/mathquill/mathquill) (MPL-2.0) through that package.
 - Desq is not made, approved or supported by the Matriculation Examination Board (YTL). "Abitti" is their trademark.
+
+## Free task packs
+
+`public/packs/<id>.html` is a public page for a pack of ready task sets (now: the **Algebra I pack**, 26 tasks in four sets), and `/?pack=<id>` adds the pack to the notebook, signed in or not (also the start screen's button and the command palette). A pack's source is `packs-src/<id>/`: `pack.json` (title and the sets in order) and one Desq task file (`.md`, the Inbox format with `set:`, `course:` and `gradingMode:`) per task. Rebuild the published JSON with `node extras/build-packs.mjs`; `npm test` checks it is up to date and that every task has both languages and a marking scheme.

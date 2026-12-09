@@ -55,6 +55,7 @@ Settings for a run: `APP` (the address, default the suite's own), `NAME` (a labe
 | `grade-set.mjs` | `worker` or `out` | "Grade answered" in a set: only new or changed answers, three at a time, scored tasks get their official score, hidden in exam sets |
 | `history-chart.mjs` | `worker` | the History tab's score chart: heights true to the scores, the latest emphasised, points or per cent, tooltip, linked row, keyboard |
 | `signin-session.mjs` | `signin` | staying signed in: one Google sign-in (mock ID tokens) gives a Worker session cookie that outlasts the one-hour token; Sign out ends it on the server |
+| `pack.mjs` | `worker` or `out` | The free Algebra I pack: the public page (EN/FI, sealed answers, phone width) and adding it from `/?pack=algebra-1`, in order, T1 scored, no duplicates |
 | `phone.mjs` | `worker` | phone layout (prints what it sees) |
 | `c-api.mjs`, `c-lean.mjs`, `lean-switch.mjs` | `lean` (`c-lean` also `lean-out`) | Lean: formalise, approve, run, the Lean tab, runs kept per task |
 | `c-grade.mjs` | `local-lean`, after `c-lean.mjs` | the grader gets the Lean summary only while the answer is the verified one |
