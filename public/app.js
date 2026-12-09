@@ -5025,7 +5025,12 @@ async function init() {
   await restoreUnsaved()
   followHash()
   lobbyFromUrl()
-  loadCatalog().then(() => renderList()).catch(() => {})
+  // once the catalog is here, lobby and topic titles replace their ids in the sidebar and the breadcrumbs
+  loadCatalog().then(() => {
+    renderList()
+    if (state.setView) renderSetView()
+    if (state.current) renderSetNav()
+  }).catch(() => {})
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
 }
