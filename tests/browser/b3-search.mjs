@@ -40,6 +40,7 @@ if (!SIGNED_OUT) {
 
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('dialog', (d) => d.accept())

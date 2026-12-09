@@ -90,7 +90,9 @@ async function open() {
   await page.goto(APP + '/', { waitUntil: 'networkidle' })
   return page
 }
-const sidebar = (page) => page.locator('#drive').innerText()
+// the Drive lines sit on the Connections page (maybe hidden): one per line, and pressed where they are
+const sidebar = (page) => page.$$eval('#drive > div', (ds) => ds.map((d) => d.textContent.trim()).join('\n'))
+const driveClick = (page, sel) => page.locator(sel).first().dispatchEvent('click')
 const idle = (page, ms = 20000) => page.waitForFunction(() => !/Syncing|Setting up/.test(document.querySelector('#drive')?.textContent || ''), null, { timeout: ms })
 const codeRequests = (page) => page.evaluate(() => window.__codeRequests || 0)
 const tokenRequests = (page) => page.evaluate(() => window.__tokenRequests || 0)
@@ -114,9 +116,9 @@ const ageLastSync = async (min) => {
 try {
   // 1. connect once
   let page = await open()
-  await page.waitForSelector('#drive:not(.hidden)')
+  await page.waitForSelector('#drive:not(.hidden)', { state: 'attached' })
   ok('signed in, not connected: "Sync with Google Drive"', /Sync with Google Drive/.test(await sidebar(page)))
-  await page.click('#drive a[data-drive="setup"]')
+  await driveClick(page, '#drive a[data-drive="setup"]')
   await page.waitForFunction(() => /synced/.test(document.querySelector('#drive').textContent), null, { timeout: 30000 })
   await idle(page)
   const cfgCode = await page.evaluate(() => window.__codeCfg)
@@ -133,12 +135,12 @@ try {
   // 2. reload: syncing goes on with no Google window
   await page.reload({ waitUntil: 'networkidle' })
   await idle(page)
-  await page.click('#drive a[data-drive="sync"]')
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(500)
   await idle(page)
   ok('after a reload: no "sign in again", and "Sync now" opens no Google window', !/sign in again|connect again/i.test(await sidebar(page)) && (await codeRequests(page)) === 0 && (await tokenRequests(page)) === 0, await sidebar(page))
   drive.userEdit(file().id, drive.text(file().id).replace('x = 3', 'x = 3, checked'))
-  await page.click('#drive a[data-drive="sync"]')
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(500)
   await idle(page)
   ok('a Drive edit comes in through "Sync now" with the Worker\'s token', /checked/.test((await api('GET', '/api/tasks/2026-12-07-bbbb01')).answerText))
@@ -151,12 +153,12 @@ try {
   })
   drive.userEdit(file().id, drive.text(file().id).replace('Solve 3x = 9.', 'Solve 3x = 9 (after a dead token).'))
   // the next call tells which token the tab holds; kill it
-  await page.click('#drive a[data-drive="sync"]')
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(300)
   await idle(page)
   for (const t of usedTokens) g.dead.add(t)
   drive.userEdit(file().id, drive.text(file().id).replace('(after a dead token)', '(after a dead token, really)'))
-  await page.click('#drive a[data-drive="sync"]')
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(800)
   await idle(page)
   await sleep(1500)
@@ -166,14 +168,14 @@ try {
   // 4. another pass holds the lock: no error, it waits
   await call('POST', '/api/drive/lock', { holder: 'other-device' })
   const before4 = (await api('GET', '/api/drive/sync-state')).lastSync
-  await page.click('#drive a[data-drive="sync"]')
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(1000)
   await idle(page)
   ok('lock held elsewhere: the tab waits quietly', (await api('GET', '/api/drive/sync-state')).lastSync === before4 && !/Drive: /.test((await sidebar(page)).replace(/^Drive ·.*$/m, '')), await sidebar(page))
   await call('POST', '/api/drive/lock', { holder: 'other-device', release: true })
 
   // 5. no tab open: the scheduled pass brings a Drive edit in, right away (the closing tab told the Worker)
-  await page.click('#drive a[data-drive="sync"]')
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(500)
   await idle(page)
   ok('just synced by the tab', (await api('GET', '/api/drive/sync-state')).lastPassBy === 'browser')
@@ -206,14 +208,14 @@ try {
   await idle(page)
   ok('withdrawn: the sidebar says "Drive: connect again"', /Drive: connect again/.test(await sidebar(page)), await sidebar(page))
   g.withdrawn = false
-  await page.click('#drive a:has-text("Drive: connect again")')
+  await driveClick(page, '#drive a:has-text("Drive: connect again")')
   await page.waitForFunction(() => /Disconnect/.test(document.querySelector('#drive').textContent), null, { timeout: 20000 })
   await idle(page)
   ok('one click: the code client again, connected, syncing', (await codeRequests(page)) === 1 && /synced/.test(await sidebar(page)) && (await api('GET', '/api/config')).driveConnected === true)
 
   // 8. Disconnect, then Connect again
   const nRevoked = g.revoked.length
-  await page.click('#drive a[data-drive="disconnect"]')
+  await driveClick(page, '#drive a[data-drive="disconnect"]')
   await page.waitForFunction(() => /disconnected/.test(document.querySelector('#drive').textContent), null, { timeout: 10000 })
   ok('Disconnect asks first', dialogs.some((d) => /Disconnect Google Drive\?/.test(d)))
   ok('Disconnect: revoked at Google, not connected, the files stay', g.revoked.length === nRevoked + 1 && (await api('GET', '/api/config')).driveConnected === false && file())
@@ -225,7 +227,7 @@ try {
   await ageLastSync(8)
   await cron()
   ok('disconnected: the scheduled pass leaves Drive alone', g.driveCalls === calls8)
-  await page.click('#drive a:has-text("Connect again")')
+  await driveClick(page, '#drive a:has-text("Connect again")')
   await page.waitForFunction(() => /Disconnect/.test(document.querySelector('#drive').textContent), null, { timeout: 20000 })
   await idle(page)
   const s8 = await api('GET', '/api/drive/sync-state')

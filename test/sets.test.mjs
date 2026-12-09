@@ -96,6 +96,9 @@ test('parts: merged by id, server-side fields kept, maxPoints is the sum', () =>
   assert.equal(t.maxPoints, 15)
   const t2 = applyTaskEdit(t, { parts: [] }, ['parts'])
   assert.equal(t2.parts, undefined, 'removing every part makes it a one-part task again')
+  // the last /api/import of a task shows in the list rows (Today's activity); a task never imported has none
+  assert.equal(taskStatus({ importedAt: '2026-12-09T17:58:00.000Z' }).importedAt, '2026-12-09T17:58:00.000Z')
+  assert.equal(taskStatus({}).importedAt, undefined)
   const st = taskStatus({ answerHtml: '<br>', parts: [{ answerHtml: 'x' }] })
   assert.deepEqual([st.answered, st.checked, st.partCount, st.gradingMode], [true, false, 1, undefined])
 })

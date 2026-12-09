@@ -33,6 +33,7 @@ if (!SIGNED_OUT) ok('setup: import', (await fetch(APP + '/api/import', { method:
 const browser = await chromium.launch()
 const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } })
 const page = await ctx.newPage()
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 let leaveAnswer = 'dismiss'

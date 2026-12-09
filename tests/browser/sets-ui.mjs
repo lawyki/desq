@@ -14,6 +14,7 @@ const ok = (name, cond, extra = '') => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('dialog', (d) => d.accept())
@@ -133,6 +134,9 @@ await sleep(500)
 ok('after a reload the order is kept', JSON.stringify(await inSet()).includes('"Sets A","Sets C"'), JSON.stringify(await inSet()))
 // phone width
 await page.setViewportSize({ width: 390, height: 800 })
+// on a phone the sidebar is an overlay: open it first
+await sleep(300)
+if (await page.evaluate(() => document.body.classList.contains('sidebar-collapsed'))) await page.click('#sidebar-toggle')
 await list.locator('li.set-head', { hasText: 'MAA02 sheet' }).click()
 await sleep(400)
 await page.screenshot({ path: SHOTS + '/phone-set.png' })

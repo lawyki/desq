@@ -40,9 +40,8 @@ for (const scheme of ['light', 'dark']) {
   await page.click('#task-list li.set-head[data-set="2026-12-07-shs1"]')
   await page.waitForTimeout(800)
   await page.screenshot({ path: `${SHOTS}/${scheme}-set.png` })
-  await page.hover('#home-link') // the space switch opens from the logo
-  await page.waitForSelector('#brand-menu.open')
-  await page.click('#spaces button[data-space="physics"]')
+  // the space switch is in the header
+    await page.click('#spaces button[data-space="physics"]')
   await page.waitForTimeout(500)
   await page.screenshot({ path: `${SHOTS}/${scheme}-physics-empty.png` })
   await ctx.close()

@@ -279,6 +279,7 @@ export function taskStatus(t) {
     gradingMode: t.gradingMode === 'scored' ? 'scored' : undefined,
     officialPoints: t.officialGrade ? t.officialGrade.points : undefined,
     packRef: t.packRef || undefined,
+    importedAt: typeof t.importedAt === 'string' ? t.importedAt : undefined, // the last time /api/import brought it (Today's activity)
   }
 }
 

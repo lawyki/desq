@@ -71,9 +71,8 @@ for (const scheme of ['light', 'dark']) {
   await page.waitForTimeout(400)
   await audit('palette')
   await page.keyboard.press('Escape')
-  await page.hover('#home-link') // the space switch opens from the logo
-  await page.waitForSelector('#brand-menu.open')
-  await page.click('#spaces button[data-space="physics"]')
+  // the space switch is in the header
+    await page.click('#spaces button[data-space="physics"]')
   await page.waitForTimeout(400)
   await audit('physics-empty')
   await ctx.close()

@@ -87,7 +87,10 @@ const before = await nb()
 const keep = (t) => JSON.stringify({ a: t.answerHtml, g: t.gradings, o: t.officialGrade, m: t.gradingMode || 'drill' })
 
 // ---------------------------------------------------------------- 1. the preview
-ok('home offers the sort', await page.locator('#sort-offer:not(.hidden)').isVisible())
+await page.evaluate(() => (location.hash = 'lobbies')) // the sort is offered on the Lobbies page
+await page.waitForSelector('#lobbies-view:not(.hidden)')
+await page.waitForTimeout(400)
+ok('the Lobbies page offers the sort', await page.locator('#sort-offer:not(.hidden)').isVisible())
 await page.click('#sort-open')
 await page.waitForSelector('#sort-go:not([disabled])', { timeout: 30000 })
 const preview = (await page.locator('#sort-body').innerText()).replace(/\s+/g, ' ')
@@ -139,6 +142,8 @@ n = await move()
 if (process.env.DEBUG) console.log('DEBUG', JSON.stringify(n.tasks.map((t) => [t.id.slice(-4), t.setId?.slice(-6), t.packRef])), JSON.stringify(n.sets.map((s) => [s.id.slice(-6), s.title, s.taskIds.map((x) => x.slice(-4))])))
 // ---------------------------------------------------------------- 3. progress and review
 await page.evaluate(() => (location.hash = 'progress'))
+await page.waitForSelector('#progress-body .stats', { timeout: 15000 })
+await page.evaluate(() => document.querySelector('#progress-body .pg-more')?.setAttribute('open', '')) // every topic and set is under "More"
 await page.waitForSelector('#progress-body .pg-lobby', { timeout: 15000 }).catch(async (e) => { await page.screenshot({ path: SHOTS + '/progress-fail.png' }); console.log('URL', page.url(), (await page.locator('#progress-body').innerText()).slice(0, 300)); throw e })
 const prog = await page.locator('#progress-body').innerText()
 ok('progress groups by lobby, topic and level', /By lobby, topic and level/i.test(prog) && /Algebra I/.test(prog) && /Quadratic equations/.test(prog))

@@ -1237,6 +1237,7 @@ async function handleData(path, request, env) {
     const ids = []
     for (const t of body.tasks || []) {
       if (!t || !ID_RE.test(t.id || '')) continue
+      t.importedAt = now // Today's activity: the last time /api/import brought this task
       // a task that brings its own Finnish statement skips the translation
       if (t.promptHtmlFi && !t.promptFiSourceHash) await markInSync(t)
       if (t.parts) {

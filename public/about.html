@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Desq · About</title>
+  <meta name="description" content="Desq is an exam-style notebook for mathematics and physics: write full solutions in the matriculation exam's editor, every step is checked, and Claude grades the answer." />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#0b5f9e" />
+  <link rel="icon" href="favicon.svg?v=6" type="image/svg+xml" />
+  <link rel="icon" href="favicon-32.png?v=6" type="image/png" sizes="32x32" />
+  <link rel="icon" href="favicon-64.png?v=6" type="image/png" sizes="64x64" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=4" sizes="180x180" />
+  <link rel="stylesheet" href="public-pages.css" />
+  <script>
+    // the same theme as the app: the saved choice, or the system's
+    try {
+      const t = localStorage.getItem('desq-theme')
+      document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    } catch (e) {}
+  </script>
+</head>
+<body>
+<header class="pub-top">
+  <a class="pub-brand" href="./" aria-label="Desq: open the app"><span class="logo" aria-hidden="true">∂</span><span class="wm">Desq<i>lab</i></span></a>
+  <span class="grow"></span>
+  <button type="button" class="ibtn" id="theme-btn" aria-label="Switch between light and dark"><svg class="ic i-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z"/></svg><svg class="ic i-sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></svg></button>
+  <a class="btn primary small" href="./">Open Desq</a>
+</header>
+<main class="band">
+<!-- the app's "How it works" view shows this article (app.js renderAbout): edit the text here only -->
+<article class="doc">
+  <h1>About Desq</h1>
+  <p class="sub">An exam-style notebook for mathematics and physics.</p>
+
+  <h2>What it is</h2>
+  <p>You write full solutions in the same math editor the Finnish matriculation exam uses. Desq checks each step with SymPy and, if you ask, Claude grades the whole answer against marking guidelines.</p>
+
+  <h2>How the step check works</h2>
+  <p>Every formula is compared with the one before it. The checker flags lost solutions, extra solutions and equalities that do not hold. A step it cannot verify is marked Unverified, never OK. Write one step per formula, so each step can be checked; text between formulas such as ⇔ or ⇒ is taken into account.</p>
+
+  <h2>How grading works</h2>
+  <p>Points per criterion, the steps that lost points, and what would earn full points. The written reasoning counts, as in the real exam. A scored task's first grading is its official score and it locks; a drill can be graded as often as you like. Feedback follows the EN | FI switch.</p>
+
+  <h2>Lobbies</h2>
+  <p>Whole areas of mathematics, each split into narrow topics. Every topic has sets that get harder: I at book level, II at matriculation B level (scored), III beyond the book, and mechanical drills of long calculations. They are free, in English and Finnish, with answers and marking schemes: see <a href="lobbies">the public lobby pages</a>.</p>
+
+  <h2>With or without an account</h2>
+  <p>Without an account your pages stay in this browser; step checks are unlimited and a few gradings a day are free. Signing in with Google keeps your notebook on every device, syncs it with your Google Drive, and adds a progress map, a review list and exams. What is stored, and where, is on the <a href="privacy.html">privacy page</a>.</p>
+
+  <h2>Free and open</h2>
+  <p>Desq is free to use without an account and its source is public under the MIT licence at <a href="https://github.com/lawyki/desq">github.com/lawyki/desq</a>. The math editor is YTL's open-source rich-text-editor.</p>
+
+  <h2>Not affiliated</h2>
+  <p>Desq is not made, approved or supported by the Matriculation Examination Board (YTL). “Abitti” is their trademark.</p>
+</article>
+</main>
+<script type="module" src="public-theme.js"></script>
+</body>
+</html>

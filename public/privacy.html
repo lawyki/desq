@@ -4,12 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Desq · Privacy</title>
+  <meta name="description" content="What Desq stores, where, and how to remove it." />
   <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" content="#0b5f9e" />
   <link rel="icon" href="favicon.svg?v=6" type="image/svg+xml" />
   <link rel="icon" href="favicon-32.png?v=6" type="image/png" sizes="32x32" />
   <link rel="icon" href="favicon-64.png?v=6" type="image/png" sizes="64x64" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=4" sizes="180x180" />
+  <link rel="stylesheet" href="public-pages.css" />
   <script>
     // the same theme as the app: the saved choice, or the system's
     try {
@@ -17,20 +19,18 @@
       document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
     } catch (e) {}
   </script>
-  <style>
-    :root { --bg: #ffffff; --ink: #1c1c1a; --muted: #5f656c; --link: #0b5f9e; color-scheme: light; }
-    :root[data-theme='dark'] { --bg: #121417; --ink: #e7e9ec; --muted: #9ba3ab; --link: #7dbdf0; color-scheme: dark; }
-    html { background: var(--bg); }
-    body { font: 16px/1.55 system-ui, -apple-system, sans-serif; color: var(--ink); max-width: 680px; margin: 48px auto; padding: 0 20px; }
-    h1 { font-size: 26px; margin-bottom: 4px; }
-    h2 { font-size: 17px; margin-top: 28px; }
-    .muted { color: var(--muted); }
-    a { color: var(--link); }
-  </style>
 </head>
 <body>
-  <h1>Desq privacy</h1>
-  <p class="muted">Desq is a notebook for writing and checking full math and physics solutions. Updated 7 December 2026.</p>
+<header class="pub-top">
+  <a class="pub-brand" href="./" aria-label="Desq: open the app"><span class="logo" aria-hidden="true">∂</span><span class="wm">Desq<i>lab</i></span></a>
+  <span class="grow"></span>
+  <button type="button" class="ibtn" id="theme-btn" aria-label="Switch between light and dark"><svg class="ic i-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z"/></svg><svg class="ic i-sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></svg></button>
+  <a class="btn primary small" href="./">Open Desq</a>
+</header>
+<main class="band">
+<article class="doc">
+    <h1>Desq privacy</h1>
+  <p class="sub">Desq is a notebook for writing and checking full math and physics solutions. Updated 7 December 2026.</p>
 
   <h2>What Desq stores</h2>
   <p>Your sign-in email, and the tasks you write: task text, your answers, pasted images, step checks and gradings. Each email has its own notebook; nobody else can see your tasks.</p>
@@ -43,7 +43,7 @@
   <p>If you choose "Sync with Google Drive", Desq asks for the <code>drive.file</code> permission. With it, Desq can only see and change the files it creates itself: a folder named "Desq" with one Markdown file per task (in <code>Mathematics</code>, <code>Physics</code> and <code>Other</code>, with a folder for each task set), your pasted images, a <code>data</code> folder with the full copy of each task, and a <code>Trash</code> folder. You can edit those files in Drive and Desq reads the changes back into your tasks. Desq never deletes a file: a task you delete in Desq has its file moved to <code>Desq/Trash</code>, and a file you trash in Drive moves its task to the Desq trash.</p>
   <p>Only when you use "Open from Drive" or click "Inbox: allow reading" does Desq ask for the read-only <code>drive.readonly</code> permission, to read the file you pick and the files you drop into <code>Desq/Inbox</code> (they become tasks). Once you have given it, Desq also shows your folders when you set up the sync, so you can choose where the Desq folder goes; without it the folder goes into My Drive, and you can move it anywhere. With this permission Desq could read, but never change, your other files; it only reads the folders you open, the file you pick and the files in <code>Desq/Inbox</code>.</p>
   <p>Syncing happens in your open Desq tab: a while after you save, every few minutes while the tab is open, and when you click "Sync now". When you connect Drive (or click "Drive: connect again"), Google also gives Desq lasting ("offline") access with the same permissions you approved, nothing more, so Desq's server can sync every 10 minutes when no Desq tab is open and you never have to sign in to Drive again. What Desq keeps for this is Google's refresh token, stored encrypted (AES-GCM) in Desq's storage on Cloudflare and used only to make short-lived access tokens for the syncing; it is never shown to anyone or sent anywhere but Google.</p>
-  <p>To stop it, click "Disconnect" in the Drive line of the sidebar: Desq tells Google to revoke the access and deletes the stored token. You can also remove Desq's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. Either way the files already in your Drive stay there, and your tasks stay in Desq.</p>
+  <p>To stop it, click "Disconnect" on the Google Drive card in Desq's Connections page: Desq tells Google to revoke the access and deletes the stored token. You can also remove Desq's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. Either way the files already in your Drive stay there, and your tasks stay in Desq.</p>
 
   <h2>Moving to desqlab.com</h2>
   <p>Desq used to live at desq.lwyki.com and now lives at desqlab.com. If you used Desq there without signing in, your notebook was kept only in that browser. On your first visit after the move, Desq packs it once, keeps it in Desq's storage on Cloudflare under a random one-time link, and unpacks it into desqlab.com in the same browser. Once it has arrived, the copy is set aside and never shown to anyone else. Your notebook in the old browser storage is not deleted.</p>
@@ -53,5 +53,8 @@
 
   <h2>Contact</h2>
   <p>Yki Lähteenmäki · <a href="mailto:yki.lahteenmaki@gmail.com">yki.lahteenmaki@gmail.com</a> · Source code: <a href="https://github.com/lawyki/desq">github.com/lawyki/desq</a></p>
+</article>
+</main>
+<script type="module" src="public-theme.js"></script>
 </body>
 </html>

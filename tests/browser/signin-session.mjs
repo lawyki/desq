@@ -47,6 +47,9 @@ const sessionCookie = async () => (await ctx.cookies()).find((c) => c.name === '
 
 await page.goto(APP + '/', { waitUntil: 'networkidle' })
 ok('signed out at first: the sign-in box', (await signInShown()) === 1)
+// Google's script loads when the sign-in dialog opens (the header's Sign in)
+await page.click('#signin-top')
+await page.waitForSelector('#signin-dialog:not(.hidden)')
 await page.waitForFunction(() => typeof window.__gsi === 'function', null, { timeout: 15000 })
 
 // 1. sign in once
@@ -81,6 +84,8 @@ ok('saving works on the session alone', saved.status === 200 && saved.title === 
 const sid = (await sessionCookie()).value
 
 // 3. sign out: the session ends on the server, not only in this browser
+await page.evaluate(() => (location.hash = 'settings')) // Sign out is under Settings › Account
+await page.waitForSelector('#settings-view:not(.hidden) #sign-out')
 await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle' }), page.click('#sign-out')])
 ok('Sign out: signed out, the sign-in box back', (await signInShown()) === 1 && !(await who()).includes(OWNER))
 ok('the cookie is gone', !(await sessionCookie()))

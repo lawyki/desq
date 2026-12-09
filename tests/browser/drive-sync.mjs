@@ -82,6 +82,7 @@ window.google = { accounts: {
 const browser = await chromium.launch()
 const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } })
 const page = await ctx.newPage()
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 page.on('dialog', (d) => d.accept())
 const pageErrors = []
 page.on('pageerror', (e) => pageErrors.push(e.message))
@@ -132,12 +133,18 @@ await ctx.route('**/api/drive-import', async (route) => {
   await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ found: 1, created: [{ id: t.id, title: t.title }], skipped: 0 }) })
 })
 
-const sidebar = () => page.locator('#drive').innerText()
+// the Drive lines, one per line (they sit on the Connections page, which may be hidden: innerText would join them)
+const sidebar = () => page.$$eval('#drive > div', (ds) => ds.map((d) => d.textContent.trim()).join('\n'))
+// the Drive lines live on the Connections page now; the checks press them where they are, so the open task stays open
+const driveClick = async (p, sel) => {
+  await p.waitForSelector(sel, { state: 'attached' })
+  await p.evaluate((s) => document.querySelector(s).click(), sel)
+}
 const waitIdle = async () => {
   await page.waitForFunction(() => !document.querySelector('#drive').textContent.includes('Syncing') && !document.querySelector('#drive').textContent.includes('Setting up'), null, { timeout: 30000 })
 }
 const syncNow = async () => {
-  await page.locator('#drive a[data-drive="sync"]').first().click()
+  await driveClick(page, '#drive a[data-drive="sync"]')
   await sleep(100)
   await waitIdle()
 }
@@ -159,10 +166,11 @@ try {
   // ---------------- a new user: setup asks only for drive.file (no "unverified app" warning), Desq/ goes to My Drive
   {
     const fresh = await ctx.newPage()
+    await fresh.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
     await fresh.goto(PAGE + '/')
     await fresh.evaluate(() => localStorage.removeItem('fakeGranted'))
     await fresh.waitForFunction(() => document.querySelector('#drive').textContent.includes('Sync with Google Drive'))
-    await fresh.click('#drive a[data-drive="setup"]')
+    await driveClick(fresh, '#drive a[data-drive="setup"]')
     await fresh.waitForFunction(() => document.querySelector('#drive').textContent.includes('Drive · synced'), null, { timeout: 30000 })
     const asked = await fresh.evaluate(() => window.__requested)
     const s0 = await state()
@@ -179,7 +187,7 @@ try {
   // ---------------- read permission given before (Open from Drive): pick a folder. Drive refuses one inside "study",
   // so Desq falls back to My Drive
   await page.evaluate(() => localStorage.setItem('fakeGranted', JSON.stringify(['https://www.googleapis.com/auth/drive.readonly'])))
-  await page.click('#drive a[data-drive="setup"]')
+  await driveClick(page, '#drive a[data-drive="setup"]')
   await page.waitForSelector('#drive-browser:not(.hidden)')
   await page.waitForSelector('#drive-list li.d-folder')
   ok('folder picker opens with its own title', (await page.locator('#drive-browser-title').innerText()) === 'Where should the Desq folder go?')
@@ -210,8 +218,8 @@ try {
   fs.writeFileSync(`${SHOTS}/cubic.md`, cubicMd)
   ok('migration: the old "Desq backup" is mentioned once after the first sync', (await sidebar()).includes('The old “Desq backup” folder in your Drive is no longer updated; you can remove it by hand.') && (await state()).oldBackupNoticeShown === true, (await sidebar()).replace(/\n/g, ' / '))
   ok('migration: /api/drive still answers (kept for one release)', (await api('GET', '/api/drive')).folderId === 'old-backup-folder')
-  await page.click('#drive a[data-drive="notice-ok"]')
-  await page.click('#drive a[data-drive="notice-ok"]')
+  await driveClick(page, '#drive a[data-drive="notice-ok"]')
+  await driveClick(page, '#drive a[data-drive="notice-ok"]')
   ok('both notices dismissed with OK', !(await sidebar()).includes('OK'), (await sidebar()).replace(/\n/g, ' / '))
 
   // ---------------- done 1: edit the answer in Desq, the file follows (the 20 s pass after the save)
@@ -364,7 +372,7 @@ try {
   await syncNow()
   ok('read permission declined: "Inbox: allow reading" shown, Inbox file left', (await sidebar()).includes('Inbox: allow reading') && !(await state()).inboxDone[later.id], (await sidebar()).replace(/\n/g, ' / '))
   await page.evaluate(() => (window.__grantRead = true))
-  await page.click('#drive a[data-drive="allow-read"]')
+  await driveClick(page, '#drive a[data-drive="allow-read"]')
   await sleep(200)
   await waitIdle()
   const exp7 = await api('GET', '/api/export')

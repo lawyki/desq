@@ -5,6 +5,7 @@ const { chromium, devices } = createRequire(import.meta.url)('playwright')
 const b = await chromium.launch()
 const ctx = await b.newContext({ ...devices['iPhone 13'] })
 const p = await ctx.newPage()
+await p.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errs = []
 p.on('pageerror', (e) => errs.push(e.message))
 p.on('dialog', (d) => d.accept())

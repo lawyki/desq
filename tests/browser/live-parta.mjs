@@ -29,6 +29,7 @@ ok('grading is on for visitors', cfg.hasApiKey === true, `${cfg.model} · ${cfg.
 // ---- the page, signed out
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 const dialogs = []
 page.on('pageerror', (e) => errors.push(e.message))
@@ -134,6 +135,7 @@ await page.waitForSelector('#tab-grade .official-tag', { timeout: 15000 })
 ok('signed out: the task shows its official grading', (await page.locator('#tab-grade .official-tag').textContent()).includes('Official grading'))
 // phone width
 const phone = await browser.newPage({ viewport: { width: 390, height: 800 } })
+await phone.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 phone.on('pageerror', (e) => errors.push(e.message))
 ok('phone: the page loads', (await phone.goto(SITE + '/', { waitUntil: 'networkidle' })).ok())
 ok('phone: nothing wider than the screen', await phone.evaluate(() => document.documentElement.scrollWidth <= 392))

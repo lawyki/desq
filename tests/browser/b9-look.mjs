@@ -31,6 +31,7 @@ if (!SIGNED_OUT) ok('setup: import', (await fetch(APP + '/api/import', { method:
 const browser = await chromium.launch()
 const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, colorScheme: 'dark' })
 const page = await ctx.newPage()
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('dialog', (d) => d.accept())
@@ -63,13 +64,18 @@ const bg = () => page.evaluate(() => getComputedStyle(document.documentElement).
 
 // ---- theme
 ok('the system is dark: the page is dark', (await theme()) === 'dark' && (await bg()) === 'rgb(18, 20, 23)', await bg())
-ok('the toggle says it follows the system', (await page.textContent('#theme-btn')) === 'Theme: system')
+// the header button flips between light and dark; Settings keeps "System" as a third choice
+ok('the header toggle offers the light theme', /light/.test(await page.getAttribute('#theme-btn', 'aria-label')))
 await page.click('#theme-btn')
-ok('the toggle: system, then light', (await theme()) === 'light' && (await page.textContent('#theme-btn')) === 'Theme: light' && (await page.evaluate(() => localStorage.getItem('desq-theme'))) === 'light')
+ok('the toggle: dark, then light', (await theme()) === 'light' && (await page.evaluate(() => localStorage.getItem('desq-theme'))) === 'light')
 await page.click('#theme-btn')
-ok('then dark', (await theme()) === 'dark' && (await page.textContent('#theme-btn')) === 'Theme: dark')
-await page.click('#theme-btn')
-ok('then back to the system', (await theme()) === 'dark' && (await page.evaluate(() => localStorage.getItem('desq-theme'))) === null)
+ok('then dark', (await theme()) === 'dark' && (await page.evaluate(() => localStorage.getItem('desq-theme'))) === 'dark')
+await page.evaluate(() => (location.hash = 'settings'))
+await page.waitForSelector('#settings-view:not(.hidden)')
+await page.click('#theme-seg [data-theme-choice="system"]')
+ok('Settings: back to the system', (await theme()) === 'dark' && (await page.evaluate(() => localStorage.getItem('desq-theme'))) === null && (await page.getAttribute('#theme-seg [data-theme-choice="system"]', 'aria-pressed')) === 'true')
+await page.evaluate(() => (location.hash = ''))
+await sleep(200)
 // the palette
 const palette = async (q) => {
   await page.keyboard.press('Control+k')
@@ -106,7 +112,7 @@ await page.evaluate(() => {
   localStorage.setItem('desq-theme', 'light')
   window.dispatchEvent(new StorageEvent('storage', { key: 'desq-theme', newValue: 'light' }))
 })
-ok('a change in another tab follows here', (await theme()) === 'light' && (await page.textContent('#theme-btn')) === 'Theme: light')
+ok('a change in another tab follows here', (await theme()) === 'light' && /dark/.test(await page.getAttribute('#theme-btn', 'aria-label')))
 await page.evaluate(() => localStorage.removeItem('desq-theme'))
 await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'desq-theme', newValue: null })))
 // following the system when it changes
@@ -258,15 +264,13 @@ ok('nothing matches: says so, with the way out', /Nothing matches “zzqqxx” i
 await page.click('#task-list [data-empty="clear"]')
 await sleep(300)
 ok('"clear the search and filter" brings the tasks back and focuses the search', (await page.inputValue('#search')) === '' && (await page.locator(`#task-list li[data-id="${A}"]`).count()) === 1 && (await page.evaluate(() => document.activeElement.id)) === 'search')
-await page.hover('#home-link') // the space switch opens from the logo
-await page.waitForSelector('#brand-menu.open')
+// the space switch is in the header
 await page.click('#spaces button[data-space="physics"]')
 await sleep(300)
 const none = await page.textContent('#task-list')
 ok('an empty space says what to do', /No physics tasks yet/.test(none) && /Press New task/.test(none), none.trim())
 await page.screenshot({ path: `${SHOTS}/dark-empty.png` })
-await page.hover('#home-link') // the space switch opens from the logo
-await page.waitForSelector('#brand-menu.open')
+// the space switch is in the header
 await page.click('#spaces button[data-space="math"]')
 await sleep(300)
 await page.selectOption('#course-filter', 'MAA06').catch(() => {})
@@ -327,19 +331,22 @@ await page.evaluate(() => localStorage.removeItem('desq-theme'))
 for (const scheme of ['light', 'dark']) {
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: scheme, isMobile: true, hasTouch: true })
   const pp = await phone.newPage()
+  await pp.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
   pp.on('pageerror', (e) => errors.push(e.message))
   await pp.goto(APP + '/', { waitUntil: 'networkidle' })
   if (SIGNED_OUT) {
     // a fresh context has its own IndexedDB: an empty notebook
     const t = await pp.textContent('#task-list')
-    ok(`phone (${scheme}): the empty notebook says what to do`, /No mathematics tasks yet/.test(t), t.trim())
+    ok(`phone (${scheme}): the empty notebook says what to do`, /No mathematics (tasks|pages)/.test(t), t.trim())
   } else {
-    await pp.waitForSelector(`#task-list li[data-id="${A}"]`)
+    await pp.waitForSelector(`#task-list li[data-id="${A}"]`, { state: 'attached' }) // the list is in the closed overlay
   }
   ok(`phone (${scheme}): theme follows the system`, (await pp.evaluate(() => document.documentElement.dataset.theme)) === scheme)
   const btn = await pp.locator('#theme-btn').boundingBox()
   ok(`phone (${scheme}): the theme button is on screen`, btn && btn.x >= 0 && btn.x + btn.width <= 390, JSON.stringify(btn))
   if (!SIGNED_OUT) {
+    await pp.tap('#tabbar [data-tb="tasks"]') // the list is an overlay on a phone
+    await sleep(300)
     await pp.tap(`#task-list li[data-id="${A}"]`)
     await sleep(1500)
     const wide = await pp.evaluate(() => document.documentElement.scrollWidth)

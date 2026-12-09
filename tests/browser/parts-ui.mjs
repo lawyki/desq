@@ -16,6 +16,7 @@ const api = async (method, path, body) => (await fetch(APP + path, { method, hea
 const f = (latex) => `<img src="/math.svg?latex=${encodeURIComponent(latex)}" alt="${latex}">`
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 const dialogs = []
 page.on('pageerror', (e) => errors.push(e.message))
@@ -111,7 +112,7 @@ await page.waitForSelector('#editor-view:not(.hidden)')
 await page.click('#grade-btn')
 await page.waitForSelector('#tab-grade .score', { timeout: 20000 })
 ok('a confirmation comes before the first grading', dialogs.some((m) => m.includes("your first grading counts and can't be redone")), dialogs.join(' | '))
-ok('the first grading is marked official', (await page.locator('#tab-grade .official-tag').innerText()).includes('Official grading'))
+ok('the first grading is marked official', (await page.locator('#tab-grade .official-tag').innerText()).includes('Official score'))
 ok('the header shows the official score', (await page.locator('#score-line').innerText()).includes('Official 9/12'))
 ok('the answer as submitted can be shown', (await page.locator('#tab-grade details.submitted').count()) === 1)
 ok('after the official grading the step check opens', !(await page.locator('#check-btn').isDisabled()))
@@ -131,6 +132,7 @@ ok('the sidebar shows the official score', (await page.locator(`#task-list li[da
 await page.screenshot({ path: SHOTS + '/scored.png' })
 // phone width
 const phone = await browser.newPage({ viewport: { width: 390, height: 800 } })
+await phone.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 phone.on('pageerror', (e) => errors.push(e.message))
 await phone.goto(APP + '/#' + id, { waitUntil: 'networkidle' })
 await phone.waitForSelector('.part[data-part]')

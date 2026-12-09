@@ -9,6 +9,7 @@ import * as Print from './print.js'
 import * as Lean from './lean.js'
 import * as Lobbies from './lobbies.js'
 import { mini } from './public-md.js'
+import { ic, areaOf, glyphOf, AREA_GLYPH } from './icons.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -183,18 +184,45 @@ const auth = {
   },
 }
 
-// signed out on the cloud version: the notebook works in this browser; the box offers the Google sign-in
+// the Terms of use: no link until the owner publishes the final text (docs/terms-draft.md is only an outline)
+const TERMS_URL = ''
+// the free gradings left today, for a visitor (the server counts them)
+const quotaLine = (left) => `${left} of ${state.config?.freeGradesPerDay ?? left} free ${left === 1 ? 'grading' : 'gradings'} left today · step checks are unlimited`
+// signed out on the cloud version: the notebook works in this browser; the note in the sidebar and the header's
+// "Sign in" open the dialog with Google's own button (the first sign-in creates the account)
 async function showSignIn(message) {
-  const box = $('#signin-box')
-  box.classList.remove('hidden')
-  if (message) $('#signin-text').textContent = message
-  if (!state.config?.googleClientId) return
+  $('#signin-box').classList.remove('hidden')
+  if (message) {
+    $('#signin-text').textContent = message
+    openSignIn(message)
+  }
+}
+const signinUi = { back: null }
+async function openSignIn(message) {
+  const dlg = $('#signin-dialog')
+  $('#signin-why').textContent = message || 'One Google account is your notebook. The first sign-in creates it; there is no separate sign-up.'
+  $('#signin-terms').classList.toggle('hidden', !TERMS_URL)
+  if (dlg.classList.contains('hidden')) signinUi.back = document.activeElement
+  dlg.classList.remove('hidden')
+  $('#signin-close').focus()
+  const host = $('#signin-button')
+  if (!state.config?.googleClientId) {
+    host.innerHTML = '<p class="muted small">Signing in with Google is part of the cloud version at desqlab.com. This copy keeps its notebook on this computer.</p>'
+    return
+  }
   try {
     await auth.init()
-    google.accounts.id.renderButton($('#signin-button'), { theme: 'outline', size: 'medium', text: 'signin_with', shape: 'pill', locale: 'en' })
+    host.innerHTML = ''
+    google.accounts.id.renderButton(host, { theme: document.documentElement.dataset.theme === 'dark' ? 'filled_black' : 'outline', size: 'large', text: 'continue_with', shape: 'pill', locale: 'en', width: Math.min(320, host.clientWidth || 320) })
   } catch (e) {
-    $('#signin-button').textContent = 'Could not load Google sign-in: ' + e.message
+    host.textContent = 'Could not load Google sign-in: ' + e.message
   }
+}
+function closeSignIn() {
+  if ($('#signin-dialog').classList.contains('hidden')) return
+  $('#signin-dialog').classList.add('hidden')
+  signinUi.back?.focus?.()
+  signinUi.back = null
 }
 
 // ---------------------------------------------------------------- helpers
@@ -569,7 +597,7 @@ const browserStore = {
       partChecks: (t.parts || []).map((p) => ({ id: p.id, lastCheck: p.lastCheck || null })),
     }
     if (typeof r.freeLeft === 'number') {
-      $('#model-line').textContent = `Grading with ${state.config.model} · ${r.freeLeft} free ${r.freeLeft === 1 ? 'grading' : 'gradings'} left today`
+      $('#model-line').textContent = quotaLine(r.freeLeft)
     }
     return entry
   },
@@ -592,7 +620,7 @@ const browserStore = {
     if (body.action === 'run' && !y.lean?.approvedAt) throw new Error('The task statement was edited meanwhile: approve the Lean statement again.')
     y.lean = r.lean
     await idb.put('tasks', t)
-    if (typeof r.freeLeft === 'number') $('#model-line').textContent = `Grading with ${state.config.model} · ${r.freeLeft} free ${r.freeLeft === 1 ? 'grading' : 'gradings'} left today`
+    if (typeof r.freeLeft === 'number') $('#model-line').textContent = quotaLine(r.freeLeft)
     return { lean: r.lean }
   },
   leanStatus: () => api('POST', '/api/public/lean', { action: 'status' }),
@@ -659,12 +687,10 @@ function setSpace(space, { keepFilter = false } = {}) {
   if (!keepFilter) state.filter = 'All'
   document.body.dataset.space = space
   $('#logo').textContent = SPACES[space].logo
+  $('#signin-logo').textContent = SPACES[space].logo
   tintBrowserBar()
-  $('#space-now').textContent = `Start page. Space: ${space === 'physics' ? 'Physics' : 'Mathematics'}`
-  document.querySelectorAll('#spaces button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.space === space)
-    b.setAttribute('aria-selected', b.dataset.space === space)
-  })
+  $('#space-now').textContent = `Home. Space: ${space === 'physics' ? 'Physics' : 'Mathematics'}`
+  document.querySelectorAll('.spaces button[data-space]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.space === space)))
   try {
     localStorage.setItem('desq-space', space)
   } catch {}
@@ -716,116 +742,7 @@ function healFormulaImages() {
 function goHome() {
   closeTask()
   if (isPhone()) setSidebar(false)
-  window.scrollTo({ top: 0 })
   $('#main').scrollTop = 0
-}
-
-// The space switch lives in a small menu that opens from the logo. With a mouse it opens on hover and stays open
-// until the pointer moves well away; a click on the logo still goes to the start page. On touch a tap on the logo
-// opens it as a quick menu (with the start page and the other views), and a tap outside closes it.
-function initBrandMenu() {
-  const menu = $('#brand-menu')
-  const link = $('#home-link')
-  const pop = $('#brand-pop')
-  const canHover = window.matchMedia('(hover: hover) and (pointer: fine)')
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
-  let openT = 0
-  let closeT = 0
-  let lastPointer = ''
-  const isOpen = () => menu.classList.contains('open')
-  const near = (x, y, pad) => {
-    const a = link.getBoundingClientRect()
-    const b = pop.getBoundingClientRect()
-    return x > Math.min(a.left, b.left) - pad && x < Math.max(a.right, b.right) + pad && y > Math.min(a.top, b.top) - pad && y < Math.max(a.bottom, b.bottom) + pad
-  }
-  const onMove = (e) => {
-    if (e.pointerType !== 'mouse' || menu.classList.contains('by-tap')) return
-    if (near(e.clientX, e.clientY, 48)) {
-      clearTimeout(closeT)
-      closeT = 0
-    } else if (!closeT) closeT = setTimeout(() => setOpen(false), 120)
-  }
-  const onOutside = (e) => {
-    if (menu.contains(e.target)) return
-    // a tap beside the quick menu only closes it: the click it makes does not also press what is underneath
-    if (menu.classList.contains('by-tap')) {
-      const eat = (c) => {
-        c.preventDefault()
-        c.stopPropagation()
-      }
-      document.addEventListener('click', eat, { capture: true, once: true })
-      setTimeout(() => document.removeEventListener('click', eat, { capture: true }), 700)
-    }
-    setOpen(false)
-  }
-  function setOpen(open, how = '') {
-    clearTimeout(openT)
-    clearTimeout(closeT)
-    closeT = 0
-    menu.classList.toggle('open', open)
-    menu.classList.toggle('by-tap', open && how === 'tap')
-    menu.classList.toggle('by-key', open && how === 'key')
-    pop.inert = !open
-    document.removeEventListener('pointermove', onMove)
-    document.removeEventListener('pointerdown', onOutside, true)
-    if (open) {
-      document.addEventListener('pointermove', onMove)
-      document.addEventListener('pointerdown', onOutside, true)
-    }
-  }
-  pop.inert = true
-  menu.addEventListener('pointerenter', (e) => {
-    if (e.pointerType !== 'mouse' || !canHover.matches || isOpen()) return
-    clearTimeout(openT)
-    openT = setTimeout(() => setOpen(true, 'hover'), reduce.matches ? 0 : 50)
-  })
-  // passing over the logo on the way somewhere else does not open it
-  menu.addEventListener('pointerleave', () => clearTimeout(openT))
-  link.addEventListener('pointerdown', (e) => {
-    lastPointer = e.pointerType
-  })
-  link.addEventListener('click', (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
-    e.preventDefault()
-    const tap = lastPointer === 'touch' || lastPointer === 'pen' || (lastPointer !== 'mouse' && e.detail > 0 && !canHover.matches)
-    lastPointer = ''
-    if (tap) return setOpen(!menu.classList.contains('by-tap'), 'tap')
-    setOpen(false)
-    goHome()
-  })
-  // the keyboard reaches the switch: Tab from the logo opens the menu, Tab out of it closes it
-  link.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowDown' && !(e.key === 'Tab' && !e.shiftKey && !isOpen())) return
-    e.preventDefault()
-    setOpen(true, 'key')
-    pop.querySelector('#spaces button.active')?.focus()
-  })
-  menu.addEventListener('focusout', (e) => {
-    if (menu.classList.contains('by-key') && !menu.contains(e.relatedTarget)) setOpen(false)
-  })
-  menu.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isOpen()) {
-      e.stopPropagation()
-      setOpen(false)
-      link.focus()
-    }
-  })
-  pop.addEventListener('click', (e) => {
-    const q = e.target.closest('[data-quick]')
-    if (q) {
-      if (q.dataset.quick === 'home') {
-        e.preventDefault()
-        goHome()
-      } else if (isPhone()) setSidebar(false)
-      setOpen(false)
-      return
-    }
-    // a tapped space shows its thumb slide, then the quick menu closes
-    if (e.target.closest('#spaces button') && menu.classList.contains('by-tap')) setTimeout(() => setOpen(false), reduce.matches ? 0 : 220)
-  })
-  window.addEventListener('blur', () => {
-    if (!menu.classList.contains('by-key')) setOpen(false)
-  })
 }
 
 function initialSpace() {
@@ -848,11 +765,14 @@ async function loadTasks() {
     renderTaskSetSelect()
     renderModeSelect()
     renderScoreLine()
+    renderTaskHead()
     updateCheckButtons()
   }
   if (state.setView) renderSetView()
   if (state.lobbyView) renderLobbyView()
-  else if (!$('#empty').classList.contains('hidden')) renderHome()
+  else if (state.view === 'empty') renderHome()
+  else if (state.lobbiesView) renderLobbies()
+  else if (state.examsView) renderExams()
   if (drive.sync) renderDrive() // the conflict count comes from the task list
   tickExam() // a running exam's timer (also one started in another tab)
 }
@@ -868,6 +788,7 @@ function emptyList(narrowed) {
     return `<li class="empty-state"><strong>${head}</strong><span>Try another word, or <button type="button" class="link-btn" data-empty="clear">clear the search and filter</button>.</span></li>`
   }
   const drive = !$('#drive-open').classList.contains('hidden')
+  if (!state.member) return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} pages in this browser yet.</strong><span>New page opens a blank one; a ready task on Start opens straight in the editor.</span></li>`
   return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} tasks yet.</strong><span>Press New task to write or paste one${drive ? ', or Open from Google Drive to make tasks from a file' : ''}. New set groups tasks into a course session or a mock exam.</span></li>`
 }
 
@@ -983,18 +904,23 @@ function renderList() {
   if (refocus) $('#task-list').querySelector(refocus + (onCaret ? ' .caret' : ''))?.focus({ preventScroll: true })
   renderSelectBar()
 
-  const due = reviewItems().length
-  $('#review-link').textContent = due ? `Review (${due})` : 'Review'
+  const due = reviewInSpace().length
+  $('#review-count').innerHTML = `${due}<span class="sr-only"> to practise</span>`
+  $('#review-count').classList.toggle('hidden', !due)
   if (state.reviewView) renderReview()
   const graded = inSpace.filter((t) => t.lastScore != null && !hideScores(setOf(t)))
   const n = inSpace.length
+  const word = state.member ? ['task', 'tasks'] : ['page', 'pages']
   if (graded.length) {
     const pct = Math.round((100 * graded.reduce((a, t) => a + t.lastScore / (t.maxPoints || 12), 0)) / graded.length)
-    $('#stats').textContent = `${n} ${n === 1 ? 'task' : 'tasks'} · ${graded.length} graded · average ${pct}%`
+    $('#stats').textContent = `${plural(n, ...word)} · ${graded.length} graded · ${pct}%`
+    $('#stats').title = `${plural(n, ...word)} in ${SPACE_NAME[state.space]}, ${graded.length} graded, average ${pct}%`
   } else {
-    $('#stats').textContent = `${n} ${n === 1 ? 'task' : 'tasks'}`
+    $('#stats').textContent = plural(n, ...word)
+    $('#stats').title = ''
   }
   syncSidebarToggle()
+  if (state.member) renderClaudeMini()
 }
 
 // ---------------------------------------------------------------- sets: sidebar groups, set view, previous/next
@@ -1169,30 +1095,324 @@ const haveRefs = () => new Set(state.tasks.map((t) => t.packRef).filter(Boolean)
 const ldot = (level) => `<span class="ldot l-${esc(level)}" aria-hidden="true"></span>`
 const scoreOf = (p, level, kind) => (Lobbies.levelMode(kind, level) === 'scored' && p.scoredAvg != null ? p.scoredAvg : p.avg)
 
-// Home: one card per lobby, school lobbies first, then the purple ones
-async function renderHome() {
+// ---- the lobbies, in the space that is open (the lobbies are mathematics; a lobby can say space: 'physics')
+const lobbySpace = (l) => (l.space === 'physics' ? 'physics' : 'math')
+const spaceLobbies = (list) => (list || []).filter((l) => lobbySpace(l) === state.space)
+// the share of a lobby's tasks at each level, for the strip on its card
+function levelMix(l) {
+  const n = { 1: 0, 2: 0, pink: 0, m: 0 }
+  for (const tp of l.topics || []) for (const ps of tp.sets || []) n[ps.level] = (n[ps.level] || 0) + (ps.refs?.length || ps.tasks?.length || 0)
+  return Lobbies.LEVEL_ORDER.filter((lv) => n[lv]).map((lv) => `<i class="l-${lv}" style="flex:${n[lv]}"></i>`).join('')
+}
+async function renderLobbies() {
   const grid = $('#lobby-grid')
+  $('#lobbies-title').textContent = `${SPACE_NAME[state.space]} lobbies`
   let list
   try {
     list = await loadCatalog()
   } catch {
-    grid.innerHTML = '<p class="muted">The lobbies could not be loaded. Reload the page to try again.</p>'
+    grid.innerHTML = '<p class="empty">The lobbies could not be loaded. Reload the page to try again.</p>'
     return
   }
   const refs = haveRefs()
-  grid.innerHTML = list.map((l) => {
-    const p = Lobbies.lobbyProgress(l, state.sets, tasksOf, refs)
-    const inNb = state.sets.some((s) => s.lobby === l.id)
-    const prog = inNb ? Lobbies.progressText(p, { scored: true }) : `${plural(l.taskCount, 'task', 'tasks')}`
-    return `<a class="lobby-card${l.kind === 'purple' ? ' purple' : ''}" href="#lobby=${esc(l.id)}" data-lobby="${esc(l.id)}">
-      <span class="lc-title">${l.kind === 'purple' ? '<span class="ldot purple" aria-hidden="true"></span>' : ''}${esc(l.title)}</span>
-      <span class="lc-meta">${[...l.courses, plural(l.topics.length, 'topic', 'topics')].map(esc).join(' · ')}</span>
-      <span class="lc-blurb">${esc(l.blurb)}</span>
-      <span class="lc-prog${inNb ? ' on' : ''}">${esc(prog)}</span>
-    </a>`
-  }).join('')
+  const mine = spaceLobbies(list)
+  grid.innerHTML = mine.length
+    ? mine.map((l) => {
+      const p = Lobbies.lobbyProgress(l, state.sets, tasksOf, refs)
+      const inNb = state.sets.some((s) => s.lobby === l.id)
+      const pct = p.total ? Math.round((100 * p.done) / p.total) : 0
+      return `<a class="lobby-card a-${areaOf(l.id)}${l.kind === 'purple' ? ' purple' : ''}" href="#lobby=${esc(l.id)}" data-lobby="${esc(l.id)}">
+        <span class="lc-top"><span class="tile" aria-hidden="true">${esc(glyphOf(l.id))}</span><span><span class="lc-title">${l.kind === 'purple' ? '<span class="ldot purple" aria-hidden="true"></span>' : ''}${esc(l.title)}</span>
+        <span class="lc-meta">${[...l.courses, plural(l.topics.length, 'topic', 'topics'), plural(l.taskCount, 'task', 'tasks')].map(esc).join(' · ')}</span></span></span>
+        <span class="lc-blurb">${esc(l.blurb)}</span>
+        <span class="lv4" aria-hidden="true">${levelMix(l)}</span>
+        ${state.member ? `<span class="lc-prog"><span class="bar area"><i style="width:${pct}%"></i></span><span>${inNb ? esc(`${p.done} / ${p.total} done`) : 'Not started'}</span></span>` : ''}
+      </a>`
+    }).join('')
+    : `<p class="note">Physics is its own place, with its own tasks, sets and progress. There are no physics lobbies in Desq yet: write or paste a task with ${state.member ? 'New task' : 'New page'}, and group tasks with New set.</p>`
   grid.removeAttribute('aria-busy')
+  $('#lobbies-view .legend').classList.toggle('hidden', !mine.length)
   renderSortOffer()
+}
+
+// ---- opening one lobby task (the Start page's ready tasks, Today's "Start task k"): its level set comes along, so
+// the task sits where "Add" would put it and the lobby's progress counts it
+async function openPackTask(lobbyId, packRef) {
+  const have = state.tasks.find((t) => t.packRef === packRef)
+  if (have) return openTask(have.id)
+  let lobby
+  try {
+    lobby = await loadLobby(lobbyId)
+  } catch (e) {
+    return toast(`That lobby could not be loaded (${e.message}).`)
+  }
+  for (const tp of lobby.topics) {
+    for (const ps of tp.sets) {
+      if (!ps.tasks.some((t) => t.packRef === packRef)) continue
+      await flushSave()
+      const [p] = Lobbies.addPlan(lobby, state.sets, state.tasks, { topic: tp.id, level: ps.level, setNo: ps.setNo || 1 })
+      if (p?.missing.length) {
+        try {
+          const set = p.set || (await store.createSet(p.create))
+          for (const t of p.missing) await store.create(Lobbies.taskBody(lobby, p.ps, t, set.id))
+        } catch (e) {
+          return toast('Could not open the task: ' + e.message)
+        }
+        await loadTasks()
+        driveChanged()
+      }
+      const t = state.tasks.find((x) => x.packRef === packRef)
+      return t ? openTask(t.id) : toast('Could not open the task.')
+    }
+  }
+  toast('That task is not in the lobby any more.')
+}
+
+// ---- the home: Start (not signed in) or Today (signed in)
+const homeUi = { token: 0 }
+async function renderHome() {
+  const token = ++homeUi.token
+  const host = $('#home-body')
+  if (state.member) await renderToday(host, token)
+  else await renderStart(host, token)
+  if (token === homeUi.token) host.removeAttribute('aria-busy')
+  renderCrumb()
+}
+
+// Start: the math-editor software for visitors. The demo shows what a checked answer looks like (an example, said so).
+const DEMO = [
+  ['ok', 'x³ − 4x ≥ 0', 'OK', 'The inequality as given.'],
+  ['ok', 'x(x − 2)(x + 2) ≥ 0', 'OK', 'Factored correctly.'],
+  ['warn', 'x ≥ 2', 'Check', 'Solutions lost: −2 ≤ x ≤ 0 also satisfies the previous line.'],
+  ['ok', '−2 ≤ x ≤ 0 ∨ x ≥ 2', 'OK', 'Equivalent to step 2.'],
+]
+// four ready tasks: the first task of these topics, one per area (whatever the lobbies hold today)
+const READY = [['algebra-1', 'inequalities'], ['trig-1', null], ['algebra-2', null], ['proof', null]]
+async function readyTasks() {
+  const out = []
+  for (const [lid, tid] of READY) {
+    try {
+      const l = await loadLobby(lid)
+      const tp = (tid && l.topics.find((t) => t.id === tid)) || l.topics[0]
+      const ps = tp?.sets.find((s) => String(s.level) === '1') || tp?.sets[0]
+      const t = ps?.tasks[0]
+      if (t) out.push({ lobby: l, tp, ps, t })
+    } catch {}
+  }
+  return out
+}
+async function renderStart(host, token) {
+  const isMath = state.space === 'math'
+  const demo = DEMO.map(([st, f, w, m]) => `<div class="dstep ${st === 'warn' ? 'warn' : ''}"><span class="mk ${st}" aria-hidden="true"></span><div><div class="fm f">${esc(f)}</div><div class="msg"><b>${w}</b> · ${esc(m)}</div></div></div>`).join('')
+  const m = modKey() === 'Ctrl' ? 'Ctrl' : '⌘'
+  const head = `<div class="hero"><div class="gridbg" aria-hidden="true"></div><div class="glow" aria-hidden="true"></div>
+    <div class="hc"><p class="eyebrow">${SPACE_NAME[state.space]} · exam-style notebook · free, no account</p>
+      <h1>Write the solution.<br>Every step gets checked.</h1>
+      <p class="lead">Type in the matriculation exam's editor. SymPy compares each step with the one before it, and Claude grades the whole answer when you ask.</p>
+      <div class="row"><button type="button" class="btn primary lg" data-home-act="blank">${ic('plus')}New blank page</button>${isMath ? '<button type="button" class="btn lg" data-home-act="sample">Open the sample</button>' : ''}</div>
+      <p class="keys-line">Formulas with <kbd>Ctrl</kbd> <kbd>E</kbd> · search with <kbd>${m} K</kbd> · nothing leaves this browser until you check or grade</p></div>
+    <div class="card demo hc" role="figure" aria-label="Example: how a checked answer looks"><div class="dh"><span class="eyebrow">Example answer</span><span class="grow"></span><span class="pill ok">${ic('ok')}3 OK</span><span class="pill warn">${ic('warn')}1 to check</span></div><div class="db">${demo}</div></div></div>`
+  host.innerHTML = head + '<div class="cols" id="start-cols"></div>'
+  let list = []
+  try {
+    list = spaceLobbies(await loadCatalog())
+  } catch {}
+  const ready = isMath ? await readyTasks() : []
+  if (token !== homeUi.token) return
+  startUi.ready = ready
+  const cards = ready.map(({ lobby, ps, t }, i) => {
+    const mode = Lobbies.levelMode(lobby.kind, ps.level)
+    return `<button type="button" class="qcard a-${areaOf(lobby.id)}" data-ready="${i}">
+      <span class="qm"><span class="tile s" aria-hidden="true">${esc(glyphOf(lobby.id))}</span><span>${ldot(ps.level)}${esc(lobby.title)} · ${esc(t.maxPoints)} p${mode === 'scored' ? ' · scored' : ''}</span></span>
+      <span class="qt">${esc(t.title)}</span><span class="qs">${richText(t.promptMd || '')}</span><span class="qo">Open →</span></button>`
+  }).join('')
+  const rows = list.slice(0, 5).map((l) => `<a class="lrow a-${areaOf(l.id)}" href="#lobby=${esc(l.id)}" data-lobby="${esc(l.id)}"><span class="tile" aria-hidden="true">${esc(glyphOf(l.id))}</span><span><b>${esc(l.title)}</b><span class="m">${[...l.courses, plural(l.topics.length, 'topic', 'topics'), plural(l.taskCount, 'task', 'tasks')].map(esc).join(' · ')}</span></span></a>`).join('')
+  $('#start-cols').innerHTML = `<section><div class="sech"><h2>Start from a task</h2><span class="muted small">opens straight in the editor</span></div>
+      ${cards ? `<div class="qgrid">${cards}</div>` : `<p class="note">${isMath ? 'The ready tasks could not be loaded. A blank page works.' : 'Physics pages work today: open a blank page and write. There are no physics lobbies in Desq yet.'}</p>`}</section>
+    <section style="flex: 0 1 340px"><div class="sech"><h2>Lobbies</h2><span class="grow"></span><a class="lnk small" href="#lobbies">All lobbies →</a></div>
+      ${rows ? `<div class="card" style="padding: 6px">${rows}</div>` : '<p class="note">No lobbies in this space yet.</p>'}</section>`
+}
+const startUi = { ready: [] }
+
+// ---- Today: a restrained game layer. Points, done/total and levels only: no streaks, no confetti, no XP.
+const GOAL_KEY = 'desq-goal'
+function weeklyGoal() {
+  try {
+    const n = Number(localStorage.getItem(GOAL_KEY))
+    return n >= 1 && n <= 200 ? Math.round(n) : 10
+  } catch {
+    return 10
+  }
+}
+const startOfWeek = (d = new Date()) => {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7)) // Monday
+  return x
+}
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+const pctOf = (p, max) => Math.round((100 * p) / (max || 12))
+// the first name in the Google sign-in, if the browser has it
+function firstName() {
+  try {
+    const t = localStorage.getItem(TOKEN_KEY)
+    return t ? String(JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).given_name || '') : ''
+  } catch {
+    return ''
+  }
+}
+// pips for a set: done (≥ 75% ok, else warn), the one in hand (now), the rest empty
+const pipsHtml = (set, nowId) => {
+  const ts = set ? tasksOf(set) : []
+  if (!ts.length || ts.length > 16) return ''
+  return `<span class="pips" aria-hidden="true">${ts.map((t) => `<i class="${t.id === nowId ? 'now' : t.lastScore != null ? (pctOf(t.lastScore, t.maxPoints) >= 75 ? 'ok' : 'warn') : ''}"></i>`).join('')}</span>`
+}
+const setLabel = (set) => (set?.lobby ? `${lobbyTitle(set.lobby)} · ${Lobbies.levelShort(set.level)}${set.setNo > 1 ? ` · set ${set.setNo}` : ''}` : set?.title || '')
+// the catalog's pack sets of the lobbies this notebook has, in order, with their progress
+function packSetsInNotebook(cat) {
+  const refs = haveRefs()
+  const out = []
+  for (const l of spaceLobbies(cat)) {
+    if (!state.sets.some((s) => s.lobby === l.id)) continue
+    for (const tp of l.topics) {
+      for (const ps of tp.sets) {
+        const set = Lobbies.findNotebookSet(state.sets, Lobbies.packSetKey(l.id, tp.id, ps))
+        out.push({ l, tp, ps, set, pr: Lobbies.packSetProgress(ps, set, tasksOf, refs) })
+      }
+    }
+  }
+  return out
+}
+async function renderToday(host, token) {
+  const space = state.space
+  const mine = state.tasks.filter((t) => spaceOf(t.subject) === space)
+  let docs = []
+  let cat = []
+  try {
+    ;[docs, cat] = await Promise.all([store.progressData().catch(() => []), loadCatalog().catch(() => [])])
+  } catch {}
+  if (token !== homeUi.token || !state.member) return
+  docs = docs.filter((d) => spaceOf(d.subject) === space && !hideScores(setOf(rowOf(d.id) || d)))
+  const name = firstName()
+  if (!mine.length) {
+    host.innerHTML = `<div class="hello"><div><h1>${space === 'physics' ? 'Physics' : name ? `Welcome, ${esc(name)}` : 'Welcome'}</h1><p class="muted">${space === 'physics' ? 'Its own place: separate tasks, sets and progress.' : 'Your notebook is empty. Start with a lobby set or a task of your own.'}</p></div></div>
+      <div class="plan"><button type="button" class="quest first a-none" data-home-act="blank"><span class="k">Start</span><b>New ${space === 'physics' ? 'physics ' : ''}task</b><span class="muted small">Write or paste a task; the editor takes formulas${space === 'physics' ? ', units and vectors' : ''}</span><span class="go">Open a blank page →</span></button>
+      <a class="quest a-none" href="#lobbies"><span class="k">Explore</span><b>${SPACE_NAME[space]} lobbies</b><span class="muted small">${spaceLobbies(cat).length ? 'Whole areas, topic by topic, level by level' : 'No physics lobbies yet'}</span><span class="go">See the lobbies →</span></a></div>
+      <p class="note" style="margin-top: 16px">Nothing graded in ${SPACE_NAME[space]} yet. Your map, milestones and activity appear here after the first graded task.</p>`
+    return
+  }
+  // the week: gradings since Monday, one dot per day
+  const week0 = startOfWeek()
+  const gradings = docs.flatMap((d) => d.gradings.map((g) => ({ d, g })))
+  const thisWeek = gradings.filter(({ g }) => new Date(g.at) >= week0)
+  const goal = weeklyGoal()
+  const graded = new Set(thisWeek.map(({ g }) => dayKey(new Date(g.at))))
+  const today = dayKey(new Date())
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(week0)
+    d.setDate(d.getDate() + i)
+    const k = dayKey(d)
+    return `<i class="${[graded.has(k) ? 'on' : '', k === today ? 'now' : ''].join(' ').trim()}" title="${d.toLocaleDateString('en-GB', { weekday: 'long' })}${graded.has(k) ? ': graded' : ''}"></i>`
+  }).join('')
+  const ringPct = Math.min(100, Math.round((100 * thisWeek.length) / goal))
+  const due = reviewItems().filter(({ task }) => spaceOf(task.subject) === space)
+  const open = mine.filter((t) => t.lastScore == null && t.answered).length
+  // 1. continue: the latest task not graded yet
+  const recent = [...mine].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+  const cont = recent.find((t) => t.lastScore == null && !hideScores(setOf(t)))
+  const contSet = cont ? setOf(cont) : null
+  // 3. new: the next set on the path (the first unfinished lobby set after the one in hand)
+  const path = packSetsInNotebook(cat)
+  const next = path.find((x) => x.set?.id !== contSet?.id && x.pr.total && x.pr.done < x.pr.total)
+  const nextTask = next?.set ? tasksOf(next.set).find((t) => t.lastScore == null) : null
+  const card = (cls, k, title, meta, pips, go, attrs) => `<button type="button" class="quest ${cls}" ${attrs}><span class="k">${k}</span><b>${esc(title)}</b><span class="muted small">${esc(meta)}</span>${pips}<span class="go">${go}</span></button>`
+  const plan = []
+  if (cont) {
+    const pos = contSet ? `task ${tasksOf(contSet).findIndex((t) => t.id === cont.id) + 1} of ${tasksOf(contSet).length}` : ''
+    plan.push(card(`first a-${areaOf(contSet?.lobby)}`, 'Continue', cont.title || 'Untitled task', [setLabel(contSet), pos].filter(Boolean).join(' · ') || 'Not in a set', pipsHtml(contSet, cont.id), 'Continue →', `data-open-task="${esc(cont.id)}"`))
+  } else plan.push(card('first a-none', 'Start', 'A new task', 'Write or paste one, or pick a lobby set', '', 'Open a blank page →', 'data-home-act="blank"'))
+  const r = due[0]
+  if (r) {
+    const set = setOf(r.task)
+    plan.push(card(`a-${areaOf(set?.lobby)}`, 'Review', r.task.title || 'Untitled task', `Last score ${r.task.lastScore} / ${r.task.maxPoints || 12}, ${daysAgo(r.days)}`, '', r.started ? 'Continue the fresh copy →' : 'Try again →', r.started ? `data-open-task="${esc(r.started.id)}"` : `data-try="${esc(r.task.id)}"`))
+  } else plan.push(`<a class="quest quiet a-none" href="#review"><span class="k">Review</span><b>Nothing to review</b><span class="muted small">A task comes back when its last grade is under 75% or 14 days old</span><span class="go">Open Review →</span></a>`)
+  if (next) {
+    const rem = next.pr.total - next.pr.done
+    const k = nextTask ? tasksOf(next.set).findIndex((t) => t.id === nextTask.id) + 1 : 0
+    const attrs = nextTask ? `data-open-task="${esc(nextTask.id)}"` : next.set ? `data-open-set="${esc(next.set.id)}"` : `data-add-set="${esc(next.l.id)}|${esc(next.tp.id)}|${esc(next.ps.level)}|${next.ps.setNo || 1}"`
+    plan.push(card(`a-${areaOf(next.l.id)}`, 'New', `${next.tp.title} · ${Lobbies.levelShort(next.ps.level)}${next.ps.setNo > 1 ? ` · set ${next.ps.setNo}` : ''}`, `${rem === next.pr.total ? 'Not started' : `${plural(rem, 'task finishes', 'tasks finish')} the level`}`, pipsHtml(next.set, nextTask?.id), nextTask ? `Start task ${k} →` : next.set ? 'Open the set →' : 'Add the set →', attrs))
+  } else plan.push(`<a class="quest quiet a-none" href="#lobbies"><span class="k">New</span><b>${spaceLobbies(cat).length ? 'Pick a lobby' : 'No lobbies here yet'}</b><span class="muted small">${spaceLobbies(cat).length ? 'Add a topic or a level set; the next one shows here' : 'Physics lobbies are not in Desq yet'}</span><span class="go">See the lobbies →</span></a>`)
+  // the map: topics this notebook has, level by level
+  const topicKeys = []
+  for (const x of path) if (x.set && !topicKeys.some((k) => k.l === x.l && k.tp === x.tp)) topicKeys.push({ l: x.l, tp: x.tp })
+  const mapRows = topicKeys.slice(0, 10).map(({ l, tp }) => {
+    const cells = Lobbies.LEVEL_ORDER.map((lv) => {
+      const xs = path.filter((x) => x.l === l && x.tp === tp && String(x.ps.level) === lv)
+      if (!xs.length) return '<span class="cell off" aria-hidden="true">—</span>'
+      const done = xs.reduce((a, x) => a + x.pr.done, 0)
+      const total = xs.reduce((a, x) => a + x.pr.total, 0)
+      const rows = xs.flatMap((x) => x.pr.rows || [])
+      const avg = Lobbies.progressOf(rows).avg
+      const isNext = next && xs.includes(next)
+      const inNb = xs.filter((x) => x.set)
+      const cls = isNext ? 'next' : !inNb.length ? 'add' : done && done === total ? 'full' : done ? 'part' : ''
+      const label = `${tp.title} ${Lobbies.levelShort(lv)}: ${done} of ${total} done${avg != null ? `, ${avg}%` : ''}${isNext ? ', the next set' : ''}`
+      const attrs = inNb.length === 1 ? `data-open-set="${esc(inNb[0].set.id)}"` : `data-open-lobby="${esc(l.id)}/${esc(tp.id)}"`
+      return `<button type="button" class="cell ${cls}" ${attrs} title="${esc(label)}"><span class="sr-only">${esc(tp.title)} ${esc(Lobbies.levelShort(lv))}: </span><span>${done}/${total}</span>${isNext ? '<em>NEXT</em>' : ''}<span>${!isNext && avg != null ? `${avg}%` : ''}</span></button>`
+    }).join('')
+    return `<div class="trow a-${areaOf(l.id)}"><span class="n"><span class="tile s" aria-hidden="true">${esc(glyphOf(l.id))}</span><span style="min-width: 0"><a class="tt" href="#lobby=${esc(l.id)}/${esc(tp.id)}">${esc(tp.title)}</a><span class="ts">${esc(l.title)}</span></span></span>${cells}</div>`
+  }).join('')
+  // milestones: a finished level, or full points on a scored task. Nothing else earns one.
+  const earned = []
+  for (const x of path) {
+    if (!x.set || !x.pr.total || x.pr.done < x.pr.total || x.pr.missing) continue
+    const at = tasksOf(x.set).reduce((m, t) => (String(t.gradedAt || '') > m ? String(t.gradedAt) : m), '')
+    earned.push({ at, area: areaOf(x.l.id), g: Lobbies.levelShort(x.ps.level), n: `Level ${Lobbies.levelShort(x.ps.level)} cleared`, l: x.tp.title, href: `#set=${x.set.id}` })
+  }
+  for (const t of mine) {
+    if (t.gradingMode !== 'scored' || t.officialPoints == null || Number(t.officialPoints) < Number(t.maxPoints || 12)) continue
+    earned.push({ at: String(t.gradedAt || ''), area: areaOf(setOf(t)?.lobby), g: `${t.maxPoints || 12}/${t.maxPoints || 12}`, n: 'Full points, scored', l: t.title || 'Untitled task', href: `#${t.id}` })
+  }
+  earned.sort((a, b) => b.at.localeCompare(a.at))
+  const close = path.filter((x) => x.set && x.pr.total && x.pr.done < x.pr.total && x.pr.done > 0).sort((a, b) => (a.pr.total - a.pr.done) - (b.pr.total - b.pr.done)).slice(0, 2)
+  const medal = (m, off) => `<a class="medal a-${m.area}${off ? ' off' : ''}" href="${m.href}"><span class="tile" aria-hidden="true">${esc(m.g)}</span><b>${esc(m.n)}</b><span class="l">${esc(m.l)}</span></a>`
+  const medals = earned.slice(0, 6).map((m) => medal(m, false)).join('') +
+    close.map((x) => medal({ area: areaOf(x.l.id), g: Lobbies.levelShort(x.ps.level), n: `${plural(x.pr.total - x.pr.done, 'task', 'tasks')} to go`, l: `${x.tp.title} · ${Lobbies.levelShort(x.ps.level)}`, href: `#set=${x.set.id}` }, true)).join('')
+  // activity: gradings in Desq, imports through /api/import, Google Drive sync
+  const act = []
+  for (const { d, g } of gradings) {
+    const pct = pctOf(g.points, g.max || d.maxPoints)
+    const official = d.official && d.official.gradingId && d.official.gradingId === g.id
+    act.push({ at: g.at, mk: pct >= 75 ? 'ok' : pct >= 45 ? 'warn' : 'err', n: `${official ? 'Official score' : 'Graded'} ${g.points} / ${g.max || d.maxPoints} · ${d.title}`, m: 'graded in Desq', href: `#${d.id}` })
+  }
+  const imports = new Map()
+  for (const t of mine) {
+    if (!t.importedAt) continue
+    const k = `${String(t.importedAt).slice(0, 16)}|${t.setId || ''}`
+    if (!imports.has(k)) imports.set(k, { at: t.importedAt, set: setOf(t), tasks: [] })
+    imports.get(k).tasks.push(t)
+  }
+  for (const x of imports.values()) {
+    act.push({ at: x.at, mk: 'cl', n: x.tasks.length === 1 && !x.set ? `Imported “${x.tasks[0].title || 'Untitled task'}”` : `Imported ${plural(x.tasks.length, 'task', 'tasks')}${x.set ? ` into “${x.set.title || 'Untitled set'}”` : ''}`, m: 'through /api/import', href: x.set ? `#set=${x.set.id}` : `#${x.tasks[0].id}` })
+  }
+  if (drive.sync?.lastSync && !drive.sync.disconnected) {
+    const rep = drive.report
+    const changed = rep?.changedTasks?.length || 0
+    act.push({ at: drive.sync.lastSync, mk: 'dr', n: changed ? `Google Drive: ${plural(changed, 'task', 'tasks')} synced` : 'Synced with Google Drive', m: `Desq/${SPACE_NAME[space]}`, href: '#connections' })
+    for (const t of mine.filter((x) => x.driveConflict)) act.push({ at: drive.sync.lastSync, mk: 'warn', n: 'Edited on both sides: a Drive copy was kept', m: t.title || 'Untitled task', href: `#${t.id}` })
+  }
+  act.sort((a, b) => String(b.at).localeCompare(String(a.at)))
+  const actHtml = act.slice(0, 6).map((a) => `<li class="li"><span class="mk b ${a.mk}" aria-hidden="true"></span><span class="x"><a href="${a.href}">${esc(a.n)}</a><span>${esc(a.m)} · ${esc(timeShort(a.at))}</span></span></li>`).join('')
+  host.innerHTML = `
+    <div class="hello"><div><h1>${name ? `Welcome back, ${esc(name)}` : 'Welcome back'}</h1><p class="muted">${esc([SPACE_NAME[space], open ? `${plural(open, 'task', 'tasks')} answered, not graded` : '', due.length ? `${due.length} to review` : ''].filter(Boolean).join(' · '))}</p></div>
+      <div class="card goal"><div class="ring s" style="background: conic-gradient(var(--ok) ${ringPct}%, var(--track) 0)" role="img" aria-label="${thisWeek.length} of ${goal} graded this week"><div class="ring-in"><b>${thisWeek.length}</b><span>/ ${goal}</span></div></div>
+        <div><div class="eyebrow">Weekly goal</div><b>${thisWeek.length} of ${goal} tasks graded</b><div class="week" role="img" aria-label="Days of this week with a grading">${days}</div></div></div></div>
+    <div class="plan" aria-label="Today's plan">${plan.join('')}</div>
+    ${mapRows ? `<div class="sech" style="margin-top: 24px"><h2>Your map</h2><span class="muted small">colour = the area · fuller = more done · outlined = the next set</span><span class="grow"></span><a class="lnk small" href="#lobbies">All lobbies →</a></div>
+      <div class="card map-card"><div><div class="trow h"><span>Topic</span><span><span class="ldot l-1"></span>I · book</span><span><span class="ldot l-2"></span>II · matric B</span><span><span class="ldot l-pink"></span>III · beyond</span><span><span class="ldot l-m"></span>Mechanical</span></div>${mapRows}</div></div>` : ''}
+    <div class="cols">
+      <section><div class="sech"><h2>Milestones</h2><span class="muted small">earned by finishing a level or full points on a scored task</span></div>${medals ? `<div class="medals">${medals}</div>` : '<p class="note">None yet. Finish every task of a level set, or get full points on a scored task.</p>'}</section>
+      <section><div class="sech"><h2>Activity</h2><span class="muted small">here, in Drive and through the import</span></div>${actHtml ? `<ul class="list">${actHtml}</ul>` : '<p class="note">Nothing yet. Grade an answer and it shows here.</p>'}</section>
+    </div>`
 }
 
 async function openLobby(id, topic = null) {
@@ -1250,7 +1470,7 @@ async function renderLobbyView() {
   try {
     lobby = await loadLobby(id)
   } catch (e) {
-    body.innerHTML = `<nav class="lobby-crumbs"><a href="#" data-home>Lobbies</a></nav><p class="muted">This lobby could not be loaded (${esc(e.message)}).</p>`
+    body.innerHTML = `<nav class="lobby-crumbs"><a href="#lobbies" data-home>Lobbies</a></nav><p class="muted">This lobby could not be loaded (${esc(e.message)}).</p>`
     return
   }
   if (state.lobbyView !== id) return
@@ -1266,6 +1486,8 @@ async function renderLobbyView() {
     : missing
       ? `<button type="button" class="btn" data-ladd="" title="Adds the tasks you do not have yet; your answers and gradings stay">Update: ${plural(missing, 'new task', 'new tasks')}</button>`
       : ''
+  // the next set: the first one in the notebook that is not finished yet
+  const nextPlan = state.member ? plan.find((x) => x.set && ((pr) => pr.total && pr.done < pr.total)(Lobbies.packSetProgress(x.ps, x.set, tasksOf, refs))) : null
   const cell = (tp, ps) => {
     const p = plan.find((x) => x.topic.id === tp.id && x.ps === ps)
     const pr = Lobbies.packSetProgress(ps, p.set, tasksOf, refs)
@@ -1274,7 +1496,8 @@ async function renderLobbyView() {
     const tip = `${ps.name} · ${plural(ps.tasks.length, 'task', 'tasks')} · ${mode === 'scored' ? 'scored: the first grading counts' : 'drill'}`
     if (!p.set) return `<button type="button" class="lcell add" data-ladd-topic="${esc(tp.id)}" data-ladd-level="${esc(ps.level)}" data-ladd-setno="${ps.setNo || 1}" title="${esc(tip)}. Add it to your notebook">${label}<span class="ln">${ps.tasks.length}</span><span class="la" aria-hidden="true">+</span><span class="sr-only">Add</span></button>`
     const sc = scoreOf(pr, ps.level, lobby.kind)
-    return `<button type="button" class="lcell" data-lopen="${esc(p.set.id)}" title="${esc(tip)}">${label}<span class="ln">${pr.done}/${pr.total}</span>${sc != null ? `<span class="ls">${sc}%</span>` : ''}${pr.missing ? `<span class="la">+${pr.missing}</span>` : ''}</button>`
+    const fill = p === nextPlan ? ' next' : pr.total && pr.done === pr.total ? ' full' : pr.done ? ' part' : ''
+    return `<button type="button" class="lcell${fill}" data-lopen="${esc(p.set.id)}" title="${esc(tip)}${p === nextPlan ? ' · the next set' : ''}">${label}<span class="ln">${pr.done}/${pr.total}</span>${sc != null ? `<span class="ls">${sc}%</span>` : ''}${pr.missing ? `<span class="la">+${pr.missing}</span>` : ''}</button>`
   }
   const rows = lobby.topics.map((tp) => {
     const tplan = plan.filter((p) => p.topic.id === tp.id)
@@ -1289,20 +1512,22 @@ async function renderLobbyView() {
   }).join('')
   const covers = (lobby.covers || []).map((c) => `<li><span>${esc(c.item)}</span><span class="to">${c.topics.map((t) => `<a href="#lobby=${esc(lobby.id)}/${esc(t)}">${esc(lobby.topics.find((x) => x.id === t)?.title || t)}</a>`).join(', ')}</span></li>`).join('')
   body.innerHTML = `
-    <nav class="lobby-crumbs"><a href="#" data-home>Lobbies</a><span aria-hidden="true">›</span><span aria-current="page">${esc(lobby.title)}</span></nav>
+    <a class="btn small ghost back-link" href="#lobbies" data-home>${ic('back')}All lobbies</a>
     <header class="lobby-head">
-      <div>
+      <div class="lh-main"><span class="tile l" aria-hidden="true">${esc(glyphOf(lobby.id))}</span><div>
         <h2>${lobby.kind === 'purple' ? '<span class="ldot purple" aria-hidden="true"></span>' : ''}${esc(lobby.title)}</h2>
         <p class="muted">${meta.map(esc).join(' · ')}${lobby.kind === 'purple' ? ' · beyond high school, always drill' : ''}</p>
         ${inNb ? `<p class="lobby-prog">${esc(Lobbies.progressText(lp, { scored: true }))}</p>` : ''}
-      </div>
+      </div></div>
       <div class="lobby-actions">${action}<a class="btn ghost" href="lobby/${esc(lobby.id)}" target="_blank" rel="noopener">Public page</a></div>
     </header>
     ${lobby.intro ? `<div class="lobby-intro" id="lobby-intro">${mini(lobby.intro)}</div><button type="button" class="link-btn intro-more" data-intro-more aria-expanded="false" aria-controls="lobby-intro">More about this lobby</button>` : ''}
     <div class="lt-legend" aria-hidden="true"><span></span><span class="lt-levels">${Lobbies.LEVEL_ORDER.map((lv) => `<span class="lslot">${esc(Lobbies.LEVELS[lv].name)}</span>`).join('')}</span><span></span></div>
     <ul class="ltopics">${rows}</ul>
     ${covers ? `<section class="lobby-covers"><h3>What this lobby covers</h3><ul>${covers}</ul></section>` : ''}`
+  body.className = 'a-' + areaOf(lobby.id)
   typeset(body.querySelector('.lobby-intro') || body)
+  renderCrumb()
 }
 
 let lobbyAdding = false
@@ -1480,7 +1705,6 @@ async function runSort() {
     for (const id of made) await store.removeSet(id) // to the Trash; their tasks are back in their old sets
     await loadTasks()
     driveChanged()
-    renderHome()
   }
   toast(`Moved ${plural(moved, 'task', 'tasks')} into lobby sets.`, undo)
 }
@@ -1650,26 +1874,100 @@ function bindDrag() {
 }
 
 // ---- the set view
+const VIEWS = { empty: '#empty', task: '#editor-view', set: '#set-view', trash: '#trash-view', search: '#search-view', review: '#review-view', progress: '#progress-view', lobby: '#lobby-view', lobbies: '#lobbies-view', exams: '#exams-view', connect: '#connect-view', settings: '#settings-view', about: '#about-view' }
 function showView(name) {
   // leaving a set with an edit not handed over yet (its fields are about to show another set or go away)
   if (setSaveTimer && state.setView) saveSet()
-  $('#empty').classList.toggle('hidden', name !== 'empty')
-  $('#editor-view').classList.toggle('hidden', name !== 'task')
+  for (const [v, sel] of Object.entries(VIEWS)) $(sel).classList.toggle('hidden', v !== name)
   $('#results').classList.toggle('hidden', name !== 'task')
-  $('#set-view').classList.toggle('hidden', name !== 'set')
-  $('#trash-view').classList.toggle('hidden', name !== 'trash')
-  $('#search-view').classList.toggle('hidden', name !== 'search')
-  $('#review-view').classList.toggle('hidden', name !== 'review')
-  $('#progress-view').classList.toggle('hidden', name !== 'progress')
-  $('#lobby-view').classList.toggle('hidden', name !== 'lobby')
   if (name !== 'set') state.setView = null
   if (name !== 'lobby') state.lobbyView = null
-  if (name === 'empty') renderHome()
+  state.view = name
   state.progressView = name === 'progress'
   state.trashView = name === 'trash'
   state.searchView = name === 'search'
   state.reviewView = name === 'review'
-  if (name !== 'task') clearHighlights()
+  state.lobbiesView = name === 'lobbies'
+  state.examsView = name === 'exams'
+  if (name === 'task') setPhoneTab('answer')
+  else delete document.body.dataset.ptab
+  if (name === 'empty') renderHome()
+  if (name !== 'task') {
+    clearHighlights()
+    clearStepBadges()
+  }
+  renderNav()
+  renderCrumb()
+}
+// a simple page (lobbies, exams, connections, settings, about): leaves the open task or set first
+async function openPage(name, hash) {
+  await flushSave()
+  saveScroll()
+  captureEdits()
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView(name)
+  if (location.hash.slice(1) !== hash) location.hash = hash
+  renderList()
+  if (isPhone()) setSidebar(false)
+  restoreScroll(null)
+}
+const openLobbies = async () => {
+  await openPage('lobbies', 'lobbies')
+  renderLobbies()
+}
+const openExams = async () => {
+  await openPage('exams', 'exams')
+  renderExams()
+}
+const openConnections = async () => {
+  await openPage('connect', 'connections')
+  renderConnections()
+}
+const openSettings = async () => {
+  await openPage('settings', 'settings')
+  renderSettings()
+}
+const openAbout = async () => {
+  await openPage('about', 'about')
+  renderAbout()
+}
+// the sidebar's nav and the phone tab bar mark where you are
+function renderNav() {
+  const v = state.view
+  const here = { empty: 'home', lobbies: 'lobbies', lobby: 'lobbies', review: 'review', progress: 'progress', exams: 'exams', connect: 'connections', settings: 'settings', about: 'about' }[v] || ''
+  document.querySelectorAll('#sidebar [data-nav]').forEach((a) => {
+    const on = a.dataset.nav === here || (a.dataset.nav === 'formulas' && formulasOpen())
+    a.classList.toggle('on', on)
+    if (a.tagName === 'A') on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')
+  })
+  document.querySelectorAll('#tabbar [data-tb]').forEach((a) => a.classList.toggle('on', a.dataset.tb === here))
+}
+// the header's breadcrumb: where the open view sits
+function renderCrumb() {
+  const el = $('#crumb')
+  const link = (href, text, attrs = '') => `<a href="${href}"${attrs}>${esc(text)}</a>`
+  const sep = '<span class="sep" aria-hidden="true">›</span>'
+  const v = state.view
+  let parts = []
+  if (v === 'empty') parts = [`<span>${state.member ? 'Today' : 'Start'}</span>`]
+  else if (v === 'lobbies') parts = ['<span>Lobbies</span>']
+  else if (v === 'lobby') parts = [link('#lobbies', 'Lobbies'), `<span>${esc(lobbyTitle(state.lobbyView))}</span>`]
+  else if (v === 'set') {
+    const set = state.sets.find((s) => s.id === state.setView)
+    parts = set?.lobby ? [link('#lobbies', 'Lobbies'), link(`#lobby=${set.lobby}`, lobbyTitle(set.lobby)), `<span>${esc(set.title || 'Untitled set')}</span>`] : [`<span>${esc(set?.title || 'Set')}</span>`]
+  } else if (v === 'task') {
+    const t = state.current
+    const set = t ? setOf(rowOf(t.id) || t) : null
+    if (set?.lobby) parts = [link(`#lobby=${set.lobby}`, lobbyTitle(set.lobby)), link(`#lobby=${set.lobby}/${set.topic}`, topicTitle(set.lobby, set.topic)), `<span>${esc(Lobbies.levelShort(set.level) + (set.setNo > 1 ? ` · set ${set.setNo}` : ''))}</span>`]
+    else if (set) parts = [link(`#set=${set.id}`, set.title || 'Untitled set'), `<span>${esc(t.title || 'Untitled task')}</span>`]
+    else parts = [`<span>${state.member ? 'Notebook' : 'This browser'}</span>`, `<span>${esc(t?.title || 'Untitled task')}</span>`]
+  } else {
+    const names = { review: 'Review', progress: 'Progress', search: 'Search', trash: 'Trash', exams: 'Exams', connect: 'Connections', settings: 'Settings', about: 'How it works' }
+    parts = [`<span>${names[v] || ''}</span>`]
+  }
+  el.innerHTML = parts.join(sep)
 }
 
 async function openSetView(id, { focusTitle = false } = {}) {
@@ -1694,6 +1992,7 @@ async function openSetView(id, { focusTitle = false } = {}) {
   renderSetView()
   location.hash = 'set=' + id
   renderList()
+  renderCrumb()
   if (isPhone()) setSidebar(false)
   restoreScroll('set:' + id)
   if (focusTitle) $('#set-title').select()
@@ -1707,6 +2006,11 @@ function renderSetView() {
   if (Lobbies.setKey(set)) crumbs.innerHTML = lobbyCrumbs(set, { home: true }) + `<span aria-current="page">${ldot(set.level)}${esc(Lobbies.levelShort(set.level))}</span>`
   const purple = set.tier === 'purple'
   $('#set-view').classList.toggle('purple', purple)
+  // the set's area: its glyph tile and the strip over its head (a set outside the lobbies has none)
+  const area = areaOf(set.lobby)
+  $('#set-view .set-head-box').className = `task-head set-head-box a-${area}`
+  $('#set-tile').textContent = set.lobby ? glyphOf(set.lobby) : AREA_GLYPH.none
+  $('#set-tile').className = `tile l a-${area}`
   $('#set-mode').querySelector('option[value="exam"]').disabled = purple
   $('#set-mode').title = purple ? 'University-level sets are always practice' : ''
   $('#set-time-wrap').classList.toggle('hidden', set.mode !== 'exam')
@@ -1847,7 +2151,7 @@ function tickExam() {
   const g = exam.grading
   if (g) {
     bar.dataset.mode = 'grading'
-    bar.innerHTML = `<span>Grading the exam: ${Math.min(g.done + 1, g.total)} of ${g.total}</span>`
+    bar.innerHTML = `<span class="timer">${ic('grade')}Grading the exam: ${Math.min(g.done + 1, g.total)} of ${g.total}</span>`
     return
   }
   const set = runningExam()
@@ -1870,11 +2174,11 @@ function tickExam() {
   }
   if (bar.dataset.mode !== 'running:' + set.id) {
     bar.dataset.mode = 'running:' + set.id
-    bar.innerHTML = `<a href="#set=${set.id}" class="exam-name" data-open-set="${set.id}">${esc(set.title)}</a><span class="timer" role="timer"></span><button type="button" class="btn primary" data-submit-exam="${set.id}">Submit exam</button>`
+    bar.innerHTML = `<span class="timer" role="timer">${ic('timer')}<span class="tt"></span></span><a href="#set=${set.id}" class="exam-name" data-open-set="${set.id}">${esc(set.title)}</a><button type="button" class="btn" data-submit-exam="${set.id}">Submit exam</button>`
   }
   const txt = fmtLeft(left) + ' left'
   const tm = bar.querySelector('.timer')
-  tm.textContent = txt
+  tm.querySelector('.tt').textContent = txt
   tm.classList.toggle('low', left < 10 * 60000)
   document.querySelectorAll('[data-exam-left]').forEach((el) => (el.textContent = txt))
   if (left < 10 * 60000 && exam.warned !== set.id) {
@@ -2153,7 +2457,7 @@ async function deleteSet() {
 // "Lobbies › Algebra I › Quadratic equations ›" for a set in a lobby
 function lobbyCrumbs(set, { home = false } = {}) {
   const sep = '<span class="sep" aria-hidden="true">›</span>'
-  return (home ? `<a href="#" data-lobby-link="">Lobbies</a>${sep}` : '') +
+  return (home ? `<a href="#lobbies" data-lobby-link="">Lobbies</a>${sep}` : '') +
     `<a href="#lobby=${esc(set.lobby)}" data-lobby-link="${esc(set.lobby)}">${esc(lobbyTitle(set.lobby))}</a>${sep}` +
     `<a href="#lobby=${esc(set.lobby)}/${esc(set.topic)}" data-lobby-link="${esc(set.lobby)}/${esc(set.topic)}">${esc(topicTitle(set.lobby, set.topic))}</a>${sep}`
 }
@@ -2174,6 +2478,212 @@ function renderSetNav() {
   $('#set-nav-pos').textContent = `· task ${i + 1} of ${ids.length}`
   $('#prev-task').disabled = i <= 0
   $('#next-task').disabled = i < 0 || i >= ids.length - 1
+}
+// the task's head: the area strip and glyph, the points, and chips for what the full fields (under Details) say
+function renderTaskHead() {
+  const t = state.current
+  if (!t) return
+  const set = setOf(rowOf(t.id) || t)
+  const area = areaOf(set?.lobby)
+  const head = $('#task-head')
+  head.className = `task-head a-${area}`
+  $('#task-tile').textContent = set?.lobby ? glyphOf(set.lobby) : spaceOf($('#subject').value) === 'physics' ? 'ħ' : AREA_GLYPH.none
+  $('#task-tile').className = `tile l a-${area}`
+  const mode = Sets.effectiveMode(t, set)
+  const max = Number($('#max-points').value) || t.maxPoints || 12
+  $('#task-points').textContent = `${mode === 'scored' ? 'Scored' : 'Drill'} · ${max} p`
+  $('#task-crumb').innerHTML = set ? '' : esc(state.member ? 'Notebook · not in a set' : 'In this browser')
+  const chips = []
+  const subject = $('#subject').value
+  if (subject && subject !== SPACES[state.space].defaultSubject) chips.push(`<span class="chip-s">${esc(subject)}</span>`)
+  if (set && !set.lobby) chips.push(`<a class="chip-s" href="#set=${esc(set.id)}">${ic('list')}${esc(set.title || 'Untitled set')}</a>`)
+  if (set?.mode === 'exam') chips.push(`<span class="chip-s">${ic('timer')}Exam</span>`)
+  const src = $('#source').value.trim()
+  if (src && !(set?.lobby && src.startsWith(lobbyTitle(set.lobby)))) chips.push(`<span class="chip-s" title="Source">${esc(src)}</span>`)
+  if (t.officialGrade) chips.push(`<span class="chip-s">${ic('lock')}Official ${t.officialGrade.points}/${t.officialGrade.max_points}</span>`)
+  if (t.copyOf) chips.push(`<a class="chip-s" href="#${esc(t.copyOf)}">${ic('copy')}A practice copy</a>`)
+  if (state.parts?.length) chips.push(`<span class="chip-s">${plural(state.parts.length, 'part', 'parts')}</span>`)
+  const link = $('#origin-link')
+  if (!link.classList.contains('hidden')) chips.push(`<a class="chip-s" href="${esc(link.href)}" target="_blank" rel="noopener"><img class="gdrive-logo" src="google-drive-logo.png" alt="" width="12" height="12" />In Drive</a>`)
+  $('#task-chips').innerHTML = chips.join('')
+}
+
+// ---------------------------------------------------------------- inline step badges
+// After a step check, each checked formula in the answer gets its badge (an icon and a word) at the right edge of the
+// answer card, level with the formula. They are drawn over the editor, never into it, and go once the answer changes.
+const badgeUi = { check: null, frame: 0 }
+const BADGE = { ok: ['ok', 'ok', 'OK'], warn: ['warn', 'warn', 'Check'], error: ['error', 'warn', 'Error'], unknown: ['unknown', 'info', 'Unverified'] }
+const normLatex = (s) => String(s || '').replace(/\s+/g, '')
+function renderStepBadges(check) {
+  badgeUi.check = check?.results?.length && !state.parts?.length ? check : null
+  placeStepBadges()
+  // the editor and its formula images settle a moment after the task opens
+  for (const ms of [120, 600]) setTimeout(placeStepBadges, ms)
+}
+function clearStepBadges() {
+  badgeUi.check = null
+  const host = $('#step-badges')
+  if (host) host.innerHTML = ''
+}
+function placeStepBadges() {
+  const host = $('#step-badges')
+  if (!badgeUi.check || !state.current) return void (host.innerHTML = '')
+  const box = $('#answer-block').getBoundingClientRect()
+  const imgs = [...$('#answer-host').querySelectorAll('img')].filter((img) => /math\.svg\?latex=/.test(img.getAttribute('src') || ''))
+  let k = 0
+  const out = []
+  for (const r of badgeUi.check.results) {
+    const b = BADGE[r.status]
+    let j = k
+    while (j < imgs.length && normLatex(imgs[j].getAttribute('alt')) !== normLatex(r.latex)) j++
+    if (j >= imgs.length) continue
+    k = j + 1
+    const rect = imgs[j].getBoundingClientRect()
+    if (!b || !rect.height) continue
+    out.push(`<span class="pill step-badge ${b[0]}" style="top:${Math.round(rect.top - box.top + rect.height / 2)}px" title="${esc(String(r.message || '').replace(/\$/g, ''))}">${ic(b[1] === 'info' ? 'info' : b[1])}${b[2]}</span>`)
+  }
+  host.innerHTML = out.join('')
+}
+const badgeSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+  cancelAnimationFrame(badgeUi.frame)
+  badgeUi.frame = requestAnimationFrame(placeStepBadges)
+}) : null
+
+// ---------------------------------------------------------------- the ribbon: Formula, Text, ⇒, ⇔ in the real editor
+// The buttons act on the editor that had the focus last (the answer by default); they keep the caret where it was.
+let lastEditorHost = null
+document.addEventListener('focusin', (e) => {
+  const h = e.target.closest?.('.editor-host')
+  if (h) lastEditorHost = h
+})
+function ribbonEditor() {
+  const host = lastEditorHost && document.body.contains(lastEditorHost) && !lastEditorHost.classList.contains('hidden') ? lastEditorHost : $('#answer-host')
+  return host.querySelector('.rich-text-editor[contenteditable], .rich-text-editor [contenteditable], [contenteditable="true"]')
+}
+// the caret is in an editor (or a formula in it) now
+const caretInEditor = () => Boolean(document.activeElement?.closest?.('.editor-host'))
+function focusEditorEnd(el) {
+  el.focus()
+  const sel = getSelection()
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  range.collapse(false)
+  sel.removeAllRanges()
+  sel.addRange(range)
+}
+function ribbonAction(what) {
+  if (!state.current) return
+  if (isPhone()) setPhoneTab('answer')
+  const el = ribbonEditor()
+  if (!el) return
+  const inFormula = Boolean(document.activeElement?.closest?.('.math-editor, .math-editor-equation-field'))
+  if (!caretInEditor()) focusEditorEnd(el)
+  const key = (k, opts = {}) => (document.activeElement || el).dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k.length === 1 ? 'Key' + k.toUpperCase() : k, bubbles: true, cancelable: true, ...opts }))
+  if (what === 'formula') {
+    if (!inFormula) key('e', { ctrlKey: true, keyCode: 69, which: 69 })
+  } else if (what === 'text') {
+    if (inFormula) key('Escape', { keyCode: 27, which: 27 })
+  } else {
+    const sym = what === 'implies' ? ' ⇒ ' : ' ⇔ '
+    if (inFormula) key('Escape', { keyCode: 27, which: 27 })
+    setTimeout(() => document.execCommand('insertText', false, sym), inFormula ? 30 : 0)
+  }
+}
+
+// ---------------------------------------------------------------- Copy link and Save as image
+async function copyTaskLink() {
+  const t = state.current
+  if (!t) return
+  let url = location.href
+  let note = state.member ? 'Link copied: it opens this task in your notebook.' : 'Link copied: it opens this page in this browser only.'
+  // a lobby task: the public lobby page has it for anyone
+  if (!state.member && t.packRef) {
+    url = new URL(`lobby/${t.packRef.split('/')[0]}#${t.packRef.replace(/\//g, '--')}`, new URL('.', location.href)).href
+    note = 'Link copied: the public lobby page with this task, for anyone.'
+  }
+  try {
+    await navigator.clipboard.writeText(url)
+    toast(note)
+  } catch {
+    toast('Could not copy the link: ' + url)
+  }
+}
+const asDataUrl = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader()
+  r.onload = () => resolve(r.result)
+  r.onerror = () => reject(r.error)
+  r.readAsDataURL(blob)
+})
+// the statement and the answer as a PNG (light, on white): the page is drawn as SVG on a canvas, with its formulas
+// and pictures inlined so the canvas can be saved
+async function saveAsImage() {
+  const t = state.current
+  if (!t) return
+  const btn = $('#save-image')
+  btn.disabled = true
+  try {
+    await flushSave()
+    const title = $('#title').value.trim() || 'Untitled task'
+    const stmt = (state.lang === 'fi' ? state.promptHtmlFi || state.promptHtml : state.promptHtml || state.promptHtmlFi) || ''
+    const parts = state.parts?.length
+      ? state.parts.map((p) => `<h3>${esc(p.label)})</h3><div>${safeHtml(state.lang === 'fi' ? p.promptHtmlFi || p.promptHtml : p.promptHtml)}</div><div class="ans">${safeHtml(p.answerHtml || '')}</div>`).join('')
+      : ''
+    const W = 820
+    const doc = document.createElement('div')
+    doc.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml')
+    doc.innerHTML = `<style>
+      .d{box-sizing:border-box;width:${W}px;padding:32px 36px 28px;background:#fff;color:#1d2126;font:16px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+      .d h1{font-size:22px;line-height:1.25;margin:0 0 16px;font-weight:650}.d h3{font-size:14px;margin:16px 0 4px}
+      .d .l{font-size:11.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:#5f656c;margin:18px 0 6px}
+      .d .ans{border-left:3px solid #0b5f9e;padding:2px 0 2px 14px}.d img{vertical-align:middle;max-width:100%}
+      .d .f{margin-top:22px;padding-top:10px;border-top:1px solid #e3e3de;font-size:12px;color:#5f656c}
+    </style><div class="d"><h1>${esc(title)}</h1><div class="l">Task</div><div>${safeHtml(stmt)}</div>${parts || `<div class="l">Answer</div><div class="ans">${safeHtml(state.answerHtml || '') || '<span style="color:#5f656c">No answer yet.</span>'}</div>`}<div class="f">Written in Desq · desqlab.com</div></div>`
+    for (const img of doc.querySelectorAll('img')) {
+      try {
+        img.setAttribute('src', await asDataUrl(await (await fetch(img.src)).blob()))
+      } catch {
+        img.remove()
+      }
+    }
+    // measure it on the page, off screen
+    const probe = doc.cloneNode(true)
+    Object.assign(probe.style, { position: 'fixed', left: '-10000px', top: '0' })
+    document.body.appendChild(probe)
+    await Promise.all([...probe.querySelectorAll('img')].map((i) => i.complete ? null : new Promise((r) => { i.onload = i.onerror = r })))
+    const H = Math.ceil(probe.querySelector('.d').getBoundingClientRect().height)
+    probe.remove()
+    const xml = new XMLSerializer().serializeToString(doc)
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><foreignObject width="100%" height="100%">${xml}</foreignObject></svg>`
+    const img = new Image()
+    await new Promise((resolve, reject) => {
+      img.onload = resolve
+      img.onerror = () => reject(new Error('the page could not be drawn'))
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
+    })
+    const scale = 2
+    const canvas = document.createElement('canvas')
+    canvas.width = W * scale
+    canvas.height = H * scale
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.scale(scale, scale)
+    ctx.drawImage(img, 0, 0)
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!blob) throw new Error('the browser did not make the image')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `${title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'desq-task'}.png`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+    toast('Saved as an image.')
+  } catch (e) {
+    toast('Could not save the image: ' + e.message)
+  } finally {
+    btn.disabled = false
+  }
 }
 async function stepTask(delta) {
   const t = state.current
@@ -2225,9 +2735,11 @@ function applyTheme() {
   tintBrowserBar()
   const b = $('#theme-btn')
   if (b) {
-    b.textContent = `Theme: ${THEME_NAME[c]}`
-    b.title = 'Change the theme: system, light or dark'
+    const next = dark ? 'light' : 'dark'
+    b.setAttribute('aria-label', `Switch to the ${next} theme (now ${THEME_NAME[c]}${c === 'system' ? `, ${dark ? 'dark' : 'light'}` : ''})`)
+    b.title = `Switch to the ${next} theme`
   }
+  document.querySelectorAll('#theme-seg [data-theme-choice]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.themeChoice === c)))
 }
 // the browser's own bar: the space colour on light, the dark panel on dark (as the header below it)
 function tintBrowserBar() {
@@ -2242,8 +2754,12 @@ function setTheme(c) {
   applyTheme()
 }
 function bindTheme() {
-  const order = ['system', 'light', 'dark']
-  $('#theme-btn').onclick = () => setTheme(order[(order.indexOf(themeChoice()) + 1) % order.length])
+  // the header button flips between light and dark; Settings also offers "follow the system"
+  $('#theme-btn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')
+  $('#theme-seg').onclick = (e) => {
+    const b = e.target.closest('[data-theme-choice]')
+    if (b) setTheme(b.dataset.themeChoice)
+  }
   darkQuery?.addEventListener?.('change', applyTheme)
   window.addEventListener('storage', (e) => {
     if (e.key === 'desq-theme') applyTheme()
@@ -2406,6 +2922,10 @@ async function openTask(id) {
   showView('task')
   renderSetNav()
   renderTaskSetSelect()
+  // Details (subject, source, points, set, grading) stays as it was left
+  try {
+    $('#task-details').open = localStorage.getItem('desq-details') === '1'
+  } catch {}
   $('#title').value = t.title || ''
   $('#subject').value = t.subject || 'Mathematics (long)'
   if (spaceOf(t.subject) !== state.space) setSpace(spaceOf(t.subject))
@@ -2429,6 +2949,7 @@ async function openTask(id) {
   renderParts()
   renderModeSelect()
   renderScoreLine()
+  renderTaskHead()
   renderSteps(t.lastCheck)
   const last = (t.gradings || []).at(-1)
   const grading = gradingNow.has(t.id)
@@ -2441,6 +2962,7 @@ async function openTask(id) {
   renderSaveState()
   location.hash = id
   renderList()
+  renderCrumb()
   // on a phone the task gets the screen; "Tasks" brings the list back
   if (isPhone()) setSidebar(false)
   // each task keeps its own scroll position, a task not seen yet opens at its top
@@ -2450,6 +2972,7 @@ async function openTask(id) {
 function mountAnswer() {
   mountEditor('answer-host', state.answerHtml, (a) => {
     if (a.answerHtml === state.answerHtml) return
+    clearStepBadges()
     state.answerHtml = a.answerHtml
     state.answerText = a.answerText
     scheduleSave()
@@ -2776,40 +3299,30 @@ function renderScoreLine() {
   el.classList.remove('hidden')
 }
 
-// ---------------------------------------------------------------- phone: the sidebar folds up to its top row
-// phones, also in landscape (a short touch screen gets the phone layout too: the same query as style.css and the
-// inline script in index.html)
-const PHONE_Q = '(max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px)'
+// ---------------------------------------------------------------- the sidebar: folds on desktop, an overlay when narrow
+// Under 900px (and on short touch screens) the sidebar is an overlay over the page with a scrim; opening something
+// from it closes it. On wider screens the toggle folds it away (remembered in this browser).
+const PHONE_Q = '(max-width: 900px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px)'
 const isPhone = () => window.matchMedia(PHONE_Q).matches
-// The list opens at the top of the page (it sits above the view): the place in the view is kept, and closing the
-// list with its button (restore) goes back to it. Opening something from the list scrolls on its own.
-let listFromY = null
-function setSidebar(open, { restore = false } = {}) {
-  const was = !document.body.classList.contains('sidebar-collapsed')
-  if (open && !was) {
-    document.body.classList.remove('sidebar-collapsed')
-    // only a phone shows the list above the view; elsewhere the class has no look, but it must not get stuck
-    if (isPhone()) {
-      listFromY = window.scrollY
-      window.scrollTo({ top: 0 })
-    }
-  } else if (!open && was) {
-    document.body.classList.add('sidebar-collapsed')
-    if (restore && listFromY != null) window.scrollTo({ top: listFromY })
-    listFromY = null
-  }
+function setSidebar(open) {
+  document.body.classList.toggle('sidebar-collapsed', !open)
+  if (!isPhone()) {
+    try {
+      localStorage.setItem('desq-sidebar', open ? '1' : '0')
+    } catch {}
+  } else if (open) $('#sidebar').querySelector('.nav a, .nav button, button')?.focus({ preventScroll: true })
   syncSidebarToggle()
 }
 function syncSidebarToggle() {
   const open = !document.body.classList.contains('sidebar-collapsed')
-  const b = $('#sidebar-toggle')
-  b.setAttribute('aria-expanded', String(open))
-  b.textContent = open ? 'Hide tasks' : `Tasks (${state.tasks.filter((t) => spaceOf(t.subject) === state.space).length})`
+  $('#sidebar-toggle').setAttribute('aria-expanded', String(open))
+  $('#sidebar').inert = !open && isPhone()
+  document.querySelector('[data-tb="tasks"]')?.setAttribute('aria-expanded', String(open))
 }
 
 // ---------------------------------------------------------------- scroll positions
-// What scrolls the page: #main on desktop, the document on phones and tablets (#main is not a scroll box there).
-const scroller = () => (getComputedStyle($('#main')).overflowY === 'visible' ? document.scrollingElement : $('#main'))
+// What scrolls the page: #main, on every screen (the page itself never scrolls; the panes do)
+const scroller = () => $('#main')
 // what is open now, as the key its scroll position is kept under: a task id, 'set:<id>' or 'lobby:<id>'
 function viewKey() {
   if (state.current) return state.current.id
@@ -2819,8 +3332,7 @@ function viewKey() {
 }
 function saveScroll() {
   const k = viewKey()
-  // on a phone with the list open, the page shows the list, not the view
-  if (!k || (isPhone() && !document.body.classList.contains('sidebar-collapsed'))) return
+  if (!k) return
   state.scroll[k] = scroller().scrollTop
 }
 // a view opens where it was left, or at its top (the editors settle their height a moment later)
@@ -3355,6 +3867,7 @@ function setLang(lang) {
 
 // ---------------------------------------------------------------- steps
 function renderSteps(check) {
+  renderStepBadges(state.parts?.length ? null : check)
   const host = $('#tab-steps')
   // a task in parts: the check of each part under its label
   if (state.parts?.length) {
@@ -3371,8 +3884,8 @@ function renderSteps(check) {
   }
   if (!check || !check.results?.length) {
     host.innerHTML = checksHeld()
-      ? `<p class="muted">${heldText()} The grading still checks the steps.</p>`
-      : '<p class="muted">Run “Check steps” to verify each formula against the previous one. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
+      ? `<p class="empty">${heldText()} The grading still checks the steps.</p>`
+      : '<p class="empty">Run “Check steps” to compare each formula with the one before it. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
     return
   }
   host.innerHTML = stepsHtml(check)
@@ -3380,17 +3893,21 @@ function renderSteps(check) {
 function stepsHtml(check) {
   const counts = { ok: 0, warn: 0, error: 0 }
   for (const r of check.results) if (r.status in counts) counts[r.status]++
-  const label = { ok: 'OK', warn: 'Check', error: 'Error', info: 'Start', unknown: 'Unverified' }
+  const label = { ok: 'OK', warn: 'Check', error: 'Error', info: 'Start', unknown: 'Unverified', help: 'Help' }
+  const mark = { ok: 'ok', warn: 'warn', error: 'err', help: 'tip' }
+  const unverified = check.results.filter((r) => r.status === 'unknown').length
   return (
     `<div class="step-summary">
-      <span class="pill ok">${counts.ok} OK</span>
-      <span class="pill warn">${counts.warn} to check</span>
-      <span class="pill error">${counts.error} errors</span>
+      <span class="pill ok">${ic('ok')}${counts.ok} OK</span>
+      ${counts.warn ? `<span class="pill warn">${ic('warn')}${counts.warn} to check</span>` : ''}
+      ${counts.error ? `<span class="pill error">${ic('close')}${plural(counts.error, 'error', 'errors')}</span>` : ''}
+      ${unverified ? `<span class="pill unknown">${unverified} unverified</span>` : ''}
       <span class="muted">${fmtDate(check.at)}</span>
     </div>` +
     check.results
       .map(
         (r) => `<div class="step ${r.status}">
+          <span class="mk ${mark[r.status] || ''}" aria-hidden="true"></span>
           <div class="formula">${mathImg(r.latex)}</div>
           <div class="msg"><span class="badge">${label[r.status] || r.status}</span>${richText(r.message)}</div>
           ${r.parsed ? `<details class="parsed"><summary>Read as</summary>${mathImg(r.parsed)}</details>` : ''}
@@ -3413,13 +3930,19 @@ async function runCheck({ quiet } = {}) {
 // A run started: on a phone or tablet the results sit below the editor, so they come into view (with the busy
 // state in them). A run started from its button by keyboard moves the focus to the panel that gets the result,
 // since the button is off while the run lasts and the focus would otherwise fall back to the page.
-function revealResults(focusPanel) {
-  const r = $('#results')
-  if (scroller() === document.scrollingElement) {
-    const top = r.getBoundingClientRect().top
-    if (top > window.innerHeight * 0.4 || top < 0) r.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-  }
+function revealResults(focusPanel, tab = 'steps') {
+  // narrow screens show the answer or the results: the run's tab comes forward
+  if (isPhone()) setPhoneTab(tab)
   if (focusPanel) $(focusPanel).focus({ preventScroll: true })
+}
+// narrow screens: Answer, Steps or Grade gets the screen (style.css body[data-ptab])
+function setPhoneTab(name) {
+  document.body.dataset.ptab = name
+  document.querySelectorAll('#phone-tabs [data-ptab]').forEach((b) => {
+    b.setAttribute('aria-selected', String(b.dataset.ptab === name))
+    b.tabIndex = b.dataset.ptab === name ? 0 : -1
+  })
+  if (name !== 'answer') setTab(name)
 }
 
 // ---------------------------------------------------------------- Lean (part C, lean.js)
@@ -3669,8 +4192,8 @@ function renderGrade(entry) {
   }
   if (!entry) {
     host.innerHTML = state.config?.hasApiKey
-      ? '<p class="muted">No grading yet. “Grade answer” sends the task, guidelines, your answer and the step check to Claude.</p>'
-      : '<p class="muted">Add your API key to the <code>.env</code> file in the app folder (ANTHROPIC_API_KEY=…) and restart the app to enable grading.</p>'
+      ? '<p class="empty">No grading yet. “Grade answer” gives points per criterion and what would earn full points.</p>'
+      : '<p class="empty">Add your API key to the <code>.env</code> file in the app folder (ANTHROPIC_API_KEY=…) and restart the app to enable grading.</p>'
     return
   }
   const g = entry.result
@@ -3688,12 +4211,13 @@ function renderGrade(entry) {
       ? og.parts.map((p) => `<h4>${esc(p.label)})</h4>${safeHtml(p.answerHtml)}`).join('')
       : safeHtml(og.answerHtml)
     : ''
+  const pct = g.max_points > 0 ? Math.max(0, Math.min(100, Math.round((100 * g.points) / g.max_points))) : 0
   host.innerHTML = `
-    ${official ? `<div class="official-tag">${LOCK}Official grading</div>` : scoredTask ? '<div class="official-tag practice">Practice grading</div>' : ''}
+    ${official ? `<div class="official-tag">${ic('lock')}Official score · locked</div>` : scoredTask ? '<div class="official-tag practice">Practice grading</div>' : ''}
+    <div class="g-top score"><div class="ring" style="background: conic-gradient(var(--${full ? 'ok' : 'accent-text'}) ${pct}%, var(--track) 0)" role="img" aria-label="${g.points} of ${g.max_points} points"><div class="ring-in"><b class="num">${g.points}</b><span class="den">/ ${g.max_points}</span></div></div>
+      <div class="g-bars"><div class="row"><span class="muted">Points</span><b>${pct}%</b></div><div class="bar ok" aria-hidden="true"><i style="width:${pct}%"></i></div>
+      ${quality != null ? `<div class="row"><span class="muted" title="How close the answer is to a model answer, mathematics and written reasoning together">Quality</span><b class="quality">${quality}</b></div><div class="bar pur" aria-hidden="true"><i style="width:${quality}%"></i></div>` : ''}</div></div>
     ${official && snapshot ? `<details class="submitted"><summary>Answer as submitted</summary><div class="snap">${snapshot}</div></details>` : ''}
-    <div class="score"><span class="num">${g.points}</span><span class="den">/ ${g.max_points}</span>
-      ${quality != null ? `<span class="quality" title="How close the answer is to a model answer, mathematics and written reasoning together">Quality ${quality}%</span>` : ''}</div>
-    ${g.max_points > 0 ? `<div class="qbar" aria-hidden="true" title="${g.points} of ${g.max_points} points"><div style="width:${Math.max(0, Math.min(100, Math.round((100 * g.points) / g.max_points)))}%"></div></div>` : ''}
     <p class="verdict">${richText(g.verdict)}</p>
     ${Array.isArray(g.parts) && g.parts.length ? `<div class="g-section"><h3>Points per part</h3>${g.parts
       .map((p) => `<div class="crit"><span>Part ${esc(p.label)})</span><span class="pts">${p.points}/${p.max_points}</span><span class="c-comment">${richText(p.comments)}</span></div>`)
@@ -3703,8 +4227,8 @@ function renderGrade(entry) {
     <div class="g-section"><h3>Points</h3>
       ${(g.criteria || [])
         .map(
-          (c) => `<div class="crit"><span>${richText(c.criterion)}</span><span class="pts">${c.awarded}/${c.possible}</span>
-          <span class="c-comment">${richText(c.comment)}</span></div>`,
+          (c) => `<div class="crit"><span class="mk ${Number(c.awarded) >= Number(c.possible) ? 'ok' : Number(c.awarded) > 0 ? 'warn' : 'err'}" aria-hidden="true"></span><span>${richText(c.criterion)}</span><span class="pts">${c.awarded}/${c.possible}</span>
+          ${c.comment ? `<span class="c-comment">${richText(c.comment)}</span>` : ''}</div>`,
         )
         .join('')}
     </div>
@@ -3718,7 +4242,25 @@ function renderGrade(entry) {
         .join('')}</div>` : ''}
     ${(g.strengths || []).length ? `<div class="g-section"><h3>Strengths</h3><ul class="plain">${g.strengths.map((s) => `<li>${richText(s)}</li>`).join('')}</ul></div>` : ''}
     ${g.to_full_points && !full ? `<div class="g-section"><h3>For full points</h3><p>${richText(g.to_full_points)}</p></div>` : ''}
+    ${nextOnPathHtml()}
+    ${state.member ? '' : `<div class="note guest-note">This page is saved in this browser only. <button type="button" class="lnk" data-signin>Sign in with Google</button> to keep it, track your progress and follow a path through the lobbies.</div>`}
     <div class="usage">${esc(entry.model)} · ${fmtDate(entry.at)}${entry.usage ? ` · ${entry.usage.input_tokens} in / ${entry.usage.output_tokens} out tokens` : ''}</div>`
+}
+// "Next on your path": the next task of the set that is not graded yet (signed in)
+function nextOnPathHtml() {
+  const t = state.current
+  if (!t || !state.member) return ''
+  const set = setOf(rowOf(t.id) || t)
+  if (!set || hideScores(set)) return ''
+  const ts = tasksOf(set)
+  const i = ts.findIndex((x) => x.id === t.id)
+  const after = [...ts.slice(i + 1), ...ts.slice(0, Math.max(0, i))]
+  const n = after.find((x) => x.lastScore == null)
+  const left = ts.filter((x) => x.lastScore == null && x.id !== t.id).length
+  if (!n) return `<div class="note next-card a-${areaOf(set.lobby)}"><div class="eyebrow" style="margin-bottom: 6px">Next on your path</div><p>Every task of ${esc(setLabel(set) || 'this set')} is graded.</p>${set.lobby ? `<a class="lnk" href="#lobby=${esc(set.lobby)}/${esc(set.topic)}">The next level →</a>` : `<a class="lnk" href="#set=${esc(set.id)}">The set →</a>`}</div>`
+  return `<div class="note next-card a-${areaOf(set.lobby)}"><div class="eyebrow" style="margin-bottom: 6px">Next on your path</div>
+    <div class="row"><span class="tile" aria-hidden="true">${esc(set.lobby ? glyphOf(set.lobby) : AREA_GLYPH.none)}</span><span>Task ${ts.indexOf(n) + 1} of ${ts.length} · ${esc(n.title || 'Untitled task')}<span class="ns">${left === 1 ? `One more task finishes ${esc(setLabel(set) || 'the set')}` : `${left} tasks left in ${esc(setLabel(set) || 'the set')}`}</span></span></div>
+    <a class="lnk" href="#${esc(n.id)}" style="display: inline-block; margin-top: 8px">Next task →</a></div>`
 }
 
 // "How to improve": shown whenever the answer is not flawless, also at full points
@@ -3845,7 +4387,7 @@ async function runGrade() {
   updateCheckButtons()
   setTab('grade')
   $('#tab-grade').innerHTML = GRADE_BUSY
-  revealResults(pressed && '#tab-grade')
+  revealResults(pressed && '#tab-grade', 'grade')
   renderList()
   try {
     await flushSave()
@@ -3907,6 +4449,16 @@ function setTab(name) {
     b.tabIndex = on ? 0 : -1
   })
   for (const t of ['steps', 'grade', 'lean', 'history', 'versions']) $('#tab-' + t).classList.toggle('hidden', t !== name)
+  // narrow screens: History, Versions or Lean bring the results forward (no phone tab is theirs)
+  if (!['steps', 'grade'].includes(name) && document.body.dataset.ptab) {
+    document.body.dataset.ptab = 'more'
+    document.querySelectorAll('#phone-tabs [data-ptab]').forEach((b) => b.setAttribute('aria-selected', 'false'))
+  }
+  // the phone tabs follow a tab picked while the results show
+  if ((name === 'steps' || name === 'grade') && document.body.dataset.ptab && document.body.dataset.ptab !== 'answer') {
+    document.body.dataset.ptab = name
+    document.querySelectorAll('#phone-tabs [data-ptab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.ptab === name)))
+  }
   if (name === 'versions') loadVersions()
   if (name === 'lean') openLean()
 }
@@ -4059,6 +4611,8 @@ async function restoreVersion(key) {
 
 // ---------------------------------------------------------------- the Review queue, Try again, Duplicate (B4)
 const reviewItems = () => Sets.reviewQueue(state.tasks, { hidden: (t) => hideScores(setOf(t)) })
+// the queue of the space that is open (each space keeps its own work)
+const reviewInSpace = () => reviewItems().filter(({ task }) => spaceOf(task.subject) === state.space)
 async function openReview() {
   await flushSave()
   saveScroll()
@@ -4083,7 +4637,10 @@ function renderReview() {
   $('#review-lobby').innerHTML = [['', 'All tasks'], ...lobbyIds.map((id) => [id, lobbyTitle(id)]), ['none', 'Not in a lobby']]
     .map(([v, l]) => `<option value="${esc(v)}"${v === (state.reviewLobby || '') ? ' selected' : ''}>${esc(l)}</option>`).join('')
   const want = state.reviewLobby || ''
-  const items = reviewItems().filter(({ task }) => {
+  const rf = state.reviewFilter || 'all'
+  const items = reviewInSpace().filter(({ task, low, old }) => {
+    if (rf === 'low' && !low) return false
+    if (rf === 'old' && !old) return false
     if (!want) return true
     const lob = Lobbies.setKey(setOf(task)) ? setOf(task).lobby : null
     return want === 'none' ? !lob : lob === want
@@ -4096,18 +4653,19 @@ function renderReview() {
           const meta = [t.subject, set ? set.title || 'Untitled set' : '', attempts > 1 ? `${attempts} attempts` : ''].filter(Boolean).map(esc).join(' · ')
           const cls = scoreClass(t.lastScore, t.maxPoints)
           return `<li class="review-row">
+            <span class="tile a-${areaOf(set?.lobby)}" aria-hidden="true">${esc(set?.lobby ? glyphOf(set.lobby) : AREA_GLYPH.none)}</span>
             <span class="rv-score t-score ${cls}" title="Last grade">${Math.round(pct * 100)}%</span>
             <div class="rv-text"><a href="#${esc(t.id)}" data-id="${esc(t.id)}" class="rv-title">${esc(t.title || 'Untitled task')}</a>
               <span class="muted small">${meta}${meta ? ' · ' : ''}${t.lastScore}/${t.maxPoints || 12}, ${old ? '' : `graded ${daysAgo(days)}, `}${esc(why)}</span></div>
             <div class="rv-actions">${
               started
-                ? `<button type="button" class="btn primary" data-open="${esc(started.id)}" title="A fresh copy is waiting">Continue</button>`
-                : `<button type="button" class="btn primary" data-try="${esc(t.id)}" aria-label="Try again: ${esc(t.title || 'Untitled task')}">Try again</button>`
+                ? `<button type="button" class="btn small" data-open="${esc(started.id)}" title="A fresh copy is waiting">Continue</button>`
+                : `<button type="button" class="btn small" data-try="${esc(t.id)}" aria-label="Try again: ${esc(t.title || 'Untitled task')}">Try again</button>`
             }</div></li>`
         })
         .join('')
-    : state.reviewLobby
-      ? '<li class="empty-note"><p>Nothing to review here right now.</p><p class="muted">Choose All tasks to see the whole queue.</p></li>'
+    : state.reviewLobby || rf !== 'all'
+      ? '<li class="empty-note"><p>Nothing to review here right now.</p><p class="muted">Choose All to see the whole queue.</p></li>'
       : '<li class="empty-note"><p>Nothing to review right now.</p><p class="muted">A task comes here when its last grade is under 75%, or when it was graded more than 14 days ago.</p></li>'
 }
 // the task's statement in a new drill task (copyOf the first one), with an empty answer, outside any set
@@ -4224,12 +4782,69 @@ async function renderProgress() {
     return
   }
   if (token !== progressUi.token || !state.progressView) return
+  // each space keeps its own progress
+  docs = docs.filter((d) => spaceOf(d.subject) === state.space)
   const m = Progress.progressModel(docs, state.sets)
   const o = m.overall
   if (!o.total) {
-    host.innerHTML = '<div class="empty-note"><p>No tasks yet.</p><p class="muted">Write and grade a few tasks; their scores, the trend and the most frequent issues show here.</p></div>'
+    host.innerHTML = `<div class="empty-note"><p>No ${SPACE_NAME[state.space].toLowerCase()} tasks yet.</p><p class="muted">Write and grade a few tasks; their scores, the trend and the most frequent issues show here.</p></div>`
     return
   }
+  // this week: the share of points and the quality of the gradings since Monday
+  const week0 = startOfWeek()
+  const wk = docs.flatMap((d) => (hideScores(setOf(rowOf(d.id) || d)) ? [] : d.gradings)).filter((g) => new Date(g.at) >= week0)
+  const wkPct = wk.length ? Math.round((100 * wk.reduce((a, g) => a + g.points / (g.max || 12), 0)) / wk.length) : null
+  const qs = docs.flatMap((d) => (hideScores(setOf(rowOf(d.id) || d)) ? [] : d.gradings.slice(-1))).map((g) => g.quality).filter((q) => Number.isFinite(q))
+  const avgQ = qs.length ? Math.round(qs.reduce((a, b) => a + b, 0) / qs.length) : null
+  const stat = (mark, value, label) => `<div class="card stat">${mark}<span><b>${value}</b><span class="l">${label}</span></span></div>`
+  const stats = [
+    stat('<span class="mk b ok" aria-hidden="true"></span>', `${o.done}<span class="muted small"> / ${o.total}</span>`, 'tasks graded'),
+    stat('<span class="tile a-none" aria-hidden="true">%</span>', pctText(wkPct), wk.length ? `of points this week · ${plural(wk.length, 'grading', 'gradings')}` : 'of points this week · none yet'),
+    stat('<span class="tile" style="--acs: var(--purple-soft); --ac: var(--purple)" aria-hidden="true">Q</span>', avgQ ?? '·', 'average quality, latest gradings'),
+    stat('<span class="tile a-none" aria-hidden="true">' + ic('lock') + '</span>', pctText(o.scoredAvg), o.scoredCount ? `scored average · ${plural(o.scoredCount, 'official score', 'official scores')}` : 'scored average · no official scores yet'),
+  ].join('')
+  // by lobby and level: done per level, as bars in the lobby's colour
+  const lRank0 = (id) => ((i) => (i < 0 ? 1e3 : i))((catalog || []).findIndex((l) => l.id === id))
+  const plob = [...m.lobbies].sort((a, b) => lRank0(a.lobby) - lRank0(b.lobby)).map((l) => {
+    const lv = {}
+    for (const tp of l.topics) for (const st of tp.sets) {
+      const k = String(st.level)
+      lv[k] ||= { done: 0, total: 0 }
+      lv[k].done += st.done
+      lv[k].total += st.total
+    }
+    const bars = Lobbies.LEVEL_ORDER.filter((k) => lv[k]).map((k) => {
+      const w = lv[k].total ? Math.round((100 * lv[k].done) / lv[k].total) : 0
+      return `<span>${ldot(k)}${esc(Lobbies.levelShort(k))}</span><div class="bar area" role="img" aria-label="${esc(Lobbies.levelShort(k))}: ${lv[k].done} of ${lv[k].total} done"><i style="width:${w}%"></i></div><span class="v">${lv[k].done}/${lv[k].total}</span>`
+    }).join('')
+    return `<div class="pset a-${areaOf(l.lobby)}"><span class="row"><span class="tile" aria-hidden="true">${esc(glyphOf(l.lobby))}</span><span><a href="#lobby=${esc(l.lobby)}"><b>${esc(lobbyTitle(l.lobby))}</b></a><span class="muted small">${l.done} / ${l.total} tasks${l.avg != null ? ` · ${l.avg}%` : ''}</span></span></span><div class="lbars">${bars}</div></div>`
+  }).join('')
+  // graded per day: the last seven days
+  const dayN = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    d.setDate(d.getDate() - 6 + i)
+    return { d, n: 0 }
+  })
+  for (const p of o.trend) {
+    const t = new Date(p.at)
+    const x = dayN.find(({ d }) => t >= d && t < new Date(d.getTime() + 864e5))
+    if (x) x.n++
+  }
+  const top = Math.max(1, ...dayN.map((x) => x.n))
+  const chart = `<div class="chart" role="img" aria-label="Gradings per day, the last seven days: ${dayN.map((x) => x.n).join(', ')}">${dayN.map((x, i) => `<div class="${i === 6 ? 'now' : ''}"><span class="n">${x.n || ''}</span><i style="height:${Math.round((100 * x.n) / top)}%"></i>${esc(x.d.toLocaleDateString('en-GB', { weekday: 'short' }))}</div>`).join('')}</div>`
+  // weak spots: the level sets (or other sets) with the lowest average, done at least once
+  const weakSets = [...m.lobbies.flatMap((l) => l.topics.flatMap((tp) => tp.sets.map((st) => ({ ...st, lobby: l.lobby, topic: tp.topic })))), ...m.groups.flatMap((g) => g.sets)]
+    .filter((x) => !x.hidden && x.avg != null && x.avg < 75)
+    .sort((a, b) => a.avg - b.avg)
+    .slice(0, 3)
+  const weak = weakSets.map((x) => `<li class="li a-${areaOf(x.lobby)}"><span class="tile" aria-hidden="true">${esc(x.lobby ? glyphOf(x.lobby) : AREA_GLYPH.none)}</span><span class="x"><a href="#set=${esc(x.id)}" data-set="${esc(x.id)}">${esc(x.lobby ? `${topicTitle(x.lobby, x.topic)} · ${Lobbies.levelShort(x.level)}` : x.title)}</a><span>${x.avg}% · ${x.done} of ${x.total} done</span></span><a class="btn small" href="#set=${esc(x.id)}" data-set="${esc(x.id)}">Practise</a></li>`).join('')
+  const top3 = `<section class="stats">${stats}</section>
+    <div class="cols">
+      <section><div class="sech"><h2>By lobby and level</h2></div>${plob ? `<div class="list">${plob}</div>` : '<p class="note">No lobby sets in this notebook yet. <a class="lnk" href="#lobbies">Add a lobby</a></p>'}</section>
+      <section style="flex: 0 1 360px"><div class="sech"><h2>Graded per day</h2></div><div class="card" style="padding: 16px">${chart}</div>
+        <div class="sech" style="margin-top: 20px"><h2>Weak spots</h2><span class="muted small">lowest scores first</span></div>${weak ? `<ul class="list">${weak}</ul>` : '<p class="note">No weak spots: every set done so far averages 75% or more.</p>'}</section>
+    </div>`
   const card = (label, value, sub = '', cls = '') => `<div class="pg-card ${cls}"><div class="pg-label">${label}</div><div class="pg-value">${value}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div>`
   const cards = [
     card('Tasks done', `${o.done}/${o.total}`, 'graded at least once'),
@@ -4268,11 +4883,14 @@ async function renderProgress() {
           .join('')}</div>`,
     )
     .join('')
-  host.innerHTML = `<section class="pg-cards">${cards}</section>
-    <section><h2 class="pg-h">Trend</h2>${trendSvg(o.trend)}</section>
-    <section><h2 class="pg-h">Most frequent issues</h2><div id="pg-issues">${issuesByType(m)}</div></section>
-    ${lobbies ? `<section><h2 class="pg-h">By lobby, topic and level</h2>${lobbies}</section>` : ''}
-    ${groups ? `<section><h2 class="pg-h">${lobbies ? 'Other sets, by course' : 'By course and set'}</h2>${groups}</section>` : ''}`
+  host.innerHTML = `${top3}
+    <section class="pg-more-sec"><h2 class="pg-h">Most frequent issues</h2><div id="pg-issues">${issuesByType(m)}</div></section>
+    <details class="pg-more"${progressUi.more ? ' open' : ''}><summary>More: the trend, every average, every topic and set</summary>
+      <section class="pg-cards">${cards}</section>
+      <section><h2 class="pg-h">Trend</h2>${trendSvg(o.trend)}</section>
+      ${lobbies ? `<section><h2 class="pg-h">By lobby, topic and level</h2>${lobbies}</section>` : ''}
+      ${groups ? `<section><h2 class="pg-h">${lobbies ? 'Other sets, by course' : 'By course and set'}</h2>${groups}</section>` : ''}
+    </details>`
   if (m.issues.length && store.progressTopics && state.config?.canGroupTopics) loadTopics(m, token)
 }
 const taskLinks = (ids) =>
@@ -4518,6 +5136,126 @@ async function restoreFromTrash(kind, id, { quiet = false } = {}) {
   }
 }
 
+
+// ---------------------------------------------------------------- Exams: the sets in exam mode
+function renderExams() {
+  const host = $('#exams-body')
+  const sets = state.sets.filter((s) => s.mode === 'exam' && (spaceOf(s.subject) === state.space || tasksOf(s).some((t) => spaceOf(t.subject) === state.space)))
+  const cards = sets.map((s) => {
+    const st = setStats(s)
+    const phase = Sets.examPhase(s)
+    const n = st.tasks.length
+    const max = st.tasks.reduce((a, t) => a + (Number(t.maxPoints) || 12), 0)
+    const time = `${s.timeLimitMin || 360} min`
+    if (phase === 'running' || phase === 'timeup') {
+      return `<div class="card exam-card a-none"><span class="row"><span class="tile" aria-hidden="true">${ic('timer')}</span><span><b class="t">${esc(s.title || 'Untitled set')}</b><span class="muted small">running · ${plural(n, 'task', 'tasks')} · ${max} points</span></span></span>
+        <p><span class="pill err">${ic('timer')}<span data-exam-left>${esc(fmtLeft(Sets.examEndsAt(s) - Date.now()))} left</span></span></p>
+        <div class="row"><a class="btn primary" href="#set=${esc(s.id)}">Open the exam</a><button type="button" class="btn" data-submit-exam="${esc(s.id)}">Submit exam</button></div></div>`
+    }
+    if (s.exam?.submittedAt) {
+      const got = st.tasks.reduce((a, t) => a + (t.officialPoints ?? t.lastScore ?? 0), 0)
+      const pct = max ? Math.round((100 * got) / max) : 0
+      return `<div class="card exam-card a-none"><span class="row"><span class="mk b ok" aria-hidden="true"></span><span><b class="t">${esc(s.title || 'Untitled set')}</b><span class="muted small">taken ${esc(fmtDate(s.exam.submittedAt))} · ${plural(n, 'task', 'tasks')} · ${time}</span></span></span>
+        <div class="row" style="justify-content: space-between"><span class="muted">Result</span><b>${got} / ${max}</b></div><div class="bar ok" aria-hidden="true"><i style="width:${pct}%"></i></div>
+        <a class="btn" href="#set=${esc(s.id)}">See the result page</a></div>`
+    }
+    return `<div class="card exam-card a-none"><span class="row"><span class="tile" aria-hidden="true">${ic('exam')}</span><span><b class="t">${esc(s.title || 'Untitled set')}</b><span class="muted small">${plural(n, 'task', 'tasks')} · ${max} points · ${time}</span></span></span>
+      <p class="muted">Not taken yet. Works like the matriculation exam: one sitting, one submit.</p>
+      <a class="btn primary" href="#set=${esc(s.id)}">${n ? 'Open and start' : 'Open the set'}</a></div>`
+  }).join('')
+  host.innerHTML = cards + `<button type="button" class="exam-new" id="exam-new">${ic('plus')}<span>New exam set</span><span class="small">Add tasks to it, then start it</span></button>`
+}
+async function newExamSet() {
+  await flushSave()
+  const subject = SPACES[state.space].defaultSubject
+  const set = await store.createSet({ title: 'Untitled exam', subject, course: state.course || '', mode: 'exam' })
+  // an older server ignores mode on create: set it after
+  if (set.mode !== 'exam') await store.updateSet(set.id, { mode: 'exam' }).catch(() => {})
+  await loadTasks()
+  driveChanged()
+  await openSetView(set.id, { focusTitle: true })
+}
+
+// ---------------------------------------------------------------- Connections: Drive, your Claude, the source
+const IMPORT_EXAMPLE = {
+  set: { id: 'maa05-homework-12-02', title: 'MAA05 homework 12/2', course: 'MAA05', subject: 'Mathematics (long)', mode: 'practice' },
+  tasks: [{
+    id: '2026-12-02-maa05-01', title: 'Sine law, ambiguous case', subject: 'Mathematics (long)', maxPoints: 6, gradingMode: 'scored',
+    promptHtml: 'In a triangle, a = 5, b = 7 and α = 40°. Find every possible β.',
+    promptHtmlFi: 'Kolmiossa a = 5, b = 7 ja α = 40°. Määritä kaikki mahdolliset β.',
+    guidelines: '2 p: sine law set up. 2 p: both angles found. 2 p: both checked against the angle sum.',
+  }],
+}
+function renderConnections() {
+  const last = state.tasks.reduce((m, t) => (String(t.importedAt || '') > m ? String(t.importedAt) : m), '')
+  $('#claude-pill').className = `pill${last ? ' ok' : ''}`
+  $('#claude-pill').textContent = last ? `Last import ${timeShort(last)}` : 'No imports yet'
+  if (!drive.sync) {
+    $('#drive-pill').className = 'pill'
+    $('#drive-pill').textContent = state.config?.googleClientId ? 'Not set up' : 'Cloud version only'
+  } else renderDrive()
+}
+function renderClaudeMini() {
+  const last = state.tasks.reduce((m, t) => (String(t.importedAt || '') > m ? String(t.importedAt) : m), '')
+  const el = $('#claude-mini-state')
+  el.textContent = last ? timeShort(last) : 'not yet'
+  el.className = `m${last ? ' good' : ''}`
+}
+
+// ---------------------------------------------------------------- Settings
+function renderSettings() {
+  applyTheme()
+  document.querySelectorAll('#lang-seg [data-lang-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.langChoice === state.lang)))
+  $('#goal-input').value = weeklyGoal()
+}
+
+// ---------------------------------------------------------------- About: the text of about.html, one source for both
+let aboutP = null
+async function renderAbout() {
+  const host = $('#about-body')
+  try {
+    aboutP ||= fetch(`${BASE}/about.html`, { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    const doc = new DOMParser().parseFromString(await aboutP, 'text/html')
+    const art = doc.querySelector('article')
+    host.innerHTML = art ? art.innerHTML : '<p class="empty">About Desq could not be read.</p>'
+  } catch (e) {
+    aboutP = null
+    host.innerHTML = `<p class="empty">About Desq could not be loaded (${esc(e.message)}). <a href="about.html">Open the page</a>.</p>`
+  }
+  host.removeAttribute('aria-busy')
+}
+
+function bindPages() {
+  $('#exams-body').addEventListener('click', (e) => {
+    if (e.target.closest('#exam-new')) return newExamSet()
+    const sub = e.target.closest('[data-submit-exam]')
+    if (sub) submitExam(sub.dataset.submitExam)
+  })
+  $('#copy-import').onclick = async () => {
+    const text = JSON.stringify(IMPORT_EXAMPLE, null, 2)
+    try {
+      await navigator.clipboard.writeText(text)
+      toast('Copied: an example for POST /api/import. Its full description is in the README.')
+    } catch {
+      toast('Could not copy. The format is in the README under “Adding tasks from a course chat”.')
+    }
+  }
+  $('#lang-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lang-choice]')
+    if (!b) return
+    setLang(b.dataset.langChoice)
+    renderSettings()
+  })
+  $('#goal-input').addEventListener('change', (e) => {
+    const n = Math.round(Number(e.target.value))
+    if (!(n >= 1 && n <= 200)) return void (e.target.value = weeklyGoal())
+    try {
+      localStorage.setItem(GOAL_KEY, String(n))
+    } catch {}
+    toast(`Weekly goal: ${plural(n, 'graded task', 'graded tasks')}.`)
+  })
+}
+
 async function newTask({ setId } = {}) {
   await flushSave()
   // until the new task is open, nothing typed can land in the task that was open before
@@ -4544,7 +5282,7 @@ function closeTask() {
   state.current = null
   state.dirty = false
   renderConflict()
-  if (isPhone()) setSidebar(true)
+  if (isPhone()) setSidebar(false)
   showView('empty')
   location.hash = ''
   renderList()
@@ -4585,6 +5323,7 @@ function toggleFormulas(show = !formulasOpen()) {
   }
   $('#formula-panel').classList.toggle('hidden', !show)
   $('#formula-btn').setAttribute('aria-expanded', String(show))
+  renderNav()
   if (show) {
     formulaUi.returnFocus = document.activeElement
     renderFormulas()
@@ -4855,7 +5594,14 @@ function paletteCommands() {
   act('New task', () => newTask(), { words: 'add create write' })
   if (viewSet) act(`New task in “${viewSet.title || 'Untitled set'}”`, () => newTask({ setId: viewSet.id }), { words: 'add create set' })
   act('New set', () => newSet(), { words: 'add create group sheet exam' })
-  act('Lobbies', () => closeTask(), { words: 'home lobby areas packs catalog' })
+  act(state.member ? 'Today' : 'Start', () => goHome(), { words: 'home start today plan map goal' })
+  act('Lobbies', () => openLobbies(), { words: 'lobby areas packs catalog' })
+  if (state.member) {
+    act('Exams', () => openExams(), { words: 'exam mock timer sitting' })
+    act('Connections: Google Drive, your Claude, GitHub', () => openConnections(), { words: 'drive google claude import export api github source' })
+    act('Settings', () => openSettings(), { words: 'settings theme language goal account sign out' })
+  } else act('Sign in', () => openSignIn(), { words: 'sign in account google log login register create' })
+  act('How Desq works', () => openAbout(), { words: 'about help how it works privacy' })
   if (state.tasks.some((t) => !t.packRef)) act('Sort my tasks into lobbies', () => openSort(), { words: 'sort match move lobby topic level organise' })
   if (state.lobbyView) act('Add or update this lobby', () => addFromLobby(state.lobbyView), { words: 'add update pack lobby tasks' })
   for (const l of catalog || []) {
@@ -4894,10 +5640,10 @@ function paletteCommands() {
     act('Next task in the set', () => stepTask(1), { keys: 'J' })
     act('Previous task in the set', () => stepTask(-1), { keys: 'K' })
   }
-  if (t || viewSet) act('Back to the notebook', () => closeTask(), { words: 'close home empty' })
+  if (t || viewSet) act(state.member ? 'Back to Today' : 'Back to Start', () => closeTask(), { words: 'close home empty back to the notebook' })
   if (!$('#drive-open').classList.contains('hidden')) act('Open from Google Drive', () => openDriveBrowser(), { words: 'google drive import file pdf' })
   if (drive.sync?.folderId && !drive.sync.disconnected) act('Sync with Google Drive now', () => runPass({ interactive: true }), { words: 'drive sync now' })
-  act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed'), { restore: true }), { words: 'sidebar' })
+  act(document.body.classList.contains('sidebar-collapsed') ? 'Show the sidebar' : 'Hide the sidebar', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar task list tasks' })
   if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
   if (t) act('Try again with an empty answer', () => tryAgain(t.id), { words: 'retry practise practice copy fresh review' })
   if (t) act('Duplicate this task', () => duplicateTask(), { words: 'copy clone' })
@@ -4955,8 +5701,8 @@ function shortcutList() {
 const palette = createPalette({ commands: paletteCommands, shortcuts: shortcutList })
 
 function bindPalette() {
-  $('#palette-btn').innerHTML = `<span class="sr-only">Commands, </span>${modKey()} K`
-  $('#palette-btn').title = `Commands (${modKey()}+K)`
+  $('#palette-kbd').textContent = `${modKey() === 'Ctrl' ? 'Ctrl' : '⌘'} K`
+  $('#palette-btn').title = `Search tasks, lobbies and commands (${modKey()}+K)`
   $('#palette-btn').onclick = () => palette.open()
   // capture: works inside the editors too
   document.addEventListener(
@@ -4986,7 +5732,159 @@ function bindPalette() {
   )
 }
 
+function bindShell() {
+  // the logo goes home; a modified click opens a new tab as usual
+  $('#home-link').addEventListener('click', (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
+    e.preventDefault()
+    goHome()
+  })
+  // the space switch: in the header, and in the sidebar on phones
+  document.querySelectorAll('.spaces').forEach((g) => g.addEventListener('click', async (e) => {
+    const b = e.target.closest('button[data-space]')
+    if (!b || b.dataset.space === state.space) return
+    await flushSave()
+    setSpace(b.dataset.space)
+    // leave a task from the other space so each space only shows its own work
+    if (state.current && spaceOf(state.current.subject) !== state.space) closeTask()
+    else if (state.view === 'empty') renderHome()
+    else if (state.lobbiesView) renderLobbies()
+    else if (state.examsView) renderExams()
+    else if (state.progressView) renderProgress()
+    renderList()
+  }))
+  // the sidebar's views (links with a hash follow by themselves; the home link and the formula sheet are buttons)
+  $('#side-nav').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-nav]')
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
+    if (a.dataset.nav === 'home') {
+      e.preventDefault()
+      goHome()
+    } else if (a.dataset.nav === 'formulas') {
+      toggleFormulas()
+      if (isPhone()) setSidebar(false)
+    } else if (isPhone() && location.hash === a.getAttribute('href')) setSidebar(false)
+  })
+  $('#sidebar').addEventListener('click', (e) => {
+    // a link in the sidebar to where you are already: the overlay still closes
+    const a = e.target.closest('a[href^="#"]')
+    if (a && isPhone() && location.hash === a.getAttribute('href')) setSidebar(false)
+  })
+  $('#side-scrim').onclick = () => setSidebar(false)
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return
+    if (!$('#signin-dialog').classList.contains('hidden')) return closeSignIn()
+    if (isPhone() && !document.body.classList.contains('sidebar-collapsed')) {
+      setSidebar(false)
+      $('#sidebar-toggle').focus()
+    }
+  })
+  // the phone tab bar
+  $('#tabbar').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-tb]')
+    if (!a) return
+    if (a.dataset.tb === 'tasks') return setSidebar(document.body.classList.contains('sidebar-collapsed'))
+    if (a.dataset.tb === 'home') {
+      e.preventDefault()
+      goHome()
+    }
+  })
+  window.matchMedia(PHONE_Q).addEventListener?.('change', (e) => {
+    // across the breakpoint: the overlay starts closed, the desktop column comes back as it was
+    let open = true
+    try {
+      open = localStorage.getItem('desq-sidebar') !== '0'
+    } catch {}
+    document.body.classList.toggle('sidebar-collapsed', e.matches || !open)
+    syncSidebarToggle()
+  })
+  // sign in: the header, the sidebar note, the grade's note, Settings
+  for (const id of ['#signin-top', '#signin-open', '#signin-settings']) $(id).onclick = () => openSignIn()
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-signin]')) openSignIn()
+  })
+  $('#signin-close').onclick = closeSignIn
+  $('#signin-later').onclick = closeSignIn
+  $('#signin-dialog').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeSignIn()
+  })
+  // the task: phone tabs, the ribbon
+  $('#phone-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ptab]')
+    if (b) setPhoneTab(b.dataset.ptab)
+  })
+  $('#phone-tabs').addEventListener('keydown', (e) => {
+    const order = ['answer', 'steps', 'grade']
+    const i = order.indexOf(document.body.dataset.ptab)
+    const j = e.key === 'ArrowRight' ? (i + 1) % 3 : e.key === 'ArrowLeft' ? (i + 2) % 3 : -1
+    if (j < 0) return
+    e.preventDefault()
+    setPhoneTab(order[j])
+    $(`#phone-tabs [data-ptab="${order[j]}"]`).focus()
+  })
+  $('#ribbon').addEventListener('mousedown', (e) => {
+    // the editor keeps its caret while a ribbon button is pressed
+    if (e.target.closest('[data-rb]')) e.preventDefault()
+  })
+  $('#ribbon').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-rb]')
+    if (b) ribbonAction(b.dataset.rb)
+  })
+  $('#copy-link').onclick = copyTaskLink
+  $('#save-image').onclick = saveAsImage
+  $('#rb-print').onclick = () => openPrint()
+  $('#rb-dup').onclick = () => duplicateTask()
+  badgeSize?.observe($('#answer-host'))
+  $('#task-details').addEventListener('toggle', (e) => {
+    try {
+      localStorage.setItem('desq-details', e.target.open ? '1' : '0')
+    } catch {}
+  })
+  // the head follows its fields
+  for (const id of ['max-points', 'source', 'subject']) $('#' + id).addEventListener('input', () => renderTaskHead())
+  $('#title').addEventListener('input', () => renderCrumb())
+  // the home: Start's buttons and ready tasks, Today's plan and map
+  $('#home-body').addEventListener('click', (e) => {
+    const el = e.target.closest('[data-home-act],[data-ready],[data-open-task],[data-try],[data-open-set],[data-open-lobby],[data-add-set]')
+    if (!el || e.metaKey || e.ctrlKey || e.shiftKey) return
+    e.preventDefault()
+    const d = el.dataset
+    if (d.homeAct === 'blank') return newTask()
+    if (d.homeAct === 'sample') {
+      const r = startUi.ready[0]
+      return r ? openPackTask(r.lobby.id, r.t.packRef) : newTask()
+    }
+    if (d.ready != null) {
+      const r = startUi.ready[Number(d.ready)]
+      if (!r) return
+      el.setAttribute('aria-busy', 'true')
+      return openPackTask(r.lobby.id, r.t.packRef).finally(() => el.removeAttribute('aria-busy'))
+    }
+    if (d.openTask) return openTask(d.openTask)
+    if (d.try) return tryAgain(d.try)
+    if (d.openSet) return openSetView(d.openSet)
+    if (d.openLobby) {
+      const [lid, tid] = d.openLobby.split('/')
+      return openLobby(lid, tid || null)
+    }
+    if (d.addSet) {
+      const [lid, tid, level, setNo] = d.addSet.split('|')
+      return addFromLobby(lid, { topic: tid, level, setNo: Number(setNo) || 1 })
+    }
+  })
+  // Review: all, low score, getting old
+  $('#review-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-rf]')
+    if (!b) return
+    state.reviewFilter = b.dataset.rf
+    document.querySelectorAll('#review-seg [data-rf]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+    renderReview()
+  })
+  bindPages()
+}
+
 function bind() {
+  bindShell()
   bindExam()
   bindPalette()
   bindTheme()
@@ -4999,7 +5897,7 @@ function bind() {
     $('.fs-help').textContent = 'Tap a formula to copy it, then paste it into an answer.'
   }
   $('#prompt-hint').textContent = `Paste or write the task statement. ${formulaKeyHint()}`
-  $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'), { restore: true })
+  $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
   $('#sort-open').onclick = () => openSort()
@@ -5028,7 +5926,7 @@ function bind() {
     const el = e.target.closest('[data-home],[data-lopen],[data-ladd],[data-ladd-topic]')
     if (!el) return
     e.preventDefault()
-    if (el.dataset.home != null) return closeTask()
+    if (el.dataset.home != null) return openLobbies()
     if (el.dataset.lopen) return openSetView(el.dataset.lopen)
     const opts = {}
     if (el.dataset.laddTopic) opts.topic = el.dataset.laddTopic
@@ -5041,7 +5939,7 @@ function bind() {
       if (!a) return
       e.preventDefault()
       const [lid, tid] = a.dataset.lobbyLink.split('/')
-      lid ? openLobby(lid, tid || null) : closeTask()
+      lid ? openLobby(lid, tid || null) : openLobbies()
     }
   }
   $('#new-set').onclick = newSet
@@ -5175,15 +6073,6 @@ function bind() {
       stepTask(next ? 1 : -1)
     }
   })
-  $('#spaces').onclick = async (e) => {
-    const b = e.target.closest('button[data-space]')
-    if (!b || b.dataset.space === state.space) return
-    await flushSave()
-    setSpace(b.dataset.space)
-    // leave a task from the other space so each space only shows its own work
-    if (state.current && spaceOf(state.current.subject) !== state.space) closeTask()
-    renderList()
-  }
   // moving a task to Physics (or back) moves it to that space
   $('#subject').addEventListener('change', () => {
     const sp = spaceOf($('#subject').value)
@@ -5283,6 +6172,10 @@ function bind() {
     })
   }
   $('#duplicate-task').onclick = () => duplicateTask()
+  // "More" on Progress stays open while you come and go
+  $('#progress-body').addEventListener('toggle', (e) => {
+    if (e.target.classList?.contains('pg-more')) progressUi.more = e.target.open
+  }, true)
   $('#progress-body').addEventListener('click', (e) => {
     const a = e.target.closest('a[data-task], a[data-set]')
     if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return
@@ -5322,6 +6215,29 @@ function bind() {
   })
 }
 
+// the labels and buttons that differ between a visitor (pages in this browser) and a notebook on the server
+function applyMember() {
+  const m = state.member
+  document.body.classList.remove('guest-boot', 'member', 'guest')
+  document.body.classList.add(m ? 'member' : 'guest')
+  $('#new-task-label').textContent = m ? 'New task' : 'New page'
+  $('#nav-home-label').textContent = m ? 'Today' : 'Start'
+  $('#tb-home-label').textContent = m ? 'Today' : 'Start'
+  $('#tb-tasks-label').textContent = m ? 'Tasks' : 'Pages'
+  $('#list-title').textContent = m ? 'Notebook' : 'In this browser'
+  $('#search').placeholder = m ? 'Filter tasks' : 'Filter pages'
+  $('#terms-link').classList.toggle('hidden', !TERMS_URL)
+  if (TERMS_URL) $('#terms-link').href = TERMS_URL
+  const who = String(state.config?.user || '')
+  const name = firstName()
+  $('#account-btn').textContent = (name || who || 'D').trim().charAt(0) || 'D'
+  $('#account-btn').title = who ? `${who}: account and settings` : 'Settings'
+  if (m && !who) $('#account-sub').textContent = 'This computer: the notebook is in the data folder'
+  try {
+    if (m && state.config?.user) localStorage.setItem('desq-was-signed-in', '1')
+  } catch {}
+}
+
 async function init() {
   bind()
   setSpace(initialSpace())
@@ -5338,6 +6254,10 @@ async function init() {
   state.signedIn = Boolean(state.config.user)
   // cloud version without a sign-in: the notebook lives in this browser
   store = cloud && !state.signedIn ? browserStore : remoteStore
+  // who is here: a visitor gets the math-editor software, a notebook on the server (signed in, or this computer's
+  // own Desq) gets the same shell plus the restrained game layer (Today, the map, milestones, exams)
+  state.member = store !== browserStore
+  applyMember()
   if (cloud && !state.signedIn) {
     showSignIn()
     let was = false
@@ -5356,8 +6276,9 @@ async function init() {
   if (state.config.user && state.config.user !== 'public') {
     $('#who').innerHTML =
       `<span title="Your tasks are only visible to you">${esc(state.config.user)}</span>` +
-      (['google', 'session'].includes(state.config.signedInWith) || state.config.logoutUrl ? ' · <a href="#" id="sign-out">Sign out</a>' : '')
+      (['google', 'session'].includes(state.config.signedInWith) || state.config.logoutUrl ? ' <a href="#" id="sign-out" class="btn small">Sign out</a>' : '')
     $('#who').classList.remove('hidden')
+    $('#account-sub').textContent = 'Signed in with Google: your notebook is only visible to you'
     $('#sign-out')?.addEventListener('click', (e) => {
       e.preventDefault()
       auth.signOut()
@@ -5371,8 +6292,10 @@ async function init() {
   $('#model-line').textContent = !state.config.hasApiKey
     ? 'Grading off: no API key in .env'
     : store === browserStore
-      ? `Grading with ${state.config.model} · ${state.config.freeGradesPerDay} free gradings a day`
+      ? `${state.config.freeGradesPerDay} free gradings a day · step checks are unlimited`
       : `Grading with ${state.config.model}`
+  state.view = 'empty'
+  renderNav()
   await loadTasks()
   await restoreUnsaved()
   followHash()
@@ -5385,12 +6308,16 @@ async function init() {
   }).catch(() => {})
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
-  initBrandMenu()
   healFormulaImages()
 }
 
+const PAGES = { lobbies: ['lobbies', () => openLobbies()], exams: ['exams', () => openExams()], connections: ['connect', () => openConnections()], settings: ['settings', () => openSettings()], about: ['about', () => openAbout()] }
 async function followHash() {
   const id = location.hash.slice(1)
+  if (PAGES[id]) {
+    if (state.view !== PAGES[id][0]) PAGES[id][1]()
+    return
+  }
   if (id === 'trash') {
     if (!state.trashView) openTrash()
     return
@@ -5421,7 +6348,7 @@ async function followHash() {
     if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
     if (state.current?.id !== id && known()) openTask(id)
-  } else if (state.current || state.setView || state.lobbyView || state.trashView || state.searchView || state.reviewView || state.progressView) closeTask()
+  } else if (state.view && state.view !== 'empty') closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)
@@ -5801,12 +6728,30 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
 // the official Google Drive logo, unchanged (only resized), before the sync line: Google's branding guidelines
 const GDRIVE_LOGO = '<img class="gdrive-logo" src="google-drive-logo.png" alt="" width="16" height="16" title="Google Drive" />'
+// the Drive state in short: the pill on Connections and the row in the sidebar
+function renderDriveState(text, kind) {
+  $('#drive-pill').className = `pill${kind ? ' ' + kind : ''}`
+  $('#drive-pill').textContent = text
+  $('#drive-mini').classList.remove('hidden')
+  const m = $('#drive-mini-state')
+  m.textContent = text.replace(/^Synced /, '')
+  m.className = `m${kind === 'ok' ? ' good' : kind === 'warn' ? ' bad' : ''}`
+}
 function renderDrive(msg) {
   const el = $('#drive')
   el.classList.remove('hidden')
   if (msg || drive.syncing) {
     el.innerHTML = `<div>${GDRIVE_LOGO}${esc(msg || 'Syncing…')}</div>`
+    renderDriveState('Syncing…', '')
     return
+  }
+  {
+    const s0 = drive.sync || {}
+    const trouble = drive.error || drive.needSignIn || (s0.problems || []).length || state.tasks.some((t) => t.driveConflict) || s0.serverError
+    if (!s0.folderId) renderDriveState('Not set up', '')
+    else if (s0.disconnected) renderDriveState('Disconnected', 'warn')
+    else if (trouble) renderDriveState('Needs a look', 'warn')
+    else renderDriveState(s0.lastSync ? `Synced ${timeShort(s0.lastSync)}` : 'Not synced yet', s0.lastSync ? 'ok' : '')
   }
   const s = drive.sync || {}
   const lines = []

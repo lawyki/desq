@@ -35,6 +35,7 @@ if (!SIGNED_OUT) {
 
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 const dialogs = []
 page.on('pageerror', (e) => errors.push(e.message))
@@ -69,11 +70,17 @@ if (SIGNED_OUT) {
 const rowTitles = () => page.locator('#review-list .rv-title').allTextContents()
 
 // 1. the queue
-ok('sidebar footer: "Review (3)"', (await page.locator('#review-link').textContent()) === 'Review (3)', await page.locator('#review-link').textContent())
+// each space keeps its own queue: Mathematics has two to review (the physics task is in Physics)
+ok('sidebar: Review shows 2 in Mathematics', (await page.locator('#review-count').textContent()) === '2', await page.locator('#review-count').textContent())
 await page.click('#review-link')
 await page.waitForSelector('#review-view:not(.hidden) .review-row')
 let titles = await rowTitles()
-ok('Review lists the tasks under 75% and the old one, lowest score first', titles.join(' | ') === 'Low scored cubic | Mid physics | Old good one', titles.join(' | '))
+ok('Review lists the tasks under 75% and the old one, lowest score first', titles.join(' | ') === 'Low scored cubic | Old good one', titles.join(' | '))
+await page.click('#spaces button[data-space="physics"]')
+await page.waitForTimeout(300)
+ok('Physics has its own queue', (await page.locator('.review-row .rv-title').allTextContents()).join(' | ') === 'Mid physics')
+await page.click('#spaces button[data-space="math"]')
+await page.waitForTimeout(300)
 const text = await page.locator('#review-list').textContent()
 ok('each row says why: "under 75%", "graded 20 days ago"', /33%/.test(text) && /under 75%/.test(text) && /graded 20 days ago/.test(text))
 ok('scored tasks count with their official score (4/12)', /4\/12/.test(await page.locator('.review-row').first().textContent()))
@@ -116,8 +123,8 @@ await page.waitForFunction(() => document.querySelector('#save-state').textConte
 await page.click('#grade-btn')
 await page.waitForFunction(() => /\d+\s*\/\s*12/.test(document.querySelector('#tab-grade').textContent) && !document.querySelector('#grade-btn').disabled, null, { timeout: 60000 })
 ok('a copy grades without the "Scored task" confirmation', !dialogs.some((d) => /Scored task/.test(d)))
-await page.waitForFunction(() => document.querySelector('#review-link').textContent === 'Review (2)', null, { timeout: 10000 }).catch(() => {})
-ok('graded at 75%: the task leaves the queue, "Review (2)"', (await page.locator('#review-link').textContent()) === 'Review (2)', await page.locator('#review-link').textContent())
+await page.waitForFunction(() => document.querySelector('#review-count').textContent === '1', null, { timeout: 10000 }).catch(() => {})
+ok('graded at 75%: the task leaves the queue, Review shows 1', (await page.locator('#review-count').textContent()) === '1', await page.locator('#review-count').textContent())
 ok('the original keeps its official score', (await page.locator(`#task-list li[data-id="2026-12-07-rv0001"]`).textContent()).includes('4'))
 
 // 5. Duplicate: a scored task gives a linked drill copy with its answer

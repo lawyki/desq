@@ -17,6 +17,12 @@
 </script>
 </head>
 <body>
+<header class="pub-top">
+  <a class="pub-brand" href="../" aria-label="Desq: open the app"><span class="logo" aria-hidden="true">∂</span><span class="wm">Desq<i>lab</i></span></a>
+  <span class="grow"></span>
+  <button type="button" class="ibtn" id="theme-btn" aria-label="Switch between light and dark"><svg class="ic i-moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z"/></svg><svg class="ic i-sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></svg></button>
+  <a class="btn primary small" href="../">Open Desq</a>
+</header>
 <header class="band top">
   <nav class="crumbs" aria-label="Breadcrumb"><a href="../">Desq</a><span aria-hidden="true">›</span><a href="../lobbies">Lobbies</a><span aria-hidden="true">›</span><span id="crumb-here" aria-current="page"></span></nav>
   <div class="head">
@@ -164,5 +170,6 @@ try {
   document.querySelector('main').classList.remove('loading')
 }
 </script>
+<script type="module" src="../public-theme.js"></script>
 </body>
 </html>

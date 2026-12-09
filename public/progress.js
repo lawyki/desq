@@ -29,6 +29,7 @@ export function progressDoc(task) {
       at: g.at || '',
       points: Number(g.result?.points) || 0,
       max: Number(g.result?.max_points) || Number(task.maxPoints) || 12,
+      ...(Number.isFinite(Number(g.result?.quality)) && g.result?.quality != null ? { quality: Math.max(0, Math.min(100, Number(g.result.quality))) } : {}),
       issues: (g.result?.issues || []).slice(0, 12).map((i) => ({ type: ISSUE_LABELS[i.type] ? i.type : 'other', severity: i.severity === 'major' ? 'major' : 'minor', text: String(i.explanation || '').slice(0, 240) })),
     })),
   }

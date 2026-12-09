@@ -77,15 +77,19 @@ if (SIGNED_OUT) {
 }
 
 await page.click('#progress-link')
+await page.waitForSelector('#progress-view:not(.hidden) .stats')
+// the detailed cards, the trend and every set are behind "More" since the redesign
+await page.evaluate(() => document.querySelector('#progress-view .pg-more')?.setAttribute('open', ''))
 await page.waitForSelector('#progress-view:not(.hidden) .pg-card')
 ok('the Progress link opens the page (#progress)', (await page.evaluate(() => location.hash)) === '#progress')
 const cards = Object.fromEntries(await page.locator('.pg-card').evaluateAll((els) => els.map((e) => [e.querySelector('.pg-label').textContent, e.textContent.replace(/\s+/g, ' ').trim()])))
-ok('Tasks done 4/6 (the exam not submitted yet does not count)', /4\/6/.test(cards['Tasks done']), cards['Tasks done'])
-ok('Average 56% (official 25% for the scored task, 75% and 67% latest for the others)', /56%/.test(cards['Average']), cards['Average'])
+// Progress follows the space: Mathematics here (the physics task counts in Physics)
+ok('Tasks done 3/5 (the exam not submitted yet does not count)', /3\/5/.test(cards['Tasks done']), cards['Tasks done'])
+ok('Average 50% (official 25% for the scored task, 75% latest for the drill)', /50%/.test(cards['Average']), cards['Average'])
 ok('Scored average 25%, from 1 official score', /25%/.test(cards['Scored average']) && /1 official score/.test(cards['Scored average']), cards['Scored average'])
-ok('Drill average 71%', /71%/.test(cards['Drill average']), cards['Drill average'])
+ok('Drill average 75%', /75%/.test(cards['Drill average']), cards['Drill average'])
 ok('Purple counted apart: 100%, 1/1 done', /100%/.test(cards['Purple'] || '') && /1\/1 done/.test(cards['Purple'] || ''), cards['Purple'])
-ok('trend: one bar per visible grading (6), described for screen readers', (await page.locator('.trend rect').count()) === 6 && /Trend of the last 6 gradings/.test(await page.locator('.trend svg').getAttribute('aria-label')))
+ok('trend: one bar per visible grading (5), described for screen readers', (await page.locator('.trend rect').count()) === 5 && /Trend of the last 5 gradings/.test(await page.locator('.trend svg').getAttribute('aria-label')))
 const courses = await page.locator('.pg-course .pg-head .pg-name').allTextContents()
 ok('by course: MAA06, MAT-1, Not in a set', courses.join(' | ') === 'MAA06 | MAT-1 | Not in a set', courses.join(' | '))
 ok('the exam not submitted yet: "scores hidden"', /exam not submitted: scores hidden/.test(await page.locator('.pg-sets li', { hasText: 'Mock exam' }).textContent()))
@@ -94,7 +98,7 @@ ok('the purple set row is purple', (await page.locator('.pg-sets li.purple', { h
 // issues
 if (MOCK === 'none') {
   const iss = await page.locator('#pg-issues').textContent()
-  ok('visitor: issues grouped by kind (Justification, Units)', /Justification/.test(iss) && /Units/.test(iss) && /kind of mistake/.test(iss), iss.slice(0, 160))
+  ok('visitor: issues grouped by kind (Justification; the physics Units issue is in Physics)', /Justification/.test(iss) && !/Units/.test(iss) && /kind of mistake/.test(iss), iss.slice(0, 160))
 } else {
   await page.waitForFunction(() => /grouped by topic by Claude/.test(document.querySelector('#pg-issues').textContent), null, { timeout: 15000 }).catch(() => {})
   const iss = await page.locator('#pg-issues').textContent()
@@ -122,6 +126,8 @@ await page.locator('#pg-issues a', { hasText: 'Drill A' }).first().click()
 await page.waitForFunction(() => document.querySelector('#title')?.value === 'Drill A' && !document.querySelector('#editor-view').classList.contains('hidden'))
 ok('a task named under an issue opens', true)
 await page.click('#progress-link')
+await page.waitForSelector('#progress-view:not(.hidden) .stats')
+await page.evaluate(() => document.querySelector('#progress-view .pg-more')?.setAttribute('open', ''))
 await page.waitForSelector('#progress-view:not(.hidden) .pg-sets')
 await page.locator('.pg-sets a', { hasText: 'MAA06 session' }).click()
 await page.waitForSelector('#set-view:not(.hidden)')
@@ -131,12 +137,18 @@ ok('a set opens from its row', (await page.locator('#set-title').inputValue()) =
 await page.keyboard.press('Control+k')
 await page.keyboard.type('progress')
 await page.keyboard.press('Enter')
+await page.waitForSelector('#progress-view:not(.hidden) .stats')
+// the detailed cards, the trend and every set are behind "More" since the redesign
+await page.evaluate(() => document.querySelector('#progress-view .pg-more')?.setAttribute('open', ''))
 await page.waitForSelector('#progress-view:not(.hidden) .pg-card')
 ok('palette: "Progress"', true)
 
 // phone
 await page.setViewportSize({ width: 390, height: 844 })
 await page.goto(APP + '/#progress', { waitUntil: 'networkidle' })
+await page.waitForSelector('#progress-view:not(.hidden) .stats')
+// the detailed cards, the trend and every set are behind "More" since the redesign
+await page.evaluate(() => document.querySelector('#progress-view .pg-more')?.setAttribute('open', ''))
 await page.waitForSelector('#progress-view:not(.hidden) .pg-card')
 const w = await page.evaluate(() => document.documentElement.scrollWidth)
 ok('phone: the progress page fits the screen', w <= 390, String(w))

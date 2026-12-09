@@ -610,8 +610,10 @@ app.post(
       writeSet(target)
     } else if (typeof body.setId === 'string') target = readSet(body.setId)
     const ids = []
+    const now = new Date().toISOString()
     for (const t of body.tasks || []) {
       if (!t || !/^[a-z0-9-]+$/i.test(t.id || '')) continue
+      t.importedAt = now
       if (t.promptHtmlFi && !t.promptFiSourceHash) {
         t.promptFiSourceHash = sha256(t.promptHtml || '')
         t.promptFiHash = sha256(t.promptHtmlFi)

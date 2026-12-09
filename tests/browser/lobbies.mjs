@@ -21,6 +21,7 @@ const ok = (n, c, x = '') => {
 
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {})
 const page = await browser.newPage({ viewport: { width: 1300, height: 900 } })
+await page.addInitScript(() => localStorage.setItem('desq-details', '1')) // the task's Details open, as these checks use its fields
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 const dialogs = []
@@ -59,9 +60,9 @@ await page.screenshot({ path: SHOTS + '/public-phone.png' })
 await page.setViewportSize({ width: 1300, height: 900 })
 
 // ---------------------------------------------------------------- 2. home and the lobby view
-await page.goto(APP + '/', { waitUntil: 'networkidle' })
+await page.goto(APP + '/#lobbies', { waitUntil: 'networkidle' })
 await page.waitForSelector('.lobby-card')
-ok('home is the lobby grid', (await page.locator('.lobby-card').count()) === catalog.length)
+ok('the Lobbies page is the lobby grid', (await page.locator('.lobby-card').count()) === catalog.length)
 const purple = catalog.filter((l) => l.kind === 'purple').length
 ok('purple lobbies carry the purple dot', (await page.locator('.lobby-card.purple .ldot.purple').count()) === purple)
 await page.click('.lobby-card[data-lobby="algebra-1"]')

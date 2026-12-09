@@ -87,7 +87,7 @@ await page.screenshot({ path: SHOTS + '/result.png', fullPage: true })
 await page.locator('.exam-cols a').first().click()
 await page.waitForSelector('#editor-view:not(.hidden)')
 await page.waitForSelector('#tab-grade .official-tag')
-ok('a task from the result opens with its official grading', (await page.locator('#tab-grade .official-tag').textContent()).includes('Official grading'))
+ok('a task from the result opens with its official grading', (await page.locator('#tab-grade .official-tag').textContent()).includes('Official score'))
 ok('after the exam the step check opens', !(await page.locator('#check-btn').isDisabled()))
 
 // ---- the time runs out: submitted by itself when the app opens
