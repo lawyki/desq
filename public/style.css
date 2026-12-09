@@ -1514,6 +1514,8 @@ html.cf-boot #course-filter.hidden { display: block !important; visibility: hidd
 }
 @media (max-width: 760px) and (hover: none), (max-width: 760px) and (pointer: coarse), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) { body .save-ind { left: 126px; } }
 @media (max-width: 359px) { #set-nav-pos { display: none; } }
+/* phones and tablets: the set total stays short, so the task titles keep their width (the sidebar gives the average) */
+@media (max-width: 1100px) { #set-total .tot-more { display: none; } }
 @media (min-width: 761px) and (max-width: 1100px) and (min-height: 501px), (min-width: 761px) and (max-width: 1100px) and (pointer: fine), (min-width: 761px) and (max-width: 1100px) and (min-width: 1001px) { .ltopic { scroll-margin-top: 44px; } }
 
 /* ================================================================ reduced motion: the last rule */

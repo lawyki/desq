@@ -1031,13 +1031,16 @@ function taskRow(t, set, deep = false) {
   const sc = !hide && t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
   const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : sc === '–' ? 'none' : ''
   const grading = gradingNow.has(t.id)
+  // the source is left out where the row above already says it (a lobby tree, a set of the same course)
+  const src = (t.source || '').trim()
+  const quietSrc = deep || (set && src && src === (set.course || '').trim())
   const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && !deep && 'purple-task', deep && 'deep']
     .filter(Boolean)
     .join(' ')
   return `<li data-id="${t.id}" ${set ? `data-in-set="${set.id}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
     <span class="t-title">${scored ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${t.partCount} parts</span>` : ''}</span>
     <span class="t-score ${grading ? 'grading' : cls}">${grading ? 'Grading…' : sc}</span>
-    <span class="t-meta">${deep ? '' : `${esc(t.source || t.subject)} · `}${fmtDate(t.updatedAt)}</span>
+    <span class="t-meta">${quietSrc ? '' : `${esc(t.source || t.subject)} · `}${fmtDate(t.updatedAt)}</span>
   </li>`
 }
 
@@ -1729,7 +1732,7 @@ function renderSetView() {
   const pct = st.max ? Math.round((100 * st.points) / st.max) : 0
   $('#set-total').innerHTML = st.tasks.length
     ? `<tr><td></td><td>Total</td><td class="num">${st.max}</td><td class="num">${hide ? '–' : st.points}</td>
-        <td>${hide ? 'Hidden until the exam is submitted' : `${pct}% of all points · ${st.graded.length}/${st.tasks.length} graded${st.avg != null ? `, avg ${st.avg}%` : ''}`}</td>
+        <td>${hide ? 'Hidden until the exam is submitted' : `${pct}%<span class="tot-more"> of all points</span> · ${st.graded.length}/${st.tasks.length} graded${st.avg != null ? `<span class="tot-more">, avg ${st.avg}%</span>` : ''}`}</td>
         <td class="bar-col"><div class="mini-bar"><div style="width:${hide ? 0 : pct}%"></div></div></td></tr>`
     : ''
   renderExamPanel(set)
@@ -2326,7 +2329,7 @@ function mountEditor(hostId, initialValue, onChange) {
 // the focus). Its height is published as --rte-tb-h, so the page can keep the line being edited below it; its
 // formula button gets an English name (the editor package speaks only Finnish and Swedish).
 const touchOnly = () => matchMedia('(hover: none) and (pointer: coarse)').matches
-const formulaKeyHint = () => (touchOnly() ? 'Formulas: tap Σ Formula in the bar above.' : 'Formulas: Ctrl+E')
+const formulaKeyHint = () => (touchOnly() ? 'Formulas: Σ Formula in the bar at the top.' : 'Formulas: Ctrl+E')
 const toolbarEl = () => [...document.querySelectorAll('.rich-text-editor-toolbar-root [data-testid="toolbar"]')].find((el) => el.getBoundingClientRect().height > 0)
 let toolbarH = 0
 function publishToolbar() {
@@ -2783,10 +2786,13 @@ const isPhone = () => window.matchMedia(PHONE_Q).matches
 let listFromY = null
 function setSidebar(open, { restore = false } = {}) {
   const was = !document.body.classList.contains('sidebar-collapsed')
-  if (open && !was && isPhone()) {
-    listFromY = window.scrollY
+  if (open && !was) {
     document.body.classList.remove('sidebar-collapsed')
-    window.scrollTo({ top: 0 })
+    // only a phone shows the list above the view; elsewhere the class has no look, but it must not get stuck
+    if (isPhone()) {
+      listFromY = window.scrollY
+      window.scrollTo({ top: 0 })
+    }
   } else if (!open && was) {
     document.body.classList.add('sidebar-collapsed')
     if (restore && listFromY != null) window.scrollTo({ top: listFromY })
@@ -4989,7 +4995,7 @@ function bind() {
   bindSaving()
   // touch screens have no Ctrl+E and no hover: the hints name the editor's formula button and taps instead
   if (touchOnly()) {
-    $('#answer-hint').textContent = 'Tap Σ Formula in the bar above to add a formula. Write one step per formula so each step can be checked.'
+    $('#answer-hint').textContent = 'To add a formula, tap Σ Formula in the bar that opens at the top. Write one step per formula so each step can be checked.'
     $('.fs-help').textContent = 'Tap a formula to copy it, then paste it into an answer.'
   }
   $('#prompt-hint').textContent = `Paste or write the task statement. ${formulaKeyHint()}`
