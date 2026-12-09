@@ -5030,6 +5030,8 @@ function bind() {
     await flushSave()
     const { id, title } = state.current
     await store.remove(id)
+    // leave the list at once, before the reload answers
+    state.tasks = state.tasks.filter((t) => t.id !== id)
     closeTask()
     loadTasks()
     driveChanged()
