@@ -72,9 +72,13 @@ ok('signed out: "Split into parts" makes a) and b), max points is their sum', (a
 ok('signed out: the tasks of an exam count as scored', (await page.locator('#grading-mode').inputValue()) === 'scored' && (await page.locator('#grading-mode').isDisabled()))
 // statements and answers written straight into the browser's notebook (the editor itself is tested locally)
 const f = (latex) => `<img src="/math.svg?latex=${encodeURIComponent(latex)}" alt="${latex}">`
+// written from a blank page on the same origin, so the open app cannot save its own copy over them afterwards
+await page.route(SITE + '/__seed', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>seed</title>' }))
+await page.goto(SITE + '/__seed')
 await page.evaluate(async ({ ids, a1, a2a, a2b }) => {
+  for (const k of Object.keys(localStorage)) if (k.startsWith('desq-unsaved')) localStorage.removeItem(k)
   const db = await new Promise((res, rej) => {
-    const r = indexedDB.open('desq', 2)
+    const r = indexedDB.open('desq', 3)
     r.onsuccess = () => res(r.result)
     r.onerror = () => rej(r.error)
   })
@@ -115,7 +119,7 @@ const res = await page.locator('#set-exam').innerText()
 ok('signed out: submitting grades both tasks and shows the result', res.includes('2 of 2 tasks graded'), res.split('\n').slice(0, 4).join(' / '))
 await page.screenshot({ path: SHOTS + '/parta-exam-result.png', fullPage: true })
 const stored = await page.evaluate(async (ids) => {
-  const db = await new Promise((res) => (indexedDB.open('desq', 2).onsuccess = (e) => res(e.target.result)))
+  const db = await new Promise((res) => (indexedDB.open('desq', 3).onsuccess = (e) => res(e.target.result)))
   return Promise.all(ids.map((id) => new Promise((res) => (db.transaction('tasks').objectStore('tasks').get(id).onsuccess = (e) => res(e.target.result)))))
 }, ids)
 const g1 = stored[0].gradings?.[0]
