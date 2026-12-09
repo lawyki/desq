@@ -670,6 +670,38 @@ function setSpace(space, { keepFilter = false } = {}) {
   if (formulasOpen()) renderFormulas()
 }
 
+// A formula image that fails to load (the renderer was restarting) quietly tries again until it comes back:
+// the same src is fetched in the background with growing pauses, then the image is pointed at it once more.
+function healFormulaImages() {
+  const waiting = new Map() // src -> images
+  const retry = async (src) => {
+    for (let wait = 1500; wait < 120000; wait = Math.round(wait * 1.8)) {
+      await new Promise((r) => setTimeout(r, wait))
+      const ok = await fetch(src, { cache: 'reload' }).then((r) => r.ok, () => false)
+      if (!ok) continue
+      for (const img of waiting.get(src) || []) {
+        if (img.getAttribute('src') !== src) continue
+        img.removeAttribute('src')
+        img.setAttribute('src', src)
+      }
+      break
+    }
+    waiting.delete(src)
+  }
+  document.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target
+      if (!(img instanceof HTMLImageElement) || !/math\.svg\?/.test(img.getAttribute('src') || '')) return
+      const src = img.getAttribute('src')
+      if (waiting.has(src)) return void waiting.get(src).add(img)
+      waiting.set(src, new Set([img]))
+      retry(src)
+    },
+    true,
+  )
+}
+
 // the start page (the lobbies home): the logo and name lead there
 function goHome() {
   closeTask()
@@ -5143,6 +5175,7 @@ async function init() {
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
   initBrandMenu()
+  healFormulaImages()
 }
 
 async function followHash() {

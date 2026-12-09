@@ -93,6 +93,15 @@ const compute = (env) =>
       }
     : getContainer(env.DESQ_COMPUTE, 'desq')
 
+// a stand-in formula image while the renderer is away: the LaTeX source, typeset plainly
+function latexFallbackSvg(latex) {
+  const text = String(latex).slice(0, 400)
+  const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const w = Math.max(16, Math.round(text.length * 8.4) + 8)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="24" viewBox="0 0 ${w} 24" role="img" aria-label="${esc}"><text x="4" y="17" font-family="'Times New Roman', Times, serif" font-style="italic" font-size="16" fill="#1f2328">${esc}</text></svg>`
+  return new Response(svg, { headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store', 'x-desq-formula': 'fallback' } })
+}
+
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
 
@@ -1354,9 +1363,19 @@ export default {
       const cache = request.method === 'GET' ? globalThis.caches?.default : null
       const hit = cache ? await cache.match(request).catch(() => null) : null
       if (hit) return hit
-      const res = await compute(env).fetch(request)
-      if (cache && res.ok && ctx?.waitUntil) ctx.waitUntil(cache.put(request, res.clone()).catch(() => {}))
-      return res
+      // the container restarts after each deploy and can be slow to wake: wait a few seconds at most, then answer
+      // with the formula's own text so the page never shows a broken image (not cached, so the real one follows)
+      let res = null
+      try {
+        res = await Promise.race([compute(env).fetch(request), new Promise((resolve) => setTimeout(() => resolve(null), 6000))])
+      } catch {
+        res = null
+      }
+      if (res && res.ok) {
+        if (cache && ctx?.waitUntil) ctx.waitUntil(cache.put(request, res.clone()).catch(() => {}))
+        return res
+      }
+      return latexFallbackSvg(url.searchParams.get('latex') || '')
     }
 
     if (path.startsWith('/api/public/')) {
