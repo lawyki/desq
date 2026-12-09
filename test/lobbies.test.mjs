@@ -190,3 +190,28 @@ test('progress: done/total with the missing pack tasks, average, scored average'
   assert.equal(p.avg, 50)
   assert.equal(L.progressText(p), '1/6 done · 50%')
 })
+
+test('sorting: statements match through layout, each pack task once, originals before copies', () => {
+  assert.equal(L.normStatement('Solve <img src="/math.svg?latex=x%5E2" alt="x^{2}">&nbsp;= 4.'), L.normStatement('<p>solve  <img alt="x^2" src="x"> = 4</p>'))
+  assert.notEqual(L.normStatement('Solve x = 4'), L.normStatement('Solve x = 5'))
+  const lobby = {
+    id: 'demo', kind: 'school', title: 'Demo', courses: ['MAA02'],
+    topics: [{ id: 'quad', title: 'Quadratics', sets: [
+      { level: '1', setNo: 1, tasks: [{ packRef: 'demo/quad/1-01-a', promptHtml: 'Solve the equation <img alt="x^2=4">.' }] },
+      { level: '2', setNo: 1, tasks: [{ packRef: 'demo/quad/2-01-b', promptHtml: 'Show that the equation has two roots.' }] },
+    ] }],
+  }
+  const sets = [{ id: 'S2', lobby: 'demo', topic: 'quad', level: '2', taskIds: [] }]
+  const tasks = [
+    { id: 'copy', copyOf: 'orig', promptHtml: '<p>Solve the equation <img alt="x^{2}=4"></p>' },
+    { id: 'orig', promptHtml: 'Solve the  equation <img alt="x^2 = 4">' },
+    { id: 'two', promptHtml: 'Show that the equation has two roots' },
+    { id: 'mine', promptHtml: 'Something of my own entirely' },
+    { id: 'done', packRef: 'demo/quad/9-01-z', promptHtml: 'Solve <img alt="x^2=4">' },
+  ]
+  const { moves, unmatched } = L.sortPlan(tasks, [lobby], sets)
+  assert.deepEqual(moves.map((m) => [m.task.id, m.packRef]), [['orig', 'demo/quad/1-01-a'], ['two', 'demo/quad/2-01-b']])
+  assert.equal(moves[0].set, null, 'level I set does not exist yet')
+  assert.equal(moves[1].set.id, 'S2', 'level II set is found by its key')
+  assert.deepEqual(unmatched.map((t) => t.id).sort(), ['copy', 'mine'], 'the copy finds its pack task taken')
+})

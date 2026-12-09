@@ -376,7 +376,7 @@ app.get('/api/tasks/:id', (req, res) => {
   }
 })
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts', 'gradingMode']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts', 'gradingMode', 'packRef']
 const sha256 = (s) => crypto.createHash('sha256').update(String(s || ''), 'utf8').digest('hex')
 app.put('/api/tasks/:id', async (req, res) => {
   try {

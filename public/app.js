@@ -357,7 +357,7 @@ function taskSummary(t) {
   }
 }
 
-const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts']
+const EDITABLE = ['title', 'subject', 'source', 'maxPoints', 'promptHtml', 'promptHtmlFi', 'guidelines', 'answerHtml', 'answerText', 'parts', 'packRef']
 const randomHex = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('')
 
 const browserStore = {
@@ -1009,6 +1009,7 @@ async function renderHome() {
     </a>`
   }).join('')
   grid.removeAttribute('aria-busy')
+  renderSortOffer()
 }
 
 async function openLobby(id, topic = null) {
@@ -1185,6 +1186,118 @@ async function addFromLobby(id, opts = {}, { ask = true } = {}) {
   if (state.lobbyView === id) renderLobbyView()
   else if (opts.topic && firstSet) openSetView(firstSet.id)
   else openLobby(id, opts.topic || null)
+}
+
+// ---------------------------------------------------------------- sort my tasks into lobbies
+// Tasks made before the lobbies (or by hand) whose English statement matches a pack task get that task's packRef
+// and move into its level set; answers, gradings and official scores stay with the task. A preview comes first,
+// and Undo puts every task back in its old set and moves the sets made for it to the Trash.
+const sortUi = { plan: null }
+async function openSort() {
+  const dlg = $('#sort-dialog')
+  const body = $('#sort-body')
+  const go = $('#sort-go')
+  go.disabled = true
+  go.textContent = 'Move'
+  body.innerHTML = '<p class="muted">Comparing your tasks with every lobby…</p>'
+  dlg.classList.remove('hidden')
+  let plan
+  try {
+    await flushSave()
+    const list = await loadCatalog()
+    const lobbies = await Promise.all(list.map((l) => loadLobby(l.id)))
+    const ids = state.tasks.filter((t) => !t.packRef).map((t) => t.id)
+    const full = []
+    for (let i = 0; i < ids.length; i += 8) full.push(...(await Promise.all(ids.slice(i, i + 8).map((id) => store.get(id)))).filter(Boolean))
+    plan = Lobbies.sortPlan(full, lobbies, state.sets)
+  } catch (e) {
+    body.innerHTML = `<div class="error-box">Could not compare: ${esc(e.message)}</div>`
+    return
+  }
+  sortUi.plan = plan
+  if (!plan.moves.length) {
+    body.innerHTML = `<p>None of your tasks matches a lobby task, so nothing moves.</p><p class="muted">A task matches when its English statement is the same as a lobby task's (layout and spacing aside).</p>`
+    return
+  }
+  const groups = new Map()
+  for (const mv of plan.moves) {
+    if (!groups.has(mv.key)) groups.set(mv.key, [])
+    groups.get(mv.key).push(mv)
+  }
+  const rows = [...groups.values()]
+    .map((g) => {
+      const { lobby, topic, ps, set } = g[0]
+      return `<li><div class="sort-to">${ldot(ps.level)}${esc(lobby.title)} › ${esc(topic.title)} › ${esc(Lobbies.levelShort(ps.level))}${set ? '' : ' <span class="muted small">(new set)</span>'}</div>
+        <ul>${g.map((mv) => `<li>${esc(mv.task.title || 'Untitled task')}${mv.task.setId && setOf(mv.task) ? ` <span class="muted small">from “${esc(setOf(mv.task).title || 'Untitled set')}”</span>` : ''}</li>`).join('')}</ul></li>`
+    })
+    .join('')
+  body.innerHTML = `<p>${plural(plan.moves.length, 'task matches a lobby task', 'tasks match lobby tasks')} and will move into ${plural(groups.size, 'level set', 'level sets')}. Answers, gradings and official scores stay with each task.</p>
+    <ul class="sort-list">${rows}</ul>
+    <p class="muted small">${plan.unmatched.length ? `${plural(plan.unmatched.length, 'task matches', 'tasks match')} nothing and ${plan.unmatched.length === 1 ? 'stays' : 'stay'} where ${plan.unmatched.length === 1 ? 'it is' : 'they are'}, under Other sets. ` : ''}You can undo the move right after.</p>`
+  go.textContent = `Move ${plural(plan.moves.length, 'task', 'tasks')}`
+  go.disabled = false
+  go.focus()
+}
+const closeSort = () => {
+  $('#sort-dialog').classList.add('hidden')
+  sortUi.plan = null
+}
+async function runSort() {
+  const plan = sortUi.plan
+  if (!plan?.moves.length) return
+  $('#sort-go').disabled = true
+  $('#sort-go').textContent = 'Moving…'
+  const snap = membershipSnapshot()
+  const made = []
+  const linked = []
+  let moved = 0
+  try {
+    const groups = new Map()
+    for (const mv of plan.moves) {
+      if (!groups.has(mv.key)) groups.set(mv.key, [])
+      groups.get(mv.key).push(mv)
+    }
+    for (const g of groups.values()) {
+      const { lobby, topic, ps } = g[0]
+      let set = Lobbies.findNotebookSet(state.sets, g[0].key)
+      if (!set) {
+        set = await store.createSet(Lobbies.setFields(lobby, topic, ps))
+        made.push(set.id)
+      }
+      for (const mv of g) {
+        await store.update(mv.task.id, { packRef: mv.packRef })
+        linked.push(mv.task.id)
+      }
+      await store.setTasks(set.id, { add: g.map((mv) => mv.task.id) })
+      moved += g.length
+      await loadTasks()
+      const fresh = state.sets.find((s) => s.id === set.id)
+      if (fresh) {
+        const order = Lobbies.mergedOrder(fresh.taskIds || [], (tid) => rowOf(tid)?.packRef, ps.tasks.map((t) => t.packRef))
+        if (JSON.stringify(order) !== JSON.stringify(fresh.taskIds)) await store.setTasks(set.id, { order })
+      }
+    }
+  } catch (e) {
+    toast(`Stopped after ${plural(moved, 'task', 'tasks')}: ${e.message}`)
+  }
+  closeSort()
+  await loadTasks()
+  driveChanged()
+  const undo = async () => {
+    await restoreMembership(snap)
+    for (const id of linked) await store.update(id, { packRef: null })
+    for (const id of made) await store.removeSet(id) // to the Trash; their tasks are back in their old sets
+    await loadTasks()
+    driveChanged()
+    renderHome()
+  }
+  toast(`Moved ${plural(moved, 'task', 'tasks')} into lobby sets.`, undo)
+}
+// on the start screen: how many tasks are outside the lobbies (only when some are)
+function renderSortOffer() {
+  const n = state.tasks.filter((t) => !t.packRef && spaceOf(t.subject) === 'math').length
+  $('#sort-offer').classList.toggle('hidden', !n)
+  if (n) $('#sort-offer-text').textContent = `${plural(n, 'task', 'tasks')} of yours ${n === 1 ? 'is' : 'are'} not in a lobby yet.`
 }
 
 // desq.lwyki.com/?lobby=<id>[&topic=<id>] (the public pages' buttons) offers to add it once the notebook has loaded;
@@ -3628,7 +3741,18 @@ function daysAgo(days) {
   return d < 1 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`
 }
 function renderReview() {
-  const items = reviewItems()
+  // the lobby filter: only when some tasks are in lobby sets
+  const lobbyIds = [...new Set(state.sets.filter((s) => Lobbies.setKey(s)).map((s) => s.lobby))]
+  $('#review-filter-wrap').classList.toggle('hidden', !lobbyIds.length)
+  if (state.reviewLobby && state.reviewLobby !== 'none' && !lobbyIds.includes(state.reviewLobby)) state.reviewLobby = ''
+  $('#review-lobby').innerHTML = [['', 'All tasks'], ...lobbyIds.map((id) => [id, lobbyTitle(id)]), ['none', 'Not in a lobby']]
+    .map(([v, l]) => `<option value="${esc(v)}"${v === (state.reviewLobby || '') ? ' selected' : ''}>${esc(l)}</option>`).join('')
+  const want = state.reviewLobby || ''
+  const items = reviewItems().filter(({ task }) => {
+    if (!want) return true
+    const lob = Lobbies.setKey(setOf(task)) ? setOf(task).lobby : null
+    return want === 'none' ? !lob : lob === want
+  })
   $('#review-list').innerHTML = items.length
     ? items
         .map(({ task: t, started, pct, days, low, old, attempts }) => {
@@ -3647,7 +3771,9 @@ function renderReview() {
             }</div></li>`
         })
         .join('')
-    : '<li class="empty-note"><p>Nothing to review right now.</p><p class="muted">A task comes here when its last grade is under 75%, or when it was graded more than 14 days ago.</p></li>'
+    : state.reviewLobby
+      ? '<li class="empty-note"><p>Nothing to review here right now.</p><p class="muted">Choose All tasks to see the whole queue.</p></li>'
+      : '<li class="empty-note"><p>Nothing to review right now.</p><p class="muted">A task comes here when its last grade is under 75%, or when it was graded more than 14 days ago.</p></li>'
 }
 // the task's statement in a new drill task (copyOf the first one), with an empty answer, outside any set
 async function tryAgain(id) {
@@ -3787,10 +3913,31 @@ async function renderProgress() {
           .join('')}</ul>` : ''}</div>`,
     )
     .join('')
+  // lobby › topic › level sets, in the catalog's order
+  const lRank = (id) => ((i) => (i < 0 ? 1e3 : i))((catalog || []).findIndex((l) => l.id === id))
+  const tRank = (lid, tid) => ((i) => (i < 0 ? 1e3 : i))(catalog?.find((l) => l.id === lid)?.topics.findIndex((t) => t.id === tid) ?? -1)
+  const lobbies = [...m.lobbies]
+    .sort((a, b) => lRank(a.lobby) - lRank(b.lobby) || a.lobby.localeCompare(b.lobby))
+    .map(
+      (l) => `<div class="pg-course pg-lobby"><div class="pg-row pg-head"><a href="#lobby=${esc(l.lobby)}" class="pg-name">${esc(lobbyTitle(l.lobby))}</a>${statLine(l)}${miniSpark(l.trend)}</div>
+        ${[...l.topics]
+          .sort((a, b) => tRank(l.lobby, a.topic) - tRank(l.lobby, b.topic))
+          .map(
+            (tp) => `<div class="pg-topic"><div class="pg-row"><a href="#lobby=${esc(l.lobby)}/${esc(tp.topic)}" class="pg-name">${esc(topicTitle(l.lobby, tp.topic))}</a>${statLine(tp)}${miniSpark(tp.trend)}</div>
+              <ul class="pg-sets">${tp.sets
+                .map((s) => `<li class="pg-row"><a href="#set=${esc(s.id)}" data-set="${esc(s.id)}" class="pg-name">${ldot(s.level)}${esc(Lobbies.levelShort(s.level))}${s.setNo > 1 ? ` · set ${s.setNo}` : ''}</a>${
+                  s.hidden ? '<span class="muted small">exam not submitted: scores hidden</span>' : statLine(s) + miniSpark(s.trend)
+                }</li>`)
+                .join('')}</ul></div>`,
+          )
+          .join('')}</div>`,
+    )
+    .join('')
   host.innerHTML = `<section class="pg-cards">${cards}</section>
     <section><h2 class="pg-h">Trend</h2>${trendSvg(o.trend)}</section>
     <section><h2 class="pg-h">Most frequent issues</h2><div id="pg-issues">${issuesByType(m)}</div></section>
-    <section><h2 class="pg-h">By course and set</h2>${groups}</section>`
+    ${lobbies ? `<section><h2 class="pg-h">By lobby, topic and level</h2>${lobbies}</section>` : ''}
+    ${groups ? `<section><h2 class="pg-h">${lobbies ? 'Other sets, by course' : 'By course and set'}</h2>${groups}</section>` : ''}`
   if (m.issues.length && store.progressTopics && state.config?.canGroupTopics) loadTopics(m, token)
 }
 const taskLinks = (ids) =>
@@ -4372,6 +4519,7 @@ function paletteCommands() {
   if (viewSet) act(`New task in “${viewSet.title || 'Untitled set'}”`, () => newTask({ setId: viewSet.id }), { words: 'add create set' })
   act('New set', () => newSet(), { words: 'add create group sheet exam' })
   act('Lobbies', () => closeTask(), { words: 'home lobby areas packs catalog' })
+  if (state.tasks.some((t) => !t.packRef)) act('Sort my tasks into lobbies', () => openSort(), { words: 'sort match move lobby topic level organise' })
   if (state.lobbyView) act('Add or update this lobby', () => addFromLobby(state.lobbyView), { words: 'add update pack lobby tasks' })
   for (const l of catalog || []) {
     cmds.push({ group: 'Lobbies', label: l.title, hint: l.courses.join(' · '), run: () => openLobby(l.id), words: `lobby ${l.courses.join(' ')} ${l.id}` })
@@ -4511,6 +4659,15 @@ function bind() {
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
+  $('#sort-open').onclick = () => openSort()
+  $('#sort-go').onclick = () => runSort()
+  $('#sort-cancel').onclick = closeSort
+  $('#sort-close').onclick = closeSort
+  $('#sort-dialog').addEventListener('keydown', (e) => e.key === 'Escape' && closeSort())
+  $('#review-lobby').onchange = (e) => {
+    state.reviewLobby = e.target.value
+    renderReview()
+  }
   $('#lobby-grid').onclick = (e) => {
     const a = e.target.closest('[data-lobby]')
     if (!a || e.metaKey || e.ctrlKey) return

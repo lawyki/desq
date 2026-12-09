@@ -145,3 +145,50 @@ export function lobbyProgress(lobby, sets, tasksOf, haveRefs) {
 }
 export const progressText = (p, { scored = false } = {}) =>
   [`${p.done}/${p.total} done`, p.avg != null ? `${p.avg}%` : '', scored && p.scoredAvg != null ? `scored ${p.scoredAvg}%` : ''].filter(Boolean).join(' · ')
+
+// ---------------------------------------------------------------- sorting existing tasks into lobbies (part 2)
+// A task's English statement, normalised for matching: formulas by their LaTeX (the img alt), no tags, entities,
+// spaces, braces or trailing punctuation, lower case. Two statements that differ only in layout match.
+export function normStatement(html) {
+  return String(html || '')
+    .replace(/<img\b[^>]*\balt="([^"]*)"[^>]*>/gi, ' $1 ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\\left|\\right|\\displaystyle/g, '')
+    .toLowerCase()
+    .replace(/[\s{}]+/g, '')
+    .replace(/[.,;:!?]+$/, '')
+}
+// tasks: full tasks of the notebook (id, promptHtml, packRef, copyOf); lobbies: the lobby data (lobby-data/<id>.json);
+// sets: the notebook's sets. Each task without a packRef whose statement matches a pack task nobody has yet moves to
+// that task's level set (made if missing); originals before copies, each pack task at most once.
+export function sortPlan(tasks, lobbies, sets) {
+  const index = new Map()
+  for (const lobby of lobbies) {
+    for (const tp of lobby.topics || []) {
+      for (const ps of tp.sets || []) {
+        for (const t of ps.tasks || []) {
+          const k = normStatement(t.promptHtml)
+          if (k.length < 12) continue
+          if (!index.has(k)) index.set(k, [])
+          index.get(k).push({ lobby, tp, ps, t })
+        }
+      }
+    }
+  }
+  const taken = new Set(tasks.map((t) => t.packRef).filter(Boolean))
+  const moves = []
+  const unmatched = []
+  const todo = tasks.filter((t) => !t.packRef).sort((a, b) => Boolean(a.copyOf) - Boolean(b.copyOf))
+  for (const task of todo) {
+    const hit = (index.get(normStatement(task.promptHtml)) || []).find((h) => !taken.has(h.t.packRef))
+    if (!hit) {
+      unmatched.push(task)
+      continue
+    }
+    taken.add(hit.t.packRef)
+    const key = packSetKey(hit.lobby.id, hit.tp.id, hit.ps)
+    moves.push({ task, lobby: hit.lobby, topic: hit.tp, ps: hit.ps, packRef: hit.t.packRef, key, set: findNotebookSet(sets, key) })
+  }
+  return { moves, unmatched }
+}

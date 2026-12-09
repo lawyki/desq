@@ -870,3 +870,15 @@ body.palette-open { overflow: hidden; }
 .set-nav-crumbs a:hover { color: var(--ink); text-decoration: underline; }
 #set-nav-title .ldot { margin-right: 4px; }
 .home-head .nw { white-space: nowrap; }
+.review-filter { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-md); color: var(--muted); }
+.review-filter select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 6px; padding: 4px 8px; }
+.pg-topic .pg-row:first-child { border-top: 1px solid var(--line); padding-left: 20px; }
+.pg-topic .pg-sets .pg-row { padding-left: 36px; }
+.pg-lobby .pg-sets a .ldot { margin-right: 4px; }
+.sort-offer { font-size: var(--fs-md); color: var(--muted); margin: 4px 0 0; }
+.sort-card { width: min(640px, 100%); }
+.sort-body { overflow-y: auto; min-height: 80px; margin: 8px 0 12px; font-size: var(--fs-md); }
+.sort-list { list-style: none; margin: 8px 0; padding: 0; }
+.sort-list > li { border-top: 1px solid var(--line); padding: 8px 0; }
+.sort-list .sort-to { font-weight: 600; }
+.sort-list ul { margin: 4px 0 0; padding-left: 22px; color: var(--ink); }

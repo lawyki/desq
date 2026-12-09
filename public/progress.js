@@ -6,6 +6,8 @@
 // "Scored average" counts official scores only; "Drill average" the latest gradings of the other tasks. Tasks of
 // purple (university-level) sets are counted apart ("Purple"). An exam that is not submitted yet shows nothing.
 
+import { levelRank } from './lobbies.js'
+
 const ISSUE_LABELS = {
   calculation: 'Calculation', reasoning: 'Reasoning', justification: 'Justification', notation: 'Notation',
   units: 'Units', missing_step: 'Missing steps', final_answer: 'Final answer', other: 'Other',
@@ -65,10 +67,35 @@ export function progressModel(docs, sets) {
       trend,
     }
   }
+  // lobby sets: lobby › topic › level set (titles come from the catalog, in the app); the rest by course
+  const inLobby = (set) => Boolean(set?.lobby && set.topic && set.level)
+  const setRows = new Map()
+  const lobbyMap = new Map()
+  for (const r of rows) {
+    if (!inLobby(r.set)) continue
+    if (!setRows.has(r.set.id)) setRows.set(r.set.id, [])
+    setRows.get(r.set.id).push(r)
+    if (!lobbyMap.has(r.set.lobby)) lobbyMap.set(r.set.lobby, new Map())
+    const topics = lobbyMap.get(r.set.lobby)
+    if (!topics.has(r.set.topic)) topics.set(r.set.topic, [])
+    topics.get(r.set.topic).push(r)
+  }
+  const setStat = (id) => ({ id, title: setById.get(id).title || 'Untitled set', tier: setById.get(id).tier || '', mode: setById.get(id).mode || 'practice', hidden: hidden(setById.get(id)), ...stats(setRows.get(id)) })
+  const lobbies = [...lobbyMap.entries()].map(([lobby, topics]) => ({
+    lobby,
+    ...stats([...topics.values()].flat()),
+    topics: [...topics.entries()].map(([topic, list]) => ({
+      topic,
+      ...stats(list),
+      sets: [...new Set(list.map((r) => r.set.id))]
+        .map((id) => ({ ...setStat(id), level: setById.get(id).level, setNo: setById.get(id).setNo || 1 }))
+        .sort((a, b) => levelRank(a.level) - levelRank(b.level) || a.setNo - b.setNo),
+    })),
+  }))
   // courses: the course of a task is the course of its set
   const courses = new Map()
-  const setRows = new Map()
   for (const r of rows) {
+    if (inLobby(r.set)) continue
     const course = r.set ? (r.set.course || '').trim() || 'No course' : 'Not in a set'
     if (!courses.has(course)) courses.set(course, [])
     courses.get(course).push(r)
@@ -82,7 +109,7 @@ export function progressModel(docs, sets) {
       course,
       ...stats(list),
       sets: [...new Set(list.filter((r) => r.set).map((r) => r.set.id))]
-        .map((id) => ({ id, title: setById.get(id).title || 'Untitled set', tier: setById.get(id).tier || '', mode: setById.get(id).mode || 'practice', hidden: hidden(setById.get(id)), ...stats(setRows.get(id)) }))
+        .map(setStat)
         .sort((a, b) => a.title.localeCompare(b.title)),
     }))
     .sort((a, b) => (a.course === 'Not in a set') - (b.course === 'Not in a set') || (a.course === 'No course') - (b.course === 'No course') || a.course.localeCompare(b.course))
@@ -101,7 +128,7 @@ export function progressModel(docs, sets) {
   const byType = Object.values(kinds)
     .map((k) => ({ ...k, tasks: [...k.tasks] }))
     .sort((a, b) => 2 * b.major + b.minor - (2 * a.major + a.minor))
-  return { overall: stats(rows), groups, issues, byType }
+  return { overall: stats(rows), lobbies, groups, issues, byType }
 }
 
 // the comments for the one Claude call that groups them by topic: numbered, short, at most 80

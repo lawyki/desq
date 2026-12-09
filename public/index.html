@@ -63,6 +63,7 @@
           <p class="muted">Whole areas of mathematics, each split into narrow topics. Every topic has sets that get harder: <span class="nw"><span class="ldot l-1"></span>I at book level</span>, <span class="nw"><span class="ldot l-2"></span>II at matriculation B level (scored)</span>, <span class="nw"><span class="ldot l-pink"></span>III beyond the book</span>, and <span class="nw"><span class="ldot l-m"></span>mechanical drills</span>.</p>
         </header>
         <div class="lobby-grid" id="lobby-grid" aria-busy="true"></div>
+        <p class="sort-offer hidden" id="sort-offer"><span id="sort-offer-text"></span> <button type="button" class="link-btn" id="sort-open">Sort my tasks into lobbies</button></p>
         <div class="empty-actions home-actions">
           <button class="btn primary" id="new-task-2">Start a task</button>
           <a class="btn" href="lobbies" target="_blank" rel="noopener">The public lobby pages</a>
@@ -121,6 +122,7 @@
           <h1>Review</h1>
           <p class="muted">Tasks to practise again: the last grade was under 75%, or it is more than 14 days old. Lowest score first, then the oldest. “Try again” opens a fresh copy with an empty answer; the earlier attempts stay under History.</p>
         </header>
+        <label class="review-filter hidden" id="review-filter-wrap">Lobby <select id="review-lobby"></select></label>
         <ol id="review-list" class="review-list" aria-label="Tasks to review"></ol>
       </div>
 
@@ -264,6 +266,13 @@
       <ul class="drive-list" id="drive-list"></ul>
       <div class="drive-status" id="drive-status"></div>
       <div class="drive-pick hidden" id="drive-pick"><button class="btn primary" id="drive-pick-here">Make the Desq folder here</button></div>
+    </div>
+  </div>
+  <div class="modal hidden" id="sort-dialog" role="dialog" aria-modal="true" aria-labelledby="sort-title">
+    <div class="modal-card sort-card">
+      <div class="modal-head"><h2 id="sort-title">Sort my tasks into lobbies</h2><button type="button" class="btn ghost" id="sort-close" aria-label="Close">✕</button></div>
+      <div id="sort-body" class="sort-body"></div>
+      <div class="modal-foot"><button type="button" class="btn" id="sort-cancel">Cancel</button><button type="button" class="btn primary" id="sort-go" disabled>Move</button></div>
     </div>
   </div>
   <div class="modal hidden" id="print-dialog" role="dialog" aria-modal="true" aria-labelledby="print-title">

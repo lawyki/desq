@@ -245,6 +245,11 @@ export function applyTaskEdit(task, body, editable) {
       if (parts) task.parts = parts
       else delete task.parts
     } else if (k === 'gradingMode') task.gradingMode = modeChange(task, body.gradingMode).mode
+    // "Sort my tasks into lobbies" links a task to its pack task; null unlinks it
+    else if (k === 'packRef') {
+      if (typeof body.packRef === 'string' && PACKREF_RE.test(body.packRef)) task.packRef = body.packRef
+      else if (body.packRef == null || body.packRef === '') delete task.packRef
+    }
     else task[k] = body[k]
   }
   if (task.parts?.length) task.maxPoints = partsTotal(task.parts)
