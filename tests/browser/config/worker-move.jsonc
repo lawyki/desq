@@ -1,0 +1,20 @@
+// The move to a new address (tests/browser/move.mjs): signed out, with 127.0.0.1:8787 as the old address and
+// localhost:8787 as the new one (two origins, so two IndexedDBs, like desq.lwyki.com and desqlab.com).
+// Test values only: none of these is a real secret.
+{
+  "name": "desq-localtest-move",
+  "main": "../../../cloud/worker.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "../../../.cloud-assets", "binding": "ASSETS", "run_worker_first": true },
+  "r2_buckets": [{ "binding": "DATA", "bucket_name": "desq-data-local" }],
+  "vars": {
+    "OWNER_EMAIL": "owner@example.test",
+    "GOOGLE_CLIENT_ID": "local-test-client",
+    "DEV_COMPUTE_URL": "http://127.0.0.1:5590",
+    "DEV_ANTHROPIC_URL": "http://127.0.0.1:5591",
+    "DESQ_ORIGIN": "http://localhost:8787",
+    "DESQ_OLD_HOSTS": "127.0.0.1:8787",
+    "DESQ_MOVED": "1"
+  }
+}

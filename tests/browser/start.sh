@@ -8,6 +8,7 @@
 #   tests/browser/start.sh lean        the Worker with Lean, signed in (the real Lean checker, see below)
 #   tests/browser/start.sh lean-out    the same, signed out
 #   tests/browser/start.sh signin      the Worker with real Google sign-in checks (the suite starts the Google mock)
+#   tests/browser/start.sh move        the Worker, signed out, with the move on: 127.0.0.1:8787 is the old address
 #   tests/browser/start.sh local       the local server (server/index.js) on :5594, mock grader
 #   tests/browser/start.sh local-lean  the local server on :5594 with the Claude mock and the Lean checker
 #   tests/browser/start.sh stop        stops what this script started
@@ -60,9 +61,10 @@ case "$MODE" in
   lean) CFG=worker-lean ;;
   lean-out) CFG=worker-lean-out ;;
   signin) CFG=worker-signin ;;
+  move) CFG=worker-move ;;
   local | local-lean | stop) CFG= ;;
   *)
-    sed -n '4,13p' "$0"
+    sed -n '4,14p' "$0"
     exit 2
     ;;
 esac

@@ -102,6 +102,57 @@ function latexFallbackSvg(latex) {
   return new Response(svg, { headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store', 'x-desq-formula': 'fallback' } })
 }
 
+// ---------------------------------------------------------------- the move to desqlab.com
+// Desq lives at desqlab.com (www.desqlab.com sends there). desq.lwyki.com, the old address, keeps answering for good:
+// its pages send people on with a 301, after a notebook kept only in that browser (IndexedDB is per address) has been
+// handed over (public/moved.html -> /api/handoff -> public/handoff.html). Its /api, images and scripts keep working,
+// so open tabs keep saving and the owner's Apps Script backup keeps reading /api/export. MOVE_LIVE turns the
+// redirects on; until then both addresses serve Desq. Tests set the addresses through env.
+const MOVE_LIVE = false
+function moveConfig(env) {
+  const origin = env.DESQ_ORIGIN || 'https://desqlab.com'
+  const host = new URL(origin).host
+  const old = String(env.DESQ_OLD_HOSTS ?? 'desq.lwyki.com').split(',').map((h) => h.trim()).filter(Boolean)
+  return { origin, host, www: 'www.' + host, old, live: env.DESQ_MOVED != null ? env.DESQ_MOVED === '1' : MOVE_LIVE }
+}
+const HANDOFF_MAX = 50 * 1024 * 1024
+const handoffKey = (token) => `moves/${token}.json`
+const newToken = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+async function handoffRoute(path, request, env, mv, onOld) {
+  if (path === '/api/handoff') {
+    // only the old address hands notebooks over
+    if (request.method !== 'POST' || !onOld) return json({ error: 'not found' }, 404)
+    if (Number(request.headers.get('content-length') || 0) > HANDOFF_MAX) return json({ error: 'The notebook is too large to move this way: download it instead.' }, 413)
+    const text = await request.text()
+    if (text.length > HANDOFF_MAX) return json({ error: 'The notebook is too large to move this way: download it instead.' }, 413)
+    let b = null
+    try {
+      b = JSON.parse(text)
+    } catch {}
+    if (!b || typeof b !== 'object' || !b.stores || typeof b.stores !== 'object') return json({ error: 'not a notebook' }, 400)
+    const token = newToken()
+    await env.DATA.put(handoffKey(token), text, { httpMetadata: { contentType: 'application/json' }, customMetadata: { at: new Date().toISOString(), from: new URL(request.url).host } })
+    return json({ token })
+  }
+  const m = path.match(/^\/api\/handoff\/([A-Za-z0-9_-]{24,64})(\/done)?$/)
+  if (!m) return null
+  const [, token, done] = m
+  const obj = await env.DATA.get(handoffKey(token))
+  if (!done) {
+    if (request.method !== 'GET') return json({ error: 'not found' }, 404)
+    if (!obj) return json({ error: 'not found' }, 404)
+    return new Response(obj.body, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+  }
+  if (request.method !== 'POST') return json({ error: 'not found' }, 404)
+  if (!obj) return json({ ok: true })
+  // taken: moved aside, never deleted outright
+  const text = await obj.text()
+  await env.DATA.put(`moves/done/${token}.json`, text, { httpMetadata: { contentType: 'application/json' }, customMetadata: { ...(obj.customMetadata || {}), takenAt: new Date().toISOString() } })
+  await env.DATA.delete(handoffKey(token))
+  return json({ ok: true })
+}
+
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
 
@@ -1312,9 +1363,32 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
     let path = url.pathname
+    const mv = moveConfig(env)
+    if (url.host === mv.www) return Response.redirect(mv.origin + url.pathname + url.search, 301)
+    const onOld = mv.old.includes(url.host)
     const BASE = '/desq'
     if (path === BASE) return Response.redirect(url.origin + BASE + '/' + url.search, 301)
     if (path.startsWith(BASE + '/')) path = path.slice(BASE.length)
+
+    if (path === '/api/handoff' || path.startsWith('/api/handoff/')) return (await handoffRoute(path, request, env, mv, onOld)) || json({ error: 'not found' }, 404)
+    // the old address: its pages go to the same path on the new one; the app page first hands over a notebook kept
+    // in this browser (once; then the cookie sends the browser straight on)
+    if (onOld && mv.live && (request.method === 'GET' || request.method === 'HEAD')) {
+      const appPage = path === '' || path === '/' || path === '/index.html'
+      const page = appPage || path === '/privacy.html' || /^\/lobbies\/?$/.test(path) || /^\/lobby\/[a-z0-9-]+\/?$/.test(path) || /^\/packs\/[a-z0-9-]+(\.html)?$/.test(path)
+      if (page) {
+        const to = mv.origin + url.pathname + url.search
+        const handedOver = /(?:^|;\s*)desq_moved=1(?:;|$)/.test(request.headers.get('cookie') || '')
+        if (!appPage || handedOver || !env.ASSETS) return Response.redirect(to, 301)
+        const u = new URL(request.url)
+        u.pathname = '/moved.html'
+        let res = await env.ASSETS.fetch(new Request(u, request))
+        const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
+        if (loc) res = await env.ASSETS.fetch(new Request(new URL(loc, u), request))
+        const html = (await res.text()).replaceAll('__DESQ_NEW_ORIGIN__', mv.origin)
+        return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+      }
+    }
 
     // public page (Google needs it for the Drive sign-in screen)
     if (path === '/privacy.html' && env.ASSETS) {

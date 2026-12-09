@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Bringing your notebook to Desq</title>
+<meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#0b5f9e" />
+<link rel="icon" href="favicon.svg" type="image/svg+xml" />
+<style>
+  :root { --ink: #1f2328; --muted: #5b6470; --bg: #f6f6f3; --panel: #fff; --line: #e3e3de; --accent: #0b5f9e; --good: #2f9e5b; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e8eaed; --muted: #a2a9b3; --bg: #121417; --panel: #1b1e23; --line: #2c3037; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; font: 15px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: var(--ink); background: var(--bg); box-shadow: inset 0 3px var(--accent); }
+  .card { width: min(440px, 100%); padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.35); animation: in 220ms ease-out; }
+  @keyframes in { from { opacity: 0; transform: translateY(6px); } }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; margin-bottom: 14px; }
+  .logo { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: #fff; }
+  h1 { font-size: 20px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  p { margin: 0 0 10px; color: var(--muted); }
+  .done h1::before { content: '✓ '; color: var(--good); }
+  .bar { height: 3px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 14px; }
+  .bar::after { content: ''; display: block; height: 100%; width: 40%; background: var(--accent); border-radius: 3px; animation: slide 1.1s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+  .done .bar::after { animation: none; width: 100%; background: var(--good); }
+  @media (prefers-reduced-motion: reduce) { .card, .bar::after { animation: none; } }
+  .file { display: none; margin-top: 14px; }
+  .pick .file { display: block; }
+  .pick .bar { display: none; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main class="card" id="card" aria-live="polite">
+  <div class="brand"><span class="logo" aria-hidden="true">∂</span>Desq</div>
+  <h1 id="title">Bringing your notebook over</h1>
+  <p id="text">From desq.lwyki.com, the old address. This takes a moment.</p>
+  <div class="bar" aria-hidden="true"></div>
+  <div class="file"><input type="file" id="file" accept="application/json,.json" aria-label="A notebook file downloaded from desq.lwyki.com" /></div>
+</main>
+<script type="module">
+  import { openDb, unpack } from './handoff.js'
+  const q = new URLSearchParams(location.search)
+  const token = q.get('t') || ''
+  const raw = q.get('to') || '/'
+  // only a path on this address
+  const to = raw.startsWith('/') && !raw.startsWith('//') ? raw : '/'
+  const card = document.getElementById('card')
+  const say = (title, text) => {
+    document.getElementById('title').textContent = title
+    document.getElementById('text').textContent = text
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
+
+  async function bringIn(bundle) {
+    const db = await openDb()
+    const c = await unpack(db, bundle)
+    db.close()
+    const parts = [plural(c.tasks, 'task', 'tasks'), plural(c.sets, 'set', 'sets')]
+    if (c.versions) parts.push(plural(c.versions, 'version', 'versions'))
+    card.classList.add('done')
+    say('Your notebook is here', `${parts.join(', ')} came over. Opening Desq.`)
+    return c
+  }
+
+  async function fromToken() {
+    const res = await fetch(`api/handoff/${encodeURIComponent(token)}`)
+    if (res.status === 404) {
+      say('Already moved', 'This notebook was brought over before. Opening Desq.')
+      return setTimeout(() => location.replace(to), 900)
+    }
+    if (!res.ok) throw new Error(`The notebook could not be fetched (${res.status}).`)
+    await bringIn(await res.json())
+    await fetch(`api/handoff/${encodeURIComponent(token)}/done`, { method: 'POST' }).catch(() => {})
+    setTimeout(() => location.replace(to), 1100)
+  }
+
+  // without a token: bring in a notebook file downloaded from the old address
+  function fromFile() {
+    card.classList.add('pick')
+    say('Bring in a notebook file', 'Choose the file you downloaded on desq.lwyki.com ("Download my notebook"). It is added to this browser; nothing here is replaced.')
+    document.getElementById('file').onchange = async (e) => {
+      const f = e.target.files?.[0]
+      if (!f) return
+      card.classList.remove('pick')
+      try {
+        await bringIn(JSON.parse(await f.text()))
+        setTimeout(() => location.replace(to), 1100)
+      } catch (err) {
+        card.classList.add('pick')
+        say('That file did not work', `${err.message || err} Choose the file again, or ask for help.`)
+      }
+    }
+  }
+
+  if (token) {
+    fromToken().catch((e) => {
+      say('Not brought over yet', `${e.message || e} Your notebook is safe on desq.lwyki.com. Reload this page to try again.`)
+    })
+  } else fromFile()
+</script>
+</body>
+</html>
