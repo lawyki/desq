@@ -5033,6 +5033,15 @@ async function init() {
   }).catch(() => {})
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
+  // the logo and name go to the start page (the lobbies home)
+  $('#home-link').addEventListener('click', (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
+    e.preventDefault()
+    closeTask()
+    if (isPhone()) setSidebar(false)
+    window.scrollTo({ top: 0 })
+    $('#main').scrollTop = 0
+  })
 }
 
 async function followHash() {
