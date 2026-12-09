@@ -1,0 +1,91 @@
+{
+  "id": "proof",
+  "title": "Proof and logic",
+  "courses": [
+    "MAA11"
+  ],
+  "kind": "school",
+  "blurb": "Precision drills: equivalence chains, inequality proofs with equality cases, finding the flaw, induction, contradiction, quantifiers.",
+  "intro": "This lobby trains the part of an answer that the strict grader checks hardest: **precision**. Every arrow means something: $\\Leftrightarrow$ only when the step also runs backwards, $\\Rightarrow$ when it doesn't, and squaring or dividing is allowed only after the condition that makes it reversible is on the page.\n\n**Inequality proofs** end with a constant bound, an attained equality case, and that equality case proved in both directions. **Find the flaw** gives you a confident wrong proof to take apart. **Induction**, **contradiction** and **quantifiers** are the standard shapes every later proof is built from.\n\nSets I are short drills, II matriculation-level proofs (graded once), III harder classics.",
+  "topics": [
+    {
+      "id": "equivalence",
+      "title": "Equivalence chains",
+      "blurb": "When ⇔, when only ⇒; reversible squaring and dividing."
+    },
+    {
+      "id": "inequality-proofs",
+      "title": "Inequality proofs and minima",
+      "blurb": "Squares, AM-GM, constant bounds, equality both ways."
+    },
+    {
+      "id": "find-the-flaw",
+      "title": "Find the flaw",
+      "blurb": "Wrong proofs to take apart and repair."
+    },
+    {
+      "id": "induction",
+      "title": "Induction",
+      "blurb": "Base case, step, and what the step really uses."
+    },
+    {
+      "id": "contradiction",
+      "title": "Contradiction and contrapositive",
+      "blurb": "Irrationality, infinitely many primes."
+    },
+    {
+      "id": "quantifiers",
+      "title": "Quantifiers and counterexamples",
+      "blurb": "∀ and ∃, negations, disproving by example."
+    }
+  ],
+  "covers": [
+    {
+      "item": "MAA11 §3 · logic: and, or, not, implication, truth of statements",
+      "topics": [
+        "equivalence",
+        "quantifiers"
+      ]
+    },
+    {
+      "item": "YO precision · ⇔ versus ⇒, conditions for squaring and dividing",
+      "topics": [
+        "equivalence",
+        "find-the-flaw"
+      ]
+    },
+    {
+      "item": "YO precision · equality cases proved in both directions",
+      "topics": [
+        "inequality-proofs",
+        "find-the-flaw"
+      ]
+    },
+    {
+      "item": "YO precision · minima: constant bound and attainment",
+      "topics": [
+        "inequality-proofs",
+        "find-the-flaw"
+      ]
+    },
+    {
+      "item": "Beyond · proof by induction",
+      "topics": [
+        "induction",
+        "find-the-flaw"
+      ]
+    },
+    {
+      "item": "Beyond · proof by contradiction and contrapositive",
+      "topics": [
+        "contradiction"
+      ]
+    },
+    {
+      "item": "Beyond · quantifiers, negation and counterexamples",
+      "topics": [
+        "quantifiers"
+      ]
+    }
+  ]
+}
