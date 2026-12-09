@@ -57,18 +57,26 @@
     </aside>
 
     <main class="main" id="main">
-      <div class="empty" id="empty">
-        <h1>Your solution notebook</h1>
-        <p>Write full solutions in the exam's own math editor. Each step is checked with SymPy, and the whole answer can be graded against the marking guidelines.</p>
-        <div class="empty-actions">
+      <div class="home" id="empty">
+        <header class="page-head home-head">
+          <h1>Lobbies</h1>
+          <p class="muted">Whole areas of mathematics, each split into narrow topics. Every topic has sets that get harder: <span class="nw"><span class="ldot l-1"></span>I at book level</span>, <span class="nw"><span class="ldot l-2"></span>II at matriculation B level (scored)</span>, <span class="nw"><span class="ldot l-pink"></span>III beyond the book</span>, and <span class="nw"><span class="ldot l-m"></span>mechanical drills</span>.</p>
+        </header>
+        <div class="lobby-grid" id="lobby-grid" aria-busy="true"></div>
+        <div class="empty-actions home-actions">
           <button class="btn primary" id="new-task-2">Start a task</button>
-          <button class="btn" id="add-pack">Add the free Algebra I pack</button>
+          <a class="btn" href="lobbies" target="_blank" rel="noopener">The public lobby pages</a>
         </div>
-        <p class="muted small">The <a href="packs/algebra-1.html">Algebra I pack</a>: 26 tasks in four sets, in English and Finnish, with marking schemes.</p>
+      </div>
+
+      <div class="lobby-view hidden" id="lobby-view">
+        <h1 class="sr-only">Lobby</h1>
+        <div id="lobby-body"></div>
       </div>
 
       <div class="set-view hidden" id="set-view">
         <h1 class="sr-only">Set</h1>
+        <nav class="lobby-crumbs hidden" id="set-crumbs" aria-label="Where this set belongs"></nav>
         <header class="task-head">
           <input id="set-title" class="title-input" placeholder="Set title, e.g. MAA02 · polynomial inequalities" aria-label="Set title" />
           <div class="meta-row">
@@ -162,7 +170,7 @@
         <h1 class="sr-only">Task</h1>
         <div id="drive-conflict" class="drive-conflict hidden" role="status"></div>
         <nav id="set-nav" class="set-nav hidden" aria-label="Tasks of this set">
-          <a href="#" id="set-nav-title"></a><span id="set-nav-pos"></span>
+          <span id="set-nav-crumbs" class="set-nav-crumbs"></span><a href="#" id="set-nav-title"></a><span id="set-nav-pos"></span>
           <span class="set-nav-buttons">
             <button type="button" class="btn ghost" id="prev-task" title="Previous task (K or Ctrl+←)">‹ Previous</button>
             <button type="button" class="btn ghost" id="next-task" title="Next task (J or Ctrl+→)">Next ›</button>

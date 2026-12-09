@@ -19,7 +19,7 @@ suite() { # mode, file, then VAR=value settings for the suite
 }
 
 for t in parts-ui sets-ui exam-ui drive-sync b1-palette b2-versions b3-search b4-review b5-progress b6-formulas \
-  b7-print b8-saving b9-look grade-switch grade-set history-chart pack; do
+  b7-print b8-saving b9-look grade-switch grade-set history-chart lobbies; do
   suite worker $t.mjs
 done
 suite p2 p2-api.mjs
@@ -27,7 +27,7 @@ suite p2 p2-ui.mjs
 suite signin signin-session.mjs
 suite out grade-switch.mjs SIGNED_OUT=1 NAME=out
 suite out grade-set.mjs SIGNED_OUT=1 NAME=out
-suite out pack.mjs SIGNED_OUT=1 NAME=out
+suite out lobbies.mjs SIGNED_OUT=1 NAME=out
 suite local grade-switch.mjs APP=http://localhost:5594 NAME=local
 "$HERE/start.sh" stop
 

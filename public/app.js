@@ -7,6 +7,8 @@ import * as Progress from './progress.js'
 import * as Formulas from './formulas.js'
 import * as Print from './print.js'
 import * as Lean from './lean.js'
+import * as Lobbies from './lobbies.js'
+import { mini } from './public-md.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -690,6 +692,8 @@ async function loadTasks() {
     updateCheckButtons()
   }
   if (state.setView) renderSetView()
+  if (state.lobbyView) renderLobbyView()
+  else if (!$('#empty').classList.contains('hidden')) renderHome()
   if (drive.sync) renderDrive() // the conflict count comes from the task list
   tickExam() // a running exam's timer (also one started in another tab)
 }
@@ -739,20 +743,64 @@ function renderList() {
       (!state.course || s.course === state.course) &&
       (spaceOf(s.subject) === state.space || (s.taskIds || []).some((id) => byId.has(id) && spaceOf(byId.get(id).subject) === state.space)),
   )
-  let html = ''
-  for (const s of groups) {
+  // a set's head and its tasks ('' when a search leaves nothing of it); lobby sets fold up by default
+  const block = (s, inTree) => {
     const st = setStats(s)
     const shown = st.tasks.filter((t) => spaceOf(t.subject) === state.space && match(t))
     const titleHit = q && `${s.title} ${s.course}`.toLowerCase().includes(q)
-    if (narrowed && !shown.length && !titleHit) continue
-    const open = (narrowed && shown.length > 0) || !state.collapsed.has(s.id)
+    if (narrowed && !shown.length && !titleHit) return ''
+    const open = (narrowed && shown.length > 0) || (inTree ? treeOpen('S:' + s.id, here.set === s.id) : !state.collapsed.has(s.id))
     const hide = hideScores(s)
-    const meta = [`${st.graded.length}/${st.tasks.length} done`, !hide && st.avg != null ? `${st.avg}%` : '', s.course, s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · ')
-    html += `<li class="set-head${s.tier === 'purple' ? ' purple' : ''}${state.setView === s.id ? ' active' : ''}" data-set="${s.id}" tabindex="0" title="Open the set">
-      <button type="button" class="caret" data-toggle="${s.id}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the tasks of this set">▶</button>
-      <span class="s-title">${esc(s.title)}</span><span class="s-meta">${esc(meta)}</span></li>`
-    if (open) html += shown.map((t) => taskRow(t, s)).join('') || (narrowed ? '' : `<li class="set-empty" data-in-set="${s.id}">No tasks yet: drag tasks here</li>`)
+    const meta = [`${st.graded.length}/${st.tasks.length} done`, !hide && st.avg != null ? `${st.avg}%` : '', inTree ? '' : s.course, s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · ')
+    const toggle = inTree ? `data-tree-toggle="S:${s.id}" data-open="${open ? 1 : 0}"` : `data-toggle="${s.id}"`
+    let h = `<li class="set-head${s.tier === 'purple' ? ' purple' : ''}${inTree ? ' in-tree' : ''}${state.setView === s.id ? ' active' : ''}" data-set="${s.id}" tabindex="0" title="Open the set">
+      <button type="button" class="caret" ${toggle} aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the tasks of this set">▶</button>
+      <span class="s-title">${inTree ? ldot(s.level) : ''}${esc(s.title)}</span><span class="s-meta">${esc(meta)}</span></li>`
+    if (open) h += shown.map((t) => taskRow(t, s, inTree)).join('') || (narrowed ? '' : `<li class="set-empty" data-in-set="${s.id}">No tasks yet: drag tasks here</li>`)
+    return h
   }
+  // Lobby › Topic › level sets, in the catalog's order; the branch of what is open now starts unfolded
+  const curSet = state.setView ? state.sets.find((s) => s.id === state.setView) : setOf(state.current ? rowOf(state.current.id) || state.current : null)
+  const here = { set: curSet?.id, lobby: curSet?.lobby || state.lobbyView, topic: curSet?.lobby ? curSet.topic : null }
+  const inLobby = groups.filter((s) => Lobbies.setKey(s))
+  const lobbyIds = [...new Set(inLobby.map((s) => s.lobby))]
+  const lobbyRank = (id) => {
+    const i = (catalog || []).findIndex((l) => l.id === id)
+    return i < 0 ? 1e3 : i
+  }
+  lobbyIds.sort((a, b) => lobbyRank(a) - lobbyRank(b) || a.localeCompare(b))
+  let html = ''
+  for (const lid of lobbyIds) {
+    const ls = inLobby.filter((s) => s.lobby === lid)
+    const cat = catalog?.find((l) => l.id === lid)
+    const topicRank = (tid) => {
+      const i = cat ? cat.topics.findIndex((t) => t.id === tid) : -1
+      return i < 0 ? 1e3 : i
+    }
+    const tids = [...new Set(ls.map((s) => s.topic))].sort((a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b))
+    let inner = ''
+    const lOpen = treeOpen('L:' + lid, here.lobby === lid)
+    for (const tid of tids) {
+      const ts = ls.filter((s) => s.topic === tid).sort(Lobbies.bySetOrder)
+      const tOpen = treeOpen(`T:${lid}/${tid}`, here.lobby === lid && here.topic === tid)
+      const sets = ts.map((s) => block(s, true)).join('')
+      if (narrowed && !sets) continue
+      const tp = Lobbies.progressOf(ts.flatMap(tasksOf))
+      inner += `<li class="tree-head topic-node${here.lobby === lid && here.topic === tid ? ' here' : ''}" data-lobby-node="${esc(lid)}/${esc(tid)}" tabindex="0" title="Open the topic in its lobby">
+        <button type="button" class="caret" data-tree-toggle="T:${esc(lid)}/${esc(tid)}" data-open="${tOpen || narrowed ? 1 : 0}" aria-expanded="${tOpen || narrowed}" aria-label="${tOpen ? 'Hide' : 'Show'} the sets of this topic">▶</button>
+        <span class="s-title">${esc(topicTitle(lid, tid))}</span><span class="s-meta">${tp.done}/${tp.total}</span></li>`
+      if (tOpen || narrowed) inner += sets
+    }
+    if (narrowed && !inner) continue
+    const lp = Lobbies.progressOf(ls.flatMap(tasksOf))
+    html += `<li class="tree-head lobby-node${cat?.kind === 'purple' ? ' purple' : ''}${state.lobbyView === lid ? ' active' : ''}" data-lobby-node="${esc(lid)}" tabindex="0" title="Open the lobby">
+      <button type="button" class="caret" data-tree-toggle="L:${esc(lid)}" data-open="${lOpen || narrowed ? 1 : 0}" aria-expanded="${lOpen || narrowed}" aria-label="${lOpen ? 'Hide' : 'Show'} the topics of this lobby">▶</button>
+      <span class="s-title">${cat?.kind === 'purple' ? '<span class="ldot purple" aria-hidden="true"></span>' : ''}${esc(lobbyTitle(lid))}</span><span class="s-meta">${lp.done}/${lp.total}</span></li>`
+    if (lOpen || narrowed) html += inner
+  }
+  const others = groups.filter((s) => !Lobbies.setKey(s)).map((s) => block(s, false)).join('')
+  if (html && others) html += '<li class="loose-head">Other sets</li>'
+  html += others
   const loose = state.course ? [] : inSpace.filter((t) => !(t.setId && setIds.has(t.setId)) && match(t))
   // "Not in a set" is also where tasks are dragged out of a set, so it stays unless a search hides everything
   if (groups.length && !state.course && (loose.length || (!narrowed && html))) html += `<li class="loose-head" data-loose="1">Not in a set</li>`
@@ -802,13 +850,13 @@ function statusOf(t, set) {
   return ['', 'Not started']
 }
 
-function taskRow(t, set) {
+function taskRow(t, set, deep = false) {
   const hide = hideScores(set)
   const scored = Sets.effectiveMode(t, set) === 'scored'
   const sc = !hide && t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
   const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : ''
   const grading = gradingNow.has(t.id)
-  const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && 'purple-task']
+  const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && !deep && 'purple-task', deep && 'deep']
     .filter(Boolean)
     .join(' ')
   return `<li data-id="${t.id}" ${set ? `data-in-set="${set.id}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
@@ -911,10 +959,15 @@ async function makeSetFrom(ids) {
 
 // ---------------------------------------------------------------- lobbies
 // lobby-data/index.json (built from lobbies/ at deploy) lists every lobby; lobby-data/<id>.json holds its tasks.
+// A lobby is topics, each with level sets (I, II, III, mechanical). "Add" copies a lobby, a topic or one level set
+// into this notebook (signed in or not); "Update" adds only the pack tasks the notebook lacks, found by packRef, and
+// never touches a task that is already here.
+let catalog = null // the catalog once loaded, for the sidebar and the palette
 let catalogP = null
 function loadCatalog() {
   catalogP = catalogP || fetch(`${BASE}/lobby-data/index.json`, { cache: 'no-cache' })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then((list) => (catalog = list))
     .catch((e) => { catalogP = null; throw e })
   return catalogP
 }
@@ -922,72 +975,230 @@ const lobbyData = new Map()
 function loadLobby(id) {
   if (!lobbyData.has(id)) {
     lobbyData.set(id, fetch(`${BASE}/lobby-data/${encodeURIComponent(id)}.json`, { cache: 'no-cache' })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status === 404 ? 'no such lobby' : `HTTP ${r.status}`))))
       .catch((e) => { lobbyData.delete(id); throw e }))
   }
   return lobbyData.get(id)
 }
+const lobbyTitle = (id) => catalog?.find((l) => l.id === id)?.title || id
+const topicTitle = (lid, tid) => catalog?.find((l) => l.id === lid)?.topics.find((t) => t.id === tid)?.title || tid
+const haveRefs = () => new Set(state.tasks.map((t) => t.packRef).filter(Boolean))
+const ldot = (level) => `<span class="ldot l-${esc(level)}" aria-hidden="true"></span>`
+const scoreOf = (p, level, kind) => (Lobbies.levelMode(kind, level) === 'scored' && p.scoredAvg != null ? p.scoredAvg : p.avg)
 
-// ---------------------------------------------------------------- free task packs
-// A pack (public/packs/<id>.json, built by extras/build-packs.mjs) is a few ready sets of tasks. "Add" copies them into
-// this notebook, signed in or not, in order, with their scored or drill mode; a set already here (same title) is kept.
-const PACKS = { 'algebra-1': 'Algebra I pack' }
-let packAdding = false
-async function addPack(id, { ask = true } = {}) {
-  if (!PACKS[id] || packAdding) return
-  let pack
+// Home: one card per lobby, school lobbies first, then the purple ones
+async function renderHome() {
+  const grid = $('#lobby-grid')
+  let list
   try {
-    const r = await fetch(`${BASE}/packs/${id}.json`, { cache: 'no-cache' })
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
-    pack = await r.json()
-  } catch (e) {
-    return toast(`The ${PACKS[id]} could not be loaded (${e.message}).`)
-  }
-  await flushSave()
-  const have = new Set(state.sets.map((s) => s.title.trim().toLowerCase()))
-  const todo = pack.sets.filter((s) => !have.has(s.title.trim().toLowerCase()))
-  if (!todo.length) {
-    toast(`The ${pack.title} is already in your notebook.`)
-    const first = state.sets.find((s) => s.title === pack.sets[0].title)
-    if (first) openSetView(first.id)
+    list = await loadCatalog()
+  } catch {
+    grid.innerHTML = '<p class="muted">The lobbies could not be loaded. Reload the page to try again.</p>'
     return
   }
-  const n = todo.reduce((a, s) => a + s.tasks.length, 0)
+  const refs = haveRefs()
+  grid.innerHTML = list.map((l) => {
+    const p = Lobbies.lobbyProgress(l, state.sets, tasksOf, refs)
+    const inNb = state.sets.some((s) => s.lobby === l.id)
+    const prog = inNb ? Lobbies.progressText(p, { scored: true }) : `${plural(l.taskCount, 'task', 'tasks')}`
+    return `<a class="lobby-card${l.kind === 'purple' ? ' purple' : ''}" href="#lobby=${esc(l.id)}" data-lobby="${esc(l.id)}">
+      <span class="lc-title">${l.kind === 'purple' ? '<span class="ldot purple" aria-hidden="true"></span>' : ''}${esc(l.title)}</span>
+      <span class="lc-meta">${[...l.courses, plural(l.topics.length, 'topic', 'topics')].map(esc).join(' · ')}</span>
+      <span class="lc-blurb">${esc(l.blurb)}</span>
+      <span class="lc-prog${inNb ? ' on' : ''}">${esc(prog)}</span>
+    </a>`
+  }).join('')
+  grid.removeAttribute('aria-busy')
+}
+
+async function openLobby(id, topic = null) {
+  await flushSave()
+  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  captureEdits()
+  state.current = null
+  state.dirty = false
+  renderConflict()
+  showView('lobby')
+  state.lobbyView = id
+  const hash = 'lobby=' + id + (topic ? '/' + topic : '')
+  if (location.hash.slice(1) !== hash) location.hash = hash
+  renderList()
+  if (isPhone()) setSidebar(false)
+  await renderLobbyView()
+  const row = topic && document.getElementById('lt-' + topic)
+  if (row) {
+    row.scrollIntoView({ block: 'start' })
+    row.classList.add('flash')
+  } else $('#main').scrollTop = 0
+}
+
+let katexP = null
+function loadKatex() {
+  if (window.katex) return Promise.resolve()
+  return (katexP = katexP || new Promise((resolve, reject) => {
+    const css = document.createElement('link')
+    css.rel = 'stylesheet'
+    css.href = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css'
+    document.head.appendChild(css)
+    const sc = document.createElement('script')
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js'
+    sc.onload = () => {
+      const ar = document.createElement('script')
+      ar.src = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js'
+      ar.onload = resolve
+      ar.onerror = reject
+      document.head.appendChild(ar)
+    }
+    sc.onerror = () => { katexP = null; reject(new Error('KaTeX')) }
+    document.head.appendChild(sc)
+  }))
+}
+function typeset(el) {
+  if (!/\$/.test(el.textContent)) return
+  loadKatex().then(() => window.renderMathInElement?.(el, { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }], throwOnError: false })).catch(() => {})
+}
+
+async function renderLobbyView() {
+  const id = state.lobbyView
+  const body = $('#lobby-body')
+  if (!id) return
+  let lobby
+  try {
+    lobby = await loadLobby(id)
+  } catch (e) {
+    body.innerHTML = `<nav class="lobby-crumbs"><a href="#" data-home>Lobbies</a></nav><p class="muted">This lobby could not be loaded (${esc(e.message)}).</p>`
+    return
+  }
+  if (state.lobbyView !== id) return
+  const refs = haveRefs()
+  const plan = Lobbies.addPlan(lobby, state.sets, state.tasks)
+  const missing = plan.reduce((a, p) => a + p.missing.length, 0)
+  const inNb = plan.some((p) => p.set)
+  const lp = Lobbies.lobbyProgress(lobby, state.sets, tasksOf, refs)
+  const total = plan.reduce((a, p) => a + p.ps.tasks.length, 0)
+  const meta = [...lobby.courses, plural(lobby.topics.length, 'topic', 'topics'), plural(total, 'task', 'tasks')]
+  const action = !inNb
+    ? `<button type="button" class="btn primary" data-ladd="">Add whole lobby</button>`
+    : missing
+      ? `<button type="button" class="btn" data-ladd="" title="Adds the tasks you do not have yet; your answers and gradings stay">Update: ${plural(missing, 'new task', 'new tasks')}</button>`
+      : ''
+  const cell = (tp, ps) => {
+    const p = plan.find((x) => x.topic.id === tp.id && x.ps === ps)
+    const pr = Lobbies.packSetProgress(ps, p.set, tasksOf, refs)
+    const label = `${ldot(ps.level)}<span class="lv">${esc(Lobbies.levelShort(ps.level))}${ps.setNo > 1 ? `<sub>${ps.setNo}</sub>` : ''}</span>`
+    const mode = Lobbies.levelMode(lobby.kind, ps.level)
+    const tip = `${ps.name} · ${plural(ps.tasks.length, 'task', 'tasks')} · ${mode === 'scored' ? 'scored: the first grading counts' : 'drill'}`
+    if (!p.set) return `<button type="button" class="lcell add" data-ladd-topic="${esc(tp.id)}" data-ladd-level="${esc(ps.level)}" data-ladd-setno="${ps.setNo || 1}" title="${esc(tip)}. Add it to your notebook">${label}<span class="ln">${ps.tasks.length}</span><span class="la">Add</span></button>`
+    const sc = scoreOf(pr, ps.level, lobby.kind)
+    return `<button type="button" class="lcell" data-lopen="${esc(p.set.id)}" title="${esc(tip)}">${label}<span class="ln">${pr.done}/${pr.total}</span>${sc != null ? `<span class="ls">${sc}%</span>` : ''}${pr.missing ? `<span class="la">+${pr.missing}</span>` : ''}</button>`
+  }
+  const rows = lobby.topics.map((tp) => {
+    const tplan = plan.filter((p) => p.topic.id === tp.id)
+    const tMissing = tplan.reduce((a, p) => a + p.missing.length, 0)
+    const tIn = tplan.some((p) => p.set)
+    const levels = Lobbies.LEVEL_ORDER.map((lv) => {
+      const sets = tp.sets.filter((ps) => ps.level === lv)
+      return `<span class="lslot">${sets.map((ps) => cell(tp, ps)).join('')}</span>`
+    }).join('')
+    const btn = !tIn ? `<button type="button" class="btn small" data-ladd-topic="${esc(tp.id)}">Add</button>` : tMissing ? `<button type="button" class="btn small" data-ladd-topic="${esc(tp.id)}" title="Adds the tasks you do not have yet; your answers and gradings stay">Update</button>` : ''
+    return `<li class="ltopic" id="lt-${esc(tp.id)}"><div class="lt-text"><span class="lt-title">${esc(tp.title)}</span><span class="lt-blurb">${esc(tp.blurb || '')}</span></div><div class="lt-levels">${levels}</div><div class="lt-act">${btn}</div></li>`
+  }).join('')
+  const covers = (lobby.covers || []).map((c) => `<li><span>${esc(c.item)}</span><span class="to">${c.topics.map((t) => `<a href="#lobby=${esc(lobby.id)}/${esc(t)}">${esc(lobby.topics.find((x) => x.id === t)?.title || t)}</a>`).join(', ')}</span></li>`).join('')
+  body.innerHTML = `
+    <nav class="lobby-crumbs"><a href="#" data-home>Lobbies</a><span aria-hidden="true">›</span><span aria-current="page">${esc(lobby.title)}</span></nav>
+    <header class="lobby-head">
+      <div>
+        <h2>${lobby.kind === 'purple' ? '<span class="ldot purple" aria-hidden="true"></span>' : ''}${esc(lobby.title)}</h2>
+        <p class="muted">${meta.map(esc).join(' · ')}${lobby.kind === 'purple' ? ' · beyond high school, always drill' : ''}</p>
+        ${inNb ? `<p class="lobby-prog">${esc(Lobbies.progressText(lp, { scored: true }))}</p>` : ''}
+      </div>
+      <div class="lobby-actions">${action}<a class="btn ghost" href="lobby/${esc(lobby.id)}" target="_blank" rel="noopener">Public page</a></div>
+    </header>
+    ${lobby.intro ? `<div class="lobby-intro">${mini(lobby.intro)}</div>` : ''}
+    <div class="lt-legend" aria-hidden="true"><span></span><span class="lt-levels">${Lobbies.LEVEL_ORDER.map((lv) => `<span class="lslot">${esc(Lobbies.LEVELS[lv].name)}</span>`).join('')}</span><span></span></div>
+    <ul class="ltopics">${rows}</ul>
+    ${covers ? `<section class="lobby-covers"><h3>What this lobby covers</h3><ul>${covers}</ul></section>` : ''}`
+  typeset(body.querySelector('.lobby-intro') || body)
+}
+
+let lobbyAdding = false
+async function addFromLobby(id, opts = {}, { ask = true } = {}) {
+  if (lobbyAdding) return
+  let lobby
+  try {
+    lobby = await loadLobby(id)
+  } catch (e) {
+    return toast(`That lobby could not be loaded (${e.message}).`)
+  }
+  await flushSave()
+  await loadTasks()
+  const plan = Lobbies.addPlan(lobby, state.sets, state.tasks, opts)
+  const tp = opts.topic ? lobby.topics.find((t) => t.id === opts.topic) : null
+  if (opts.topic && !tp) return toast(`${lobby.title} has no topic “${opts.topic}”.`)
+  const what = tp ? (opts.level ? plan[0]?.ps.name || tp.title : `${lobby.title} › ${tp.title}`) : lobby.title
+  const todo = plan.filter((p) => p.missing.length)
+  if (!todo.length) {
+    toast(plan.length ? `${what} is already in your notebook.` : `${what} has no tasks yet.`)
+    if (plan[0]?.set && opts.topic) openSetView(plan[0].set.id)
+    return
+  }
+  const n = todo.reduce((a, p) => a + p.missing.length, 0)
+  const fresh = todo.filter((p) => !p.set).length
+  const update = todo.length - fresh
   const where = store === browserStore ? ' They stay in this browser; sign in with Google to keep them in your account.' : ''
-  if (ask && !confirm(`Add the ${pack.title} to your notebook: ${plural(todo.length, 'set', 'sets')} with ${plural(n, 'task', 'tasks')}?${where}`)) return
-  packAdding = true
+  const msg = fresh && !update
+    ? `Add ${what} to your notebook: ${plural(fresh, 'set', 'sets')} with ${plural(n, 'task', 'tasks')}?${where}`
+    : `Add ${plural(n, 'task', 'tasks')} of ${what} that your notebook does not have yet${fresh ? ` (${plural(fresh, 'new set', 'new sets')})` : ''}? Your answers and gradings stay as they are.${where}`
+  if (ask && !confirm(msg)) return
+  lobbyAdding = true
   let made = 0
   let firstSet = null
+  const touched = []
   try {
-    for (const s of todo) {
-      const set = await store.createSet({ title: s.title, subject: s.subject, course: s.course || '' })
+    for (const p of todo) {
+      const set = p.set || (await store.createSet(p.create))
       firstSet = firstSet || set
-      for (const t of s.tasks) {
-        await store.create({
-          title: t.title, subject: t.subject, source: t.source, maxPoints: t.maxPoints, gradingMode: t.gradingMode,
-          promptHtml: t.promptHtml, promptHtmlFi: t.promptHtmlFi, guidelines: t.guidelines, setId: set.id,
-        })
+      if (p.set) touched.push(p)
+      for (const t of p.missing) {
+        await store.create(Lobbies.taskBody(lobby, p.ps, t, set.id))
         made++
+      }
+    }
+    // an updated set: the new tasks go to their place in the pack's order; tasks of the user's own stay where they are
+    if (touched.length) {
+      await loadTasks()
+      for (const p of touched) {
+        const set = state.sets.find((s) => s.id === p.set.id)
+        if (!set) continue
+        const order = Lobbies.mergedOrder(set.taskIds || [], (tid) => rowOf(tid)?.packRef, p.ps.tasks.map((t) => t.packRef))
+        if (JSON.stringify(order) !== JSON.stringify(set.taskIds)) await store.setTasks(set.id, { order })
       }
     }
   } catch (e) {
     toast(`Stopped after ${plural(made, 'task', 'tasks')}: ${e.message}`)
   } finally {
-    packAdding = false
+    lobbyAdding = false
   }
   await loadTasks()
   driveChanged()
-  if (made === n) toast(`Added the ${pack.title}: ${plural(todo.length, 'set', 'sets')}, ${plural(n, 'task', 'tasks')}.`)
-  if (firstSet) openSetView(firstSet.id)
+  if (made === n) toast(`Added ${plural(n, 'task', 'tasks')} of ${what}.`)
+  if (state.lobbyView === id) renderLobbyView()
+  else if (opts.topic && firstSet) openSetView(firstSet.id)
+  else openLobby(id, opts.topic || null)
 }
-// desq.lwyki.com/?pack=algebra-1 (the pack page's button) adds it once the notebook has loaded
-async function packFromUrl() {
+
+// desq.lwyki.com/?lobby=<id>[&topic=<id>] (the public pages' buttons) offers to add it once the notebook has loaded;
+// the old ?pack=algebra-1 is the lobby algebra-1
+async function lobbyFromUrl() {
   const u = new URL(location.href)
-  const id = u.searchParams.get('pack')
+  const id = u.searchParams.get('lobby') || u.searchParams.get('pack')
   if (!id) return
-  u.searchParams.delete('pack')
+  const topic = u.searchParams.get('topic')
+  for (const k of ['lobby', 'pack', 'topic']) u.searchParams.delete(k)
   history.replaceState(null, '', u.pathname + u.search + u.hash)
-  await addPack(id)
+  if (!/^[a-z0-9-]+$/.test(id) || (topic && !/^[a-z0-9-]+$/.test(topic))) return
+  await openLobby(id, topic)
+  await addFromLobby(id, topic ? { topic } : {})
 }
 
 async function newSet() {
@@ -999,6 +1210,17 @@ async function newSet() {
   await openSetView(set.id, { focusTitle: true })
 }
 
+// the lobby tree in the sidebar: a lobby, topic or lobby set is open when the user opened it, or when it holds what is
+// open now and the user has not folded it
+const treeOpen = (key, current) => state.collapsed.has('open:' + key) || (current && !state.collapsed.has('shut:' + key))
+function toggleTree(key, open) {
+  state.collapsed.delete(open ? 'open:' + key : 'shut:' + key)
+  state.collapsed.add(open ? 'shut:' + key : 'open:' + key)
+  try {
+    localStorage.setItem('desq-collapsed', JSON.stringify([...state.collapsed]))
+  } catch {}
+  renderList()
+}
 function toggleCollapse(id) {
   if (state.collapsed.has(id)) state.collapsed.delete(id)
   else state.collapsed.add(id)
@@ -1135,7 +1357,10 @@ function showView(name) {
   $('#search-view').classList.toggle('hidden', name !== 'search')
   $('#review-view').classList.toggle('hidden', name !== 'review')
   $('#progress-view').classList.toggle('hidden', name !== 'progress')
+  $('#lobby-view').classList.toggle('hidden', name !== 'lobby')
   if (name !== 'set') state.setView = null
+  if (name !== 'lobby') state.lobbyView = null
+  if (name === 'empty') renderHome()
   state.progressView = name === 'progress'
   state.trashView = name === 'trash'
   state.searchView = name === 'search'
@@ -1173,6 +1398,9 @@ async function openSetView(id, { focusTitle = false } = {}) {
 function renderSetView() {
   const set = state.sets.find((s) => s.id === state.setView)
   if (!set) return closeTask()
+  const crumbs = $('#set-crumbs')
+  crumbs.classList.toggle('hidden', !Lobbies.setKey(set))
+  if (Lobbies.setKey(set)) crumbs.innerHTML = lobbyCrumbs(set, { home: true }) + `<span aria-current="page">${ldot(set.level)}${esc(Lobbies.levelShort(set.level))}</span>`
   const purple = set.tier === 'purple'
   $('#set-view').classList.toggle('purple', purple)
   $('#set-mode').querySelector('option[value="exam"]').disabled = purple
@@ -1618,6 +1846,13 @@ async function deleteSet() {
 }
 
 // ---- a task inside a set: "Set · task 3 of 12", previous and next
+// "Lobbies › Algebra I › Quadratic equations ›" for a set in a lobby
+function lobbyCrumbs(set, { home = false } = {}) {
+  const sep = '<span class="sep" aria-hidden="true">›</span>'
+  return (home ? `<a href="#" data-lobby-link="">Lobbies</a>${sep}` : '') +
+    `<a href="#lobby=${esc(set.lobby)}" data-lobby-link="${esc(set.lobby)}">${esc(lobbyTitle(set.lobby))}</a>${sep}` +
+    `<a href="#lobby=${esc(set.lobby)}/${esc(set.topic)}" data-lobby-link="${esc(set.lobby)}/${esc(set.topic)}">${esc(topicTitle(set.lobby, set.topic))}</a>${sep}`
+}
 function renderSetNav() {
   const t = state.current
   const set = t ? setOf(rowOf(t.id) || t) : null
@@ -1627,7 +1862,11 @@ function renderSetNav() {
   const ids = tasksOf(set).map((x) => x.id)
   const i = ids.indexOf(t.id)
   nav.classList.toggle('purple', set.tier === 'purple')
-  $('#set-nav-title').textContent = set.title
+  // a lobby set: Algebra I › Quadratic equations › II · task 3 of 6, each part a link
+  const lob = Lobbies.setKey(set)
+  $('#set-nav-crumbs').innerHTML = lob ? lobbyCrumbs(set) : ''
+  $('#set-nav-title').innerHTML = lob ? `${ldot(set.level)}${esc(Lobbies.levelShort(set.level))}${set.setNo > 1 ? ` · set ${set.setNo}` : ''}` : esc(set.title)
+  $('#set-nav-title').title = lob ? set.title : ''
   $('#set-nav-pos').textContent = `· task ${i + 1} of ${ids.length}`
   $('#prev-task').disabled = i <= 0
   $('#next-task').disabled = i < 0 || i >= ids.length - 1
@@ -4132,7 +4371,11 @@ function paletteCommands() {
   act('New task', () => newTask(), { words: 'add create write' })
   if (viewSet) act(`New task in “${viewSet.title || 'Untitled set'}”`, () => newTask({ setId: viewSet.id }), { words: 'add create set' })
   act('New set', () => newSet(), { words: 'add create group sheet exam' })
-  act('Add the free Algebra I pack', () => addPack('algebra-1'), { words: 'pack tasks algebra free starter maa02 import' })
+  act('Lobbies', () => closeTask(), { words: 'home lobby areas packs catalog' })
+  if (state.lobbyView) act('Add or update this lobby', () => addFromLobby(state.lobbyView), { words: 'add update pack lobby tasks' })
+  for (const l of catalog || []) {
+    cmds.push({ group: 'Lobbies', label: l.title, hint: l.courses.join(' · '), run: () => openLobby(l.id), words: `lobby ${l.courses.join(' ')} ${l.id}` })
+  }
   if (t && !$('#check-btn').disabled) act('Check steps', () => runCheck(), { words: 'sympy verify step check' })
   if (t && !$('#grade-btn').disabled) act('Grade answer', () => runGrade(), { words: 'grade score points claude' })
   if (t && state.config?.canLean) {
@@ -4197,6 +4440,10 @@ function paletteCommands() {
   for (const s of state.sets) {
     const n = (s.taskIds || []).length
     cmds.push({ group: 'Sets', label: s.title || 'Untitled set', hint: ['Set', s.course, plural(n, 'task', 'tasks'), s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · '), words: [s.course, s.subject, s.description].filter(Boolean).join(' '), run: () => openSetAnywhere(s.id) })
+  }
+  // every topic of every lobby (found by typing; the empty palette shows the lobbies themselves above)
+  for (const l of catalog || []) {
+    for (const tp of l.topics) cmds.push({ group: 'Topics', label: `${l.title} › ${tp.title}`, hint: 'Topic', run: () => openLobby(l.id, tp.id), words: `topic lobby ${l.id} ${tp.id}` })
   }
   return cmds
 }
@@ -4264,7 +4511,32 @@ function bind() {
   $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
-  $('#add-pack').onclick = () => addPack('algebra-1')
+  $('#lobby-grid').onclick = (e) => {
+    const a = e.target.closest('[data-lobby]')
+    if (!a || e.metaKey || e.ctrlKey) return
+    e.preventDefault()
+    openLobby(a.dataset.lobby)
+  }
+  $('#lobby-view').onclick = (e) => {
+    const el = e.target.closest('[data-home],[data-lopen],[data-ladd],[data-ladd-topic]')
+    if (!el) return
+    e.preventDefault()
+    if (el.dataset.home != null) return closeTask()
+    if (el.dataset.lopen) return openSetView(el.dataset.lopen)
+    const opts = {}
+    if (el.dataset.laddTopic) opts.topic = el.dataset.laddTopic
+    if (el.dataset.laddLevel) Object.assign(opts, { level: el.dataset.laddLevel, setNo: Number(el.dataset.laddSetno) || 1 })
+    addFromLobby(state.lobbyView, opts)
+  }
+  for (const id of ['#set-crumbs', '#set-nav-crumbs']) {
+    $(id).onclick = (e) => {
+      const a = e.target.closest('[data-lobby-link]')
+      if (!a) return
+      e.preventDefault()
+      const [lid, tid] = a.dataset.lobbyLink.split('/')
+      lid ? openLobby(lid, tid || null) : closeTask()
+    }
+  }
   $('#new-set').onclick = newSet
   $('#task-list').onclick = (e) => {
     const empty = e.target.closest('[data-empty]')?.dataset.empty
@@ -4281,6 +4553,13 @@ function bind() {
     }
     const tog = e.target.closest('[data-toggle]')
     if (tog) return toggleCollapse(tog.dataset.toggle)
+    const tt = e.target.closest('[data-tree-toggle]')
+    if (tt) return toggleTree(tt.dataset.treeToggle, tt.dataset.open === '1')
+    const node = e.target.closest('li[data-lobby-node]')
+    if (node) {
+      const [lid, tid] = node.dataset.lobbyNode.split('/')
+      return openLobby(lid, tid || null)
+    }
     const head = e.target.closest('li.set-head')
     if (head) return openSetView(head.dataset.set)
     const li = e.target.closest('li[data-id]')
@@ -4293,7 +4572,12 @@ function bind() {
     if (e.key !== 'Enter' && e.key !== ' ') return
     const head = e.target.closest('li.set-head')
     const li = e.target.closest('li[data-id]')
-    if (head && !e.target.closest('[data-toggle]')) {
+    const node = e.target.closest('li[data-lobby-node]')
+    if (node && !e.target.closest('[data-tree-toggle]')) {
+      e.preventDefault()
+      const [lid, tid] = node.dataset.lobbyNode.split('/')
+      openLobby(lid, tid || null)
+    } else if (head && !e.target.closest('[data-toggle],[data-tree-toggle]')) {
       e.preventDefault()
       openSetView(head.dataset.set)
     } else if (li) {
@@ -4583,7 +4867,8 @@ async function init() {
   await loadTasks()
   await restoreUnsaved()
   followHash()
-  packFromUrl()
+  lobbyFromUrl()
+  loadCatalog().then(() => renderList()).catch(() => {})
   // Back/Forward and an edited link open what the hash names; the app's own hash changes name what is open already
   window.addEventListener('hashchange', followHash)
 }
@@ -4606,6 +4891,12 @@ async function followHash() {
     if (!state.progressView) openProgress()
     return
   }
+  if (id.startsWith('lobby=')) {
+    const [lid, tid] = id.slice(6).split('/')
+    if (state.lobbyView !== lid) openLobby(lid, tid || null)
+    else if (tid) document.getElementById('lt-' + tid)?.scrollIntoView({ block: 'start' })
+    return
+  }
   const known = () => (id.startsWith('set=') ? state.sets.some((s) => s.id === id.slice(4)) : state.tasks.some((t) => t.id === id))
   // a task or set made elsewhere (another tab, the Drive sync) since the list was loaded
   if (id && !known()) await loadTasks()
@@ -4614,7 +4905,7 @@ async function followHash() {
     if (state.setView !== id.slice(4) && known()) openSetView(id.slice(4))
   } else if (id) {
     if (state.current?.id !== id && known()) openTask(id)
-  } else if (state.current || state.setView || state.trashView || state.searchView || state.reviewView || state.progressView) closeTask()
+  } else if (state.current || state.setView || state.lobbyView || state.trashView || state.searchView || state.reviewView || state.progressView) closeTask()
 }
 
 // ---------------------------------------------------------------- Google Drive sync (cloud version)

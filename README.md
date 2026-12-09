@@ -137,6 +137,12 @@ A task JSON can carry the Finnish statement itself in `promptHtmlFi` (next to th
 - The math editor is YTL's [rich-text-editor](https://github.com/digabi/rich-text-editor) (MIT), installed from npm. The formula input uses [MathQuill](https://github.com/mathquill/mathquill) (MPL-2.0) through that package.
 - Desq is not made, approved or supported by the Matriculation Examination Board (YTL). "Abitti" is their trademark.
 
-## Free task packs
+## Lobbies
 
-`public/packs/<id>.html` is a public page for a pack of ready task sets (now: the **Algebra I pack**, 26 tasks in four sets), and `/?pack=<id>` adds the pack to the notebook, signed in or not (also the start screen's button and the command palette). A pack's source is `packs-src/<id>/`: `pack.json` (title and the sets in order) and one Desq task file (`.md`, the Inbox format with `set:`, `course:` and `gradingMode:`) per task. Rebuild the published JSON with `node extras/build-packs.mjs`; `npm test` checks it is up to date and that every task has both languages and a marking scheme.
+Ready tasks come in **lobbies**: whole areas (Algebra I, Trigonometry I, …), each split into narrow topics, each topic into level sets: **I** (book level, grey dot), **II** (matriculation B level, scored, green), **III** (beyond the book, pink) and **mechanical** (long drills, white). Purple lobbies are areas beyond high school and are always drill.
+
+- Content: `lobbies/index.json` (the lobby order), `lobbies/<lobby>/lobby.json` (title, courses, kind, blurb, intro, topics, covers) and one Desq task file per task, `lobbies/<lobby>/<topic>/<level>[s<n>]-<nn>-<slug>.md`. A task's stable id is its packRef, `<lobby>/<topic>/<file name>`.
+- `npm test` validates every file (`extras/lobbies.mjs`: both languages, guidelines starting with "Answer:", levels, topics, covers, unique packRefs); `node extras/lobbies.mjs` prints the same check. The cloud build (`cloud/build-assets.js`) writes `lobby-data/index.json` and `lobby-data/<id>.json`; the local server builds them on request.
+- In the app the start screen is the lobby grid; a lobby shows its intro, a row per topic with a cell per level set (done/total, score) and "What this lobby covers". "Add" copies a lobby, topic or level set into the notebook (signed in or not); "Update" adds only the pack tasks the notebook lacks, by packRef, and never changes a task already there. The sidebar groups lobby sets as Lobby › Topic › sets; a task shows its breadcrumb.
+- Public pages: `/lobbies` and `/lobby/<id>` (EN/FI, sealed answers, KaTeX); `/?lobby=<id>[&topic=<id>]` adds from there. The old `/packs/<id>` pages redirect to `/lobby/<id>`.
+- A Drive Inbox file with `lobby:`, `topic:` and `level:` (and `setNo:`) goes into that level set, made if missing.
