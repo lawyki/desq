@@ -588,6 +588,15 @@ export function parseTaskMd(text, { expectId } = {}) {
   if (String(meta.course ?? '').trim()) inbox.course = String(meta.course).trim().slice(0, 40)
   if (String(meta.tier ?? '').trim().toLowerCase() === 'purple') inbox.tier = 'purple'
   if (['scored', 'drill'].includes(String(meta.gradingMode ?? '').trim().toLowerCase())) inbox.gradingMode = String(meta.gradingMode).trim().toLowerCase()
+  // a lobby level set (lobbies/README.md): lobby, topic and level together, setNo for a second set of that level
+  const slug = (v) => String(v ?? '').trim().toLowerCase()
+  if (/^[a-z0-9][a-z0-9-]*$/.test(slug(meta.lobby)) && /^[a-z0-9][a-z0-9-]*$/.test(slug(meta.topic)) && ['m', '1', '2', 'pink'].includes(slug(meta.level))) {
+    inbox.lobby = slug(meta.lobby)
+    inbox.topic = slug(meta.topic)
+    inbox.level = slug(meta.level)
+    const n = Math.round(Number(meta.setNo))
+    if (n > 1 && n < 100) inbox.setNo = n
+  }
   if (Object.keys(inbox).length) fields.inbox = inbox
   if (partList) {
     fields.parts = partList.map((p) => ({

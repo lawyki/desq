@@ -20,6 +20,11 @@ fs.cpSync(path.dirname(require.resolve('@digabi/mathquill/build/mathquill.css'))
 // the formula sheet (B6): every formula rendered once here, with the editor's own MathJax setup, so the panel opens
 // at once instead of asking the container for each image; if this fails the panel falls back to /math.svg
 ;(async () => {
+  // lobbies (lobbies/, written by the content chat): checked and built into lobby-data/ on every deploy, so a content
+  // push needs no rebuild. A content problem stops the deploy (npm test names the file and the problem).
+  const { writeLobbyData } = await import('../extras/lobbies.mjs')
+  const lobbies = writeLobbyData(path.join(OUT, 'lobby-data'))
+  console.log('lobbies:', lobbies.map((l) => l.id).join(', ') || 'none')
   try {
     const { allTex } = await import('../public/formulas.js')
     const { latexToSvg } = require('rich-text-editor/server/mathSvg.js')

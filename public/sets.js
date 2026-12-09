@@ -16,6 +16,10 @@ export const newId = (now = new Date().toISOString()) => now.slice(0, 10) + '-' 
 // ---------------------------------------------------------------- sets
 // The fields a client may set. taskIds only changes through setTaskOps (so task.setId stays in step), and
 // createdAt/updatedAt belong to the server.
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,60}$/
+const LEVEL_IDS = ['m', '1', '2', 'pink']
+// a task from a lobby pack: "<lobby>/<topic>/<file name without .md>" (public/lobbies.js)
+export const PACKREF_RE = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*\/(?:m|1|2|pink)(?:s[0-9]+)?-[0-9]{2,3}-[a-z0-9][a-z0-9-]*$/
 function cleanFields(body = {}, base = {}) {
   const out = { ...base }
   if ('title' in body) out.title = str(body.title, 200).trim() || 'Untitled set'
@@ -34,6 +38,20 @@ function cleanFields(body = {}, base = {}) {
     else delete out.tier
   }
   if (out.tier === 'purple') out.mode = 'practice'
+  // a level set of a lobby topic (public/lobbies.js): lobby, topic, level (m, 1, 2, pink) and setNo (2, 3, ...
+  // for a second set of the same level). All of them or none: an incomplete key leaves the set an ordinary one.
+  if (['lobby', 'topic', 'level', 'setNo'].some((k) => k in body)) {
+    const v = (k) => (k in body ? body[k] : base[k])
+    const lobby = String(v('lobby') ?? '').trim()
+    const topic = String(v('topic') ?? '').trim()
+    const level = String(v('level') ?? '').trim()
+    const setNo = Math.round(Number(v('setNo')))
+    for (const k of ['lobby', 'topic', 'level', 'setNo']) delete out[k]
+    if (SLUG_RE.test(lobby) && SLUG_RE.test(topic) && LEVEL_IDS.includes(level)) {
+      Object.assign(out, { lobby, topic, level })
+      if (setNo > 1 && setNo < 100) out.setNo = setNo
+    }
+  }
   // while an exam runs its mode, time and tier stay (cancel the exam first)
   if (base.mode === 'exam' && base.exam?.startedAt && !base.exam?.submittedAt && out.exam?.startedAt) {
     out.mode = 'exam'
@@ -255,6 +273,7 @@ export function taskStatus(t) {
     partCount: parts.length || undefined,
     gradingMode: t.gradingMode === 'scored' ? 'scored' : undefined,
     officialPoints: t.officialGrade ? t.officialGrade.points : undefined,
+    packRef: t.packRef || undefined,
   }
 }
 
@@ -268,6 +287,8 @@ export function creationFields(task, body) {
   else delete task.gradingMode
   if (body.allowStepCheck === true) task.allowStepCheck = true
   else delete task.allowStepCheck
+  if (typeof body.packRef === 'string' && PACKREF_RE.test(body.packRef)) task.packRef = body.packRef
+  else delete task.packRef
 }
 
 // ---------------------------------------------------------------- grading: parts, drill and scored tasks

@@ -14,6 +14,7 @@ import {
   taskToMd, parseTaskMd, changedFields, newTaskFromMd, imageNames, taskFileName, conflictFileName, shortId, subjectFolder,
   setFolderName, setToMd, SET_FILE,
 } from './mdconv.js'
+import * as Lobbies from './lobbies.js'
 
 export const FOLDER = 'application/vnd.google-apps.folder'
 export const SUBFOLDERS = ['Mathematics', 'Physics', 'Other', 'Inbox', 'images', 'Trash', 'data']
@@ -560,10 +561,34 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
     // 3. Inbox: each new file becomes tasks once; Desq cannot move the user's own file, inboxDone remembers it
     // A task file may name its set ("set: <title>"): the set with that title and subject is reused, or made once.
     let inboxSets = null
+    // lobby:, topic:, level: (and setNo:) name a lobby level set instead: found by that key, or made with the
+    // topic's title from the lobby catalog (desq.lobbyCatalog), whatever the file's set: says
+    let catalog
+    const lobbyOf = async (id) => {
+      if (catalog === undefined) catalog = (await desq.lobbyCatalog?.().catch(() => null)) || null
+      return (catalog || []).find((l) => l.id === id) || null
+    }
     const inboxSet = async (fields) => {
       if (!desq.listSets || !desq.createSet) return null
       inboxSets = inboxSets || (await desq.listSets()) || []
       const subject = fields.subject || 'Mathematics (long)'
+      const ib = fields.inbox
+      if (ib.lobby) {
+        const key = `${ib.lobby}/${ib.topic}/${ib.level}/${ib.setNo || 1}`
+        let set = inboxSets.find((x) => Lobbies.setKey(x) === key)
+        if (!set) {
+          const lobby = await lobbyOf(ib.lobby)
+          const tp = lobby?.topics.find((t) => t.id === ib.topic)
+          set = await desq.createSet({
+            title: Lobbies.setName(tp?.title || `${lobby?.title || ib.lobby} · ${ib.topic}`, ib.level, ib.setNo || 1),
+            subject, course: ib.course || lobby?.courses?.[0] || '',
+            lobby: ib.lobby, topic: ib.topic, level: ib.level, ...(ib.setNo ? { setNo: ib.setNo } : {}),
+            ...(lobby?.kind === 'purple' || ib.tier === 'purple' ? { tier: 'purple' } : {}),
+          })
+          inboxSets.push(set)
+        }
+        return set.id
+      }
       const key = (x) => String(x || '').trim().toLowerCase()
       let set = inboxSets.find((x) => key(x.title) === key(fields.inbox.set) && (x.subject || subject) === subject)
       if (!set) {
@@ -589,8 +614,11 @@ export async function syncPass({ drive, desq, state, canRead = false, now = () =
             const text = kind === 'text' ? await drive.text(f.id) : null
             const p = text != null ? parseTaskMd(text) : null
             if (p?.ok) {
-              const setId = p.fields.inbox?.set ? await inboxSet(p.fields) : null
-              const t = await desq.createTask({ ...newTaskFromMd(p.fields, { images: await resolveImages(p.fields) }), ...(setId ? { setId } : {}) })
+              const ib = p.fields.inbox
+              const setId = ib?.set || ib?.lobby ? await inboxSet(p.fields) : null
+              // a level II task is scored unless the file says otherwise (or its lobby is purple: always drill)
+              const scored = ib?.level === '2' && !ib.gradingMode && (await lobbyOf(ib.lobby))?.kind !== 'purple'
+              const t = await desq.createTask({ ...newTaskFromMd(p.fields, { images: await resolveImages(p.fields) }), ...(scored ? { gradingMode: 'scored' } : {}), ...(setId ? { setId } : {}) })
               taskId = t.id
               report.inbox.created++
             } else if (text != null && looksLikeTaskFile(text)) {
