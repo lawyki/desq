@@ -1,0 +1,204 @@
+{
+  "id": "algebra-1",
+  "title": "Algebra I",
+  "courses": [
+    "MAA02"
+  ],
+  "kind": "school",
+  "blurb": "Polynomials and the equations they make: expanding and factoring, quadratic and higher-order equations, inequalities, rational and root equations, parameters.",
+  "intro": "Algebra I is the toolkit for everything after it: turning expressions into the shape you need, and solving the equations and inequalities that polynomials make.\n\nStart with **expanding and factoring**, then **Pascal's triangle** for powers of a binomial. **Quadratic equations** and **higher-order equations** come next, then **polynomials** themselves: division, the factor theorem and Vieta's formulas. **Inequalities**, **rational** and **root equations** add the conditions that make answers precise, and **parameters** ask how many solutions there are.\n\nEach topic has sets that get harder: I is book level, II is matriculation B level and graded once, III goes beyond the book. The mechanical sets are long calculations for accuracy.",
+  "topics": [
+    {
+      "id": "expanding",
+      "title": "Expanding and factoring",
+      "blurb": "Special products both ways, common factors, grouping, sums of cubes."
+    },
+    {
+      "id": "pascal",
+      "title": "Pascal's triangle and binomials",
+      "blurb": "Rows of the triangle, expanding (a+b)^n, single coefficients, binomial sums."
+    },
+    {
+      "id": "quadratic",
+      "title": "Quadratic equations",
+      "blurb": "The formula, the discriminant, incomplete equations, substitutions."
+    },
+    {
+      "id": "higher-order",
+      "title": "Higher-order equations",
+      "blurb": "x^n = a, biquadratics, cubics and quartics by factoring."
+    },
+    {
+      "id": "polynomials",
+      "title": "Polynomials, division and Vieta",
+      "blurb": "Long division, the factor and remainder theorems, sums and products of roots."
+    },
+    {
+      "id": "inequalities",
+      "title": "Polynomial inequalities",
+      "blurb": "Sign charts, double roots, proving something is always positive."
+    },
+    {
+      "id": "rational",
+      "title": "Rational expressions and equations",
+      "blurb": "Simplifying with conditions, equations with denominators."
+    },
+    {
+      "id": "roots",
+      "title": "Roots and root equations",
+      "blurb": "Surds, rationalising, squaring with conditions, checks."
+    },
+    {
+      "id": "parameters",
+      "title": "Parameters and number of solutions",
+      "blurb": "Discriminants with a parameter, counting solutions."
+    }
+  ],
+  "covers": [
+    {
+      "item": "MAA02 §1 · degree, sum and product of polynomials",
+      "topics": [
+        "expanding",
+        "polynomials"
+      ]
+    },
+    {
+      "item": "MAA02 §1 · special products (a±b)², (a+b)(a−b) in both directions",
+      "topics": [
+        "expanding"
+      ]
+    },
+    {
+      "item": "MAA02 §1 · common factor and grouping",
+      "topics": [
+        "expanding",
+        "higher-order"
+      ]
+    },
+    {
+      "item": "MAA02 §2 · quadratic formula, discriminant, number of solutions",
+      "topics": [
+        "quadratic",
+        "parameters"
+      ]
+    },
+    {
+      "item": "MAA02 §2 · zero-product rule and incomplete quadratics",
+      "topics": [
+        "quadratic"
+      ]
+    },
+    {
+      "item": "MAA02 §3 · factoring ax²+bx+c = a(x−x₁)(x−x₂)",
+      "topics": [
+        "expanding",
+        "polynomials"
+      ]
+    },
+    {
+      "item": "MAA02 §3 · a polynomial from its zeros and one value",
+      "topics": [
+        "polynomials"
+      ]
+    },
+    {
+      "item": "MAA02 §4 · polynomial inequalities by sign chart",
+      "topics": [
+        "inequalities"
+      ]
+    },
+    {
+      "item": "MAA02 §5 · xⁿ = a for even and odd n, the n-th root",
+      "topics": [
+        "higher-order"
+      ]
+    },
+    {
+      "item": "MAA02 §5 · biquadratic equations by t = x²",
+      "topics": [
+        "higher-order",
+        "quadratic"
+      ]
+    },
+    {
+      "item": "MAA02 §6 · rational expressions: domain and simplifying",
+      "topics": [
+        "rational"
+      ]
+    },
+    {
+      "item": "MAA02 §6 · rational equations P/Q = 0 with Q ≠ 0",
+      "topics": [
+        "rational"
+      ]
+    },
+    {
+      "item": "MAA02 §7 · √(ab) = √a√b and √(a²) = |a|",
+      "topics": [
+        "roots"
+      ]
+    },
+    {
+      "item": "MAA02 §7 · root equations: domain, squaring condition, check",
+      "topics": [
+        "roots"
+      ]
+    },
+    {
+      "item": "YO B · parameter giving k solutions",
+      "topics": [
+        "parameters"
+      ]
+    },
+    {
+      "item": "YO B · proving an expression is always positive",
+      "topics": [
+        "inequalities",
+        "parameters"
+      ]
+    },
+    {
+      "item": "Beyond · Pascal's triangle and the binomial theorem",
+      "topics": [
+        "pascal"
+      ]
+    },
+    {
+      "item": "Beyond · long division, factor and remainder theorems",
+      "topics": [
+        "polynomials"
+      ]
+    },
+    {
+      "item": "Beyond · Vieta's formulas and symmetric expressions",
+      "topics": [
+        "polynomials",
+        "parameters"
+      ]
+    },
+    {
+      "item": "Beyond · rational root test, reciprocal equations",
+      "topics": [
+        "higher-order"
+      ]
+    },
+    {
+      "item": "Beyond · sums and differences of cubes, Sophie Germain",
+      "topics": [
+        "expanding"
+      ]
+    },
+    {
+      "item": "Beyond · nested radicals and cube-root equations",
+      "topics": [
+        "roots"
+      ]
+    },
+    {
+      "item": "Beyond · classic inequalities a²+b²+c² ≥ ab+bc+ca",
+      "topics": [
+        "inequalities"
+      ]
+    }
+  ]
+}
