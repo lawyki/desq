@@ -7,6 +7,7 @@ gradingMode: drill
 subject: Mathematics (long)
 source: Algebra I · Higher-order equations
 maxPoints: 6
+parts: a:3, b:3
 ---
 
 # No solution, or one
@@ -15,17 +16,9 @@ maxPoints: 6
 
 Solve:
 
-a) $x^4=-16$
-
-b) $2x^5+64=0$
-
 ## Task (FI)
 
 Ratkaise:
-
-a) $x^4=-16$
-
-b) $2x^5+64=0$
 
 ## Marking guidelines
 
@@ -33,4 +26,18 @@ Answer: a) no real solutions. b) x = -2.
 3 p: a) an even power is never negative.
 3 p: b) x^5 = -32, x = -2.
 
-## Answer
+## a) Task (EN)
+
+$x^4=-16$
+
+## a) Task (FI)
+
+$x^4=-16$
+
+## b) Task (EN)
+
+$2x^5+64=0$
+
+## b) Task (FI)
+
+$2x^5+64=0$

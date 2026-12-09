@@ -7,6 +7,7 @@ gradingMode: drill
 subject: Mathematics (long)
 source: Algebra I · Roots and root equations
 maxPoints: 6
+parts: a:3, b:3
 ---
 
 # Rationalise
@@ -15,17 +16,9 @@ maxPoints: 6
 
 Rationalise the denominators:
 
-a) $\dfrac{6}{\sqrt3}$
-
-b) $\dfrac{1}{\sqrt5-2}$
-
 ## Task (FI)
 
 Poista neliöjuuret nimittäjistä:
-
-a) $\dfrac{6}{\sqrt3}$
-
-b) $\dfrac{1}{\sqrt5-2}$
 
 ## Marking guidelines
 
@@ -33,4 +26,18 @@ Answer: a) 2sqrt3. b) sqrt5+2.
 3 p: a) multiply by sqrt3/sqrt3.
 3 p: b) conjugate sqrt5+2, denominator 5-4 = 1.
 
-## Answer
+## a) Task (EN)
+
+$\dfrac{6}{\sqrt3}$
+
+## a) Task (FI)
+
+$\dfrac{6}{\sqrt3}$
+
+## b) Task (EN)
+
+$\dfrac{1}{\sqrt5-2}$
+
+## b) Task (FI)
+
+$\dfrac{1}{\sqrt5-2}$

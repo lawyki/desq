@@ -7,6 +7,7 @@ gradingMode: scored
 subject: Mathematics (long)
 source: Trigonometry II · Identities and proofs
 maxPoints: 12
+parts: a:5, b:7
 ---
 
 # Two identities
@@ -15,17 +16,9 @@ maxPoints: 12
 
 Prove the identities
 
-a) $\cos^4\theta-\sin^4\theta=\cos2\theta$
-
-b) $\sin3\theta=3\sin\theta-4\sin^3\theta$
-
 ## Task (FI)
 
 Todista identiteetit
-
-a) $\cos^4\theta-\sin^4\theta=\cos2\theta$
-
-b) $\sin3\theta=3\sin\theta-4\sin^3\theta$
 
 ## Marking guidelines
 
@@ -33,4 +26,18 @@ Answer (routes): a) difference of squares: (cos^2-sin^2)(cos^2+sin^2) = cos2θ·
 5 p: a) factorisation and both identities used, one side transformed into the other.
 7 p: b) addition formula, double angle formulas, cos^2 = 1-sin^2, careful expansion. Each sign slip: -2 p.
 
-## Answer
+## a) Task (EN)
+
+$\cos^4\theta-\sin^4\theta=\cos2\theta$
+
+## a) Task (FI)
+
+$\cos^4\theta-\sin^4\theta=\cos2\theta$
+
+## b) Task (EN)
+
+$\sin3\theta=3\sin\theta-4\sin^3\theta$
+
+## b) Task (FI)
+
+$\sin3\theta=3\sin\theta-4\sin^3\theta$

@@ -7,6 +7,7 @@ gradingMode: drill
 subject: Mathematics (long)
 source: Algebra I · Polynomials, division and Vieta
 maxPoints: 12
+parts: a:6, b:6
 ---
 
 # Symmetric expressions of roots
@@ -15,17 +16,9 @@ maxPoints: 12
 
 Let $x_1$ and $x_2$ be the roots of $2x^2-5x+1=0$. Without solving the equation, compute
 
-a) $x_1^3+x_2^3$
-
-b) $\dfrac{1}{x_1^2}+\dfrac{1}{x_2^2}$
-
 ## Task (FI)
 
 Olkoot $x_1$ ja $x_2$ yhtälön $2x^2-5x+1=0$ juuret. Laske yhtälöä ratkaisematta
-
-a) $x_1^3+x_2^3$
-
-b) $\dfrac{1}{x_1^2}+\dfrac{1}{x_2^2}$
 
 ## Marking guidelines
 
@@ -37,4 +30,18 @@ Answer: a) 95/8. b) 21.
 2 p: value (21/4)/(1/4) = 21.
 2 p: exact fractions throughout, no decimals. Solving the roots explicitly instead: max 6 p.
 
-## Answer
+## a) Task (EN)
+
+$x_1^3+x_2^3$
+
+## a) Task (FI)
+
+$x_1^3+x_2^3$
+
+## b) Task (EN)
+
+$\dfrac{1}{x_1^2}+\dfrac{1}{x_2^2}$
+
+## b) Task (FI)
+
+$\dfrac{1}{x_1^2}+\dfrac{1}{x_2^2}$

@@ -7,6 +7,7 @@ gradingMode: scored
 subject: Mathematics (long)
 source: Proof and logic · Find the flaw
 maxPoints: 12
+parts: a:5, b:7
 ---
 
 # Starting from the claim
@@ -17,19 +18,11 @@ A student proves $x^2+1\ge2x$ like this:
 
 "$x^2+1\ge2x\;\Rightarrow\;x^2-2x+1\ge0\;\Rightarrow\;(x-1)^2\ge0$, which is true. $\square$"
 
-a) Why is this not a proof as written, even though every line is correct?
-
-b) Give two correct ways to write it.
-
 ## Task (FI)
 
 Opiskelija todistaa epäyhtälön $x^2+1\ge2x$ näin:
 
 "$x^2+1\ge2x\;\Rightarrow\;x^2-2x+1\ge0\;\Rightarrow\;(x-1)^2\ge0$, mikä on totta. $\square$"
-
-a) Miksi tämä ei kirjoitettuna ole todistus, vaikka jokainen rivi on oikein?
-
-b) Anna kaksi oikeaa tapaa kirjoittaa se.
 
 ## Marking guidelines
 
@@ -38,4 +31,18 @@ Answer: a) it derives a true statement from the claim; that proves nothing (a fa
 4 p: b) the forward proof.
 3 p: b) the ⇔ version with a word on why each step reverses.
 
-## Answer
+## a) Task (EN)
+
+Why is this not a proof as written, even though every line is correct?
+
+## a) Task (FI)
+
+Miksi tämä ei kirjoitettuna ole todistus, vaikka jokainen rivi on oikein?
+
+## b) Task (EN)
+
+Give two correct ways to write it.
+
+## b) Task (FI)
+
+Anna kaksi oikeaa tapaa kirjoittaa se.
