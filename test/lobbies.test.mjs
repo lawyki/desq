@@ -215,3 +215,22 @@ test('sorting: statements match through layout, each pack task once, originals b
   assert.equal(moves[1].set.id, 'S2', 'level II set is found by its key')
   assert.deepEqual(unmatched.map((t) => t.id).sort(), ['copy', 'mine'], 'the copy finds its pack task taken')
 })
+
+test('sorting: a task split into parts matches on its part statements too', () => {
+  const lobby = {
+    id: 'demo', kind: 'school', title: 'Demo', courses: ['MAA02'],
+    topics: [{ id: 'exp', title: 'Expanding', sets: [
+      { level: '1', setNo: 1, tasks: [
+        { packRef: 'demo/exp/1-01-a', promptHtml: 'Expand:', parts: [{ label: 'a', promptHtml: '<img alt="(3x-2)^2">' }, { label: 'b', promptHtml: '<img alt="(x+5)(x-5)">' }] },
+        { packRef: 'demo/exp/1-02-b', promptHtml: 'Expand:', parts: [{ label: 'a', promptHtml: '<img alt="(2x+1)^2">' }, { label: 'b', promptHtml: '<img alt="(x-4)(x+4)">' }] },
+      ] },
+    ] }],
+  }
+  const tasks = [
+    { id: 'two', promptHtml: '<p>Expand:</p>', parts: [{ label: 'a', promptHtml: '<img alt="(2x+1)^{2}">' }, { label: 'b', promptHtml: '<img alt="(x-4)(x+4)">' }] },
+    { id: 'bare', promptHtml: 'Expand:' },
+  ]
+  const { moves, unmatched } = L.sortPlan(tasks, [lobby], [])
+  assert.deepEqual(moves.map((m) => [m.task.id, m.packRef]), [['two', 'demo/exp/1-02-b']])
+  assert.deepEqual(unmatched.map((t) => t.id), ['bare'], 'a short shared statement alone matches nothing')
+})

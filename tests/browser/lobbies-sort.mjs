@@ -34,7 +34,7 @@ const tasks = [
   T('2026-12-09-st0001', { title: 'My quadratic', gradingMode: 'scored', promptHtml: relaid(A.promptHtml), answerHtml: 'my answer A', answerText: 'my answer A', gradings: [official], officialGrade: { points: 4, max_points: 12, at: official.at, answerHtml: 'my answer A', answerText: 'my answer A', gradingId: official.id }, setId: SET }),
   T('2026-12-09-st0002', { title: 'My harder one', promptHtml: B.promptHtml, answerHtml: 'b', answerText: 'b', gradings: [g(12, 12, ago(1))], setId: SET }),
   T('2026-12-09-st0003', { title: 'Something of my own', promptHtml: 'Prove that the sum of two odd numbers is even, in a way of my own.', answerHtml: 'own', answerText: 'own', gradings: [g(3, 12, ago(2))], setId: SET }),
-  T('2026-12-09-st0004', { title: 'Loose match', promptHtml: C.promptHtml }),
+  T('2026-12-09-st0004', { title: 'Loose match', promptHtml: C.promptHtml, ...(C.parts?.length ? { parts: C.parts.map((p) => ({ label: p.label, maxPoints: p.maxPoints, promptHtml: p.promptHtml, promptHtmlFi: p.promptHtmlFi, answerHtml: '', answerText: '' })) } : {}) }),
 ]
 const sets = [{ id: SET, title: 'My MAA02 session', subject: 'Mathematics (long)', course: 'MAA02', mode: 'practice', taskIds: tasks.slice(0, 3).map((t) => t.id), createdAt: ago(40), updatedAt: ago(40), exam: null }]
 if (!SIGNED_OUT) {

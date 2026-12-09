@@ -162,13 +162,16 @@ export function normStatement(html) {
 // tasks: full tasks of the notebook (id, promptHtml, packRef, copyOf); lobbies: the lobby data (lobby-data/<id>.json);
 // sets: the notebook's sets. Each task without a packRef whose statement matches a pack task nobody has yet moves to
 // that task's level set (made if missing); originals before copies, each pack task at most once.
+// a task's whole statement: the shared part and, for a task split into a), b), each part's statement
+const statementOf = (t) => [t.promptHtml || '', ...(t.parts || []).map((p) => p.promptHtml || '')].join(' ')
+
 export function sortPlan(tasks, lobbies, sets) {
   const index = new Map()
   for (const lobby of lobbies) {
     for (const tp of lobby.topics || []) {
       for (const ps of tp.sets || []) {
         for (const t of ps.tasks || []) {
-          const k = normStatement(t.promptHtml)
+          const k = normStatement(statementOf(t))
           if (k.length < 12) continue
           if (!index.has(k)) index.set(k, [])
           index.get(k).push({ lobby, tp, ps, t })
@@ -181,7 +184,7 @@ export function sortPlan(tasks, lobbies, sets) {
   const unmatched = []
   const todo = tasks.filter((t) => !t.packRef).sort((a, b) => Boolean(a.copyOf) - Boolean(b.copyOf))
   for (const task of todo) {
-    const hit = (index.get(normStatement(task.promptHtml)) || []).find((h) => !taken.has(h.t.packRef))
+    const hit = (index.get(normStatement(statementOf(task))) || []).find((h) => !taken.has(h.t.packRef))
     if (!hit) {
       unmatched.push(task)
       continue
