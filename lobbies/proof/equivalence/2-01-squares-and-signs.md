@@ -7,21 +7,18 @@ gradingMode: scored
 subject: Mathematics (long)
 source: Proof and logic · Equivalence chains
 maxPoints: 12
+parts: a:6, b:6
 ---
 
 # Squares and signs
 
 ## Task (EN)
 
-a) Prove that for $x>0$: $\;x<2\iff x^2<4$.
 
-b) Show by a counterexample that the equivalence is false when $x$ may be negative, and say which direction still holds for all real $x$.
 
 ## Task (FI)
 
-a) Todista, että kun $x>0$: $\;x<2\iff x^2<4$.
 
-b) Osoita vastaesimerkillä, ettei ekvivalenssi päde, jos $x$ voi olla negatiivinen, ja kerro, kumpi suunta pätee kaikilla reaaliluvuilla $x$.
 
 ## Marking guidelines
 
@@ -30,4 +27,18 @@ Answer: a) x^2 < 4 ⇔ (x-2)(x+2) < 0, and x+2 > 0 for x > 0, so ⇔ x-2 < 0. b)
 3 p: b) a working counterexample.
 3 p: b) the direction that survives, with a reason (x^2 < 4 ⇒ -2 < x < 2).
 
-## Answer
+## a) Task (EN)
+
+Prove that for $x>0$: $\;x<2\iff x^2<4$.
+
+## a) Task (FI)
+
+Todista, että kun $x>0$: $\;x<2\iff x^2<4$.
+
+## b) Task (EN)
+
+Show by a counterexample that the equivalence is false when $x$ may be negative, and say which direction still holds for all real $x$.
+
+## b) Task (FI)
+
+Osoita vastaesimerkillä, ettei ekvivalenssi päde, jos $x$ voi olla negatiivinen, ja kerro, kumpi suunta pätee kaikilla reaaliluvuilla $x$.

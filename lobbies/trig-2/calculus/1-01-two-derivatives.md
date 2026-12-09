@@ -7,6 +7,7 @@ gradingMode: drill
 subject: Mathematics (long)
 source: Trigonometry II · Calculus of sine and cosine
 maxPoints: 6
+parts: a:3, b:3
 ---
 
 # Two derivatives
@@ -15,17 +16,9 @@ maxPoints: 6
 
 Differentiate:
 
-a) $\sin2x$
-
-b) $\cos^2x$, and write the result with a double angle.
-
 ## Task (FI)
 
 Derivoi:
-
-a) $\sin2x$
-
-b) $\cos^2x$ ja kirjoita tulos kaksinkertaisen kulman avulla.
 
 ## Marking guidelines
 
@@ -33,4 +26,18 @@ Answer: a) 2cos 2x. b) -2 sin x cos x = -sin 2x.
 3 p: a) chain rule.
 3 p: b) chain rule and the double angle.
 
-## Answer
+## a) Task (EN)
+
+$\sin2x$
+
+## a) Task (FI)
+
+$\sin2x$
+
+## b) Task (EN)
+
+$\cos^2x$, and write the result with a double angle.
+
+## b) Task (FI)
+
+$\cos^2x$ ja kirjoita tulos kaksinkertaisen kulman avulla.

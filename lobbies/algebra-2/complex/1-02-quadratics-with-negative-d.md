@@ -7,6 +7,7 @@ gradingMode: drill
 subject: Mathematics (long)
 source: Algebra II · Complex numbers
 maxPoints: 6
+parts: a:3, b:3
 ---
 
 # Quadratics with D < 0
@@ -15,17 +16,9 @@ maxPoints: 6
 
 Solve in $\mathbb C$:
 
-a) $z^2+4=0$
-
-b) $z^2-2z+5=0$
-
 ## Task (FI)
 
 Ratkaise joukossa $\mathbb C$:
-
-a) $z^2+4=0$
-
-b) $z^2-2z+5=0$
 
 ## Marking guidelines
 
@@ -33,4 +26,18 @@ Answer: a) z = ±2i. b) z = 1 ± 2i.
 3 p: a) z^2 = -4.
 3 p: b) D = -16, sqrt(D) = 4i.
 
-## Answer
+## a) Task (EN)
+
+$z^2+4=0$
+
+## a) Task (FI)
+
+$z^2+4=0$
+
+## b) Task (EN)
+
+$z^2-2z+5=0$
+
+## b) Task (FI)
+
+$z^2-2z+5=0$

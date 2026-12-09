@@ -7,6 +7,7 @@ gradingMode: scored
 subject: Mathematics (long)
 source: Proof and logic · Find the flaw
 maxPoints: 12
+parts: a:4, b:8
 ---
 
 # A one-way equality case
@@ -17,19 +18,11 @@ Claim: for $a,b>0$, $\dfrac{a+b}{2}\ge\sqrt{ab}$, with equality if and only if $
 
 A student proves the inequality correctly and then writes for the equality case: "If $a=b$, then $\dfrac{a+b}{2}=a=\sqrt{a^2}=\sqrt{ab}$. $\square$"
 
-a) What exactly is missing?
-
-b) Write the complete equality argument.
-
 ## Task (FI)
 
 Väite: kun $a,b>0$, niin $\dfrac{a+b}{2}\ge\sqrt{ab}$, ja yhtäsuuruus pätee jos ja vain jos $a=b$.
 
 Opiskelija todistaa epäyhtälön oikein ja kirjoittaa sitten yhtäsuuruudesta: "Jos $a=b$, niin $\dfrac{a+b}{2}=a=\sqrt{a^2}=\sqrt{ab}$. $\square$"
-
-a) Mitä tarkalleen puuttuu?
-
-b) Kirjoita yhtäsuuruuden täydellinen perustelu.
 
 ## Marking guidelines
 
@@ -38,4 +31,18 @@ Answer: a) only a = b ⇒ equality is shown; the "only if" direction (equality �
 5 p: b) the identity with the square.
 3 p: b) the ⇔ chain that gives both directions at once, using that sqrt is injective on positives.
 
-## Answer
+## a) Task (EN)
+
+What exactly is missing?
+
+## a) Task (FI)
+
+Mitä tarkalleen puuttuu?
+
+## b) Task (EN)
+
+Write the complete equality argument.
+
+## b) Task (FI)
+
+Kirjoita yhtäsuuruuden täydellinen perustelu.
