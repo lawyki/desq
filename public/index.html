@@ -15,6 +15,9 @@
     try {
       const t = localStorage.getItem('desq-theme')
       document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      // the browser bar follows the theme and the space (app.js keeps it up to date)
+      const dark = document.documentElement.dataset.theme === 'dark'
+      document.querySelector('meta[name="theme-color"]').content = dark ? '#1b1e22' : localStorage.getItem('desq-space') === 'physics' ? '#0891b2' : '#0b5f9e'
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="mathquill/mathquill.css" />
@@ -22,6 +25,15 @@
   <script src="vendor/rich-text-editor-bundle.js" type="module"></script>
 </head>
 <body data-space="math">
+  <script>
+    // a link to a view (a task, a set, a lobby) opens on a phone with that view first (the list is one tap away,
+    // "Tasks"), so nothing jumps once the notebook has loaded; the start page keeps the list. The same query as isPhone()
+    if (location.hash.length > 1 && matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px)').matches) document.body.classList.add('sidebar-collapsed')
+    // the course filter keeps its place from the first paint when the notebook had courses last time
+    try {
+      if (localStorage.getItem('desq-courses') === '1') document.documentElement.classList.add('cf-boot')
+    } catch (e) {}
+  </script>
   <div class="app">
     <aside class="sidebar" id="sidebar" aria-label="Tasks and sets">
       <div class="brand">
@@ -130,7 +142,7 @@
       <div class="review-view hidden" id="review-view">
         <header class="page-head">
           <h1>Review</h1>
-          <p class="muted">Tasks to practise again: the last grade was under 75%, or it is more than 14 days old. Lowest score first, then the oldest. “Try again” opens a fresh copy with an empty answer; the earlier attempts stay under History.</p>
+          <p class="muted">Tasks to practise again: the last grade was under 75%, or it is more than 14 days old. Lowest score first, then the oldest. Covers both Mathematics and Physics. “Try again” opens a fresh copy with an empty answer; the earlier attempts stay under History.</p>
         </header>
         <label class="review-filter hidden" id="review-filter-wrap">Lobby <select id="review-lobby"></select></label>
         <ol id="review-list" class="review-list" aria-label="Tasks to review"></ol>
@@ -139,7 +151,7 @@
       <div class="progress-view hidden" id="progress-view">
         <header class="page-head">
           <h1>Progress</h1>
-          <p class="muted">A task counts with its official grade if it is a scored task, otherwise with its latest grading. University-level (purple) sets are counted apart.</p>
+          <p class="muted">A task counts with its official grade if it is a scored task, otherwise with its latest grading. University-level (purple) sets are counted apart. Covers both Mathematics and Physics.</p>
         </header>
         <div id="progress-body"></div>
       </div>
@@ -232,11 +244,11 @@
 
         <details class="block" id="guidelines-block">
           <summary><h2>Marking guidelines</h2><span class="hint">Hidden until you open it (it usually shows the answer). Optional: paste YTL's hyvän vastauksen piirteet</span></summary>
-          <textarea id="guidelines" rows="7" placeholder="e.g. 2 p: derivative correct. 2 p: zeros of the derivative. 2 p: sign table and justification ..."></textarea>
+          <textarea id="guidelines" rows="3" placeholder="e.g. 2 p: derivative correct. 2 p: zeros of the derivative. 2 p: sign table and justification ..."></textarea>
         </details>
 
         <section class="block answer-block" id="answer-block">
-          <div class="block-head"><h2>Answer</h2><span class="hint">Ctrl+E opens a formula. Write one step per formula so each step can be checked.</span>
+          <div class="block-head"><h2>Answer</h2><span class="hint" id="answer-hint">Ctrl+E opens a formula. Write one step per formula so each step can be checked.</span>
             <button type="button" class="btn ghost small fs-toggle" id="formula-btn" aria-controls="formula-panel" aria-expanded="false" aria-keyshortcuts="F" title="The formulas the exam tables allow (F)">Formula sheet</button></div>
           <div id="answer-host" class="editor-host answer"></div>
         </section>

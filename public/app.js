@@ -659,6 +659,7 @@ function setSpace(space, { keepFilter = false } = {}) {
   if (!keepFilter) state.filter = 'All'
   document.body.dataset.space = space
   $('#logo').textContent = SPACES[space].logo
+  tintBrowserBar()
   $('#space-now').textContent = `Start page. Space: ${space === 'physics' ? 'Physics' : 'Mathematics'}`
   document.querySelectorAll('#spaces button').forEach((b) => {
     b.classList.toggle('active', b.dataset.space === space)
@@ -688,11 +689,20 @@ function healFormulaImages() {
     }
     waiting.delete(src)
   }
+  // meanwhile the formula shows as its LaTeX in a quiet chip (style.css img.math-failed), not as a broken image
+  document.addEventListener(
+    'load',
+    (e) => {
+      if (e.target instanceof HTMLImageElement && e.target.classList.contains('math-failed')) e.target.classList.remove('math-failed')
+    },
+    true,
+  )
   document.addEventListener(
     'error',
     (e) => {
       const img = e.target
       if (!(img instanceof HTMLImageElement) || !/math\.svg\?/.test(img.getAttribute('src') || '')) return
+      img.classList.add('math-failed')
       const src = img.getAttribute('src')
       if (waiting.has(src)) return void waiting.get(src).add(img)
       waiting.set(src, new Set([img]))
@@ -736,7 +746,17 @@ function initBrandMenu() {
     } else if (!closeT) closeT = setTimeout(() => setOpen(false), 120)
   }
   const onOutside = (e) => {
-    if (!menu.contains(e.target)) setOpen(false)
+    if (menu.contains(e.target)) return
+    // a tap beside the quick menu only closes it: the click it makes does not also press what is underneath
+    if (menu.classList.contains('by-tap')) {
+      const eat = (c) => {
+        c.preventDefault()
+        c.stopPropagation()
+      }
+      document.addEventListener('click', eat, { capture: true, once: true })
+      setTimeout(() => document.removeEventListener('click', eat, { capture: true }), 700)
+    }
+    setOpen(false)
   }
   function setOpen(open, how = '') {
     clearTimeout(openT)
@@ -852,6 +872,10 @@ function emptyList(narrowed) {
 }
 
 function renderList() {
+  // the list is redrawn as a whole: a row that had the focus gets it back (else the next Tab starts at the top)
+  const had = document.activeElement?.closest?.('#task-list li')
+  const onCaret = Boolean(had && document.activeElement.classList.contains('caret'))
+  const refocus = had && (had.dataset.id ? `li[data-id="${had.dataset.id}"]` : had.dataset.set ? `li[data-set="${had.dataset.set}"]` : had.dataset.lobbyNode ? `li[data-lobby-node="${had.dataset.lobbyNode}"]` : null)
   const inSpace = state.tasks.filter((t) => spaceOf(t.subject) === state.space)
   const present = new Set(inSpace.map((t) => t.subject))
   // subject chips only when the space actually holds more than one subject
@@ -890,13 +914,20 @@ function renderList() {
     if (narrowed && !shown.length && !titleHit) return ''
     const open = (narrowed && shown.length > 0) || (inTree ? treeOpen('S:' + s.id, here.set === s.id) : !state.collapsed.has(s.id))
     const hide = hideScores(s)
-    const meta = [`${st.graded.length}/${st.tasks.length} done`, !hide && st.avg != null ? `${st.avg}%` : '', inTree ? '' : s.course, s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · ')
+    // the average is over the graded tasks; the set view's total also gives the share of all its points
+    const meta = [`${st.graded.length}/${st.tasks.length} done`, !hide && st.avg != null ? `avg ${st.avg}%` : '', inTree ? '' : s.course, s.mode === 'exam' ? 'exam' : ''].filter(Boolean).join(' · ')
     const toggle = inTree ? `data-tree-toggle="S:${s.id}" data-open="${open ? 1 : 0}"` : `data-toggle="${s.id}"`
     let h = `<li class="set-head${s.tier === 'purple' ? ' purple' : ''}${inTree ? ' in-tree' : ''}${state.setView === s.id ? ' active' : ''}" data-set="${s.id}" tabindex="0" title="Open the set">
       <button type="button" class="caret" ${toggle} aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the tasks of this set">▶</button>
-      <span class="s-title">${inTree ? ldot(s.level) : ''}${esc(s.title)}</span><span class="s-meta">${esc(meta)}</span></li>`
+      <span class="s-title"${inTree ? ` title="${esc(s.title)}"` : ''}>${inTree ? ldot(s.level) + esc(treeSetLabel(s)) : esc(s.title)}</span><span class="s-meta">${esc(meta)}</span></li>`
     if (open) h += shown.map((t) => taskRow(t, s, inTree)).join('') || (narrowed ? '' : `<li class="set-empty" data-in-set="${s.id}">No tasks yet: drag tasks here</li>`)
     return h
+  }
+  // under its topic a level set is named by its level (the topic is the row above); a renamed set keeps its name
+  const treeSetLabel = (s) => {
+    if (s.title !== Lobbies.setName(topicTitle(s.lobby, s.topic), s.level, s.setNo)) return s.title
+    const lv = { 1: 'I · book level', 2: 'II · scored', pink: 'III · beyond', m: 'Mechanical' }[s.level] || Lobbies.levelShort(s.level)
+    return (String(s.level) === '2' && catalog?.find((l) => l.id === s.lobby)?.kind === 'purple' ? 'II' : lv) + (s.setNo > 1 ? ` · set ${s.setNo}` : '')
   }
   // Lobby › Topic › level sets, in the catalog's order; the branch of what is open now starts unfolded
   const curSet = state.setView ? state.sets.find((s) => s.id === state.setView) : setOf(state.current ? rowOf(state.current.id) || state.current : null)
@@ -942,10 +973,14 @@ function renderList() {
   html += others
   const loose = state.course ? [] : inSpace.filter((t) => !(t.setId && setIds.has(t.setId)) && match(t))
   // "Not in a set" is also where tasks are dragged out of a set, so it stays unless a search hides everything
-  if (groups.length && !state.course && (loose.length || (!narrowed && html))) html += `<li class="loose-head" data-loose="1">Not in a set</li>`
+  if (groups.length && !state.course && (loose.length || (!narrowed && html))) {
+    html += `<li class="loose-head" data-loose="1">Not in a set</li>`
+    if (!loose.length) html += '<li class="loose-empty" data-loose="1">Drag a task here to take it out of its set</li>'
+  }
   html += loose.map((t) => taskRow(t, null)).join('')
   $('#task-list').innerHTML = html || emptyList(narrowed)
   $('#task-list').removeAttribute('aria-busy')
+  if (refocus) $('#task-list').querySelector(refocus + (onCaret ? ' .caret' : ''))?.focus({ preventScroll: true })
   renderSelectBar()
 
   const due = reviewItems().length
@@ -959,6 +994,7 @@ function renderList() {
   } else {
     $('#stats').textContent = `${n} ${n === 1 ? 'task' : 'tasks'}`
   }
+  syncSidebarToggle()
 }
 
 // ---------------------------------------------------------------- sets: sidebar groups, set view, previous/next
@@ -995,13 +1031,16 @@ function taskRow(t, set, deep = false) {
   const sc = !hide && t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
   const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : sc === '–' ? 'none' : ''
   const grading = gradingNow.has(t.id)
+  // the source is left out where the row above already says it (a lobby tree, a set of the same course)
+  const src = (t.source || '').trim()
+  const quietSrc = deep || (set && src && src === (set.course || '').trim())
   const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && !deep && 'purple-task', deep && 'deep']
     .filter(Boolean)
     .join(' ')
   return `<li data-id="${t.id}" ${set ? `data-in-set="${set.id}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
     <span class="t-title">${scored ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${t.partCount} parts</span>` : ''}</span>
     <span class="t-score ${grading ? 'grading' : cls}">${grading ? 'Grading…' : sc}</span>
-    <span class="t-meta">${esc(t.source || t.subject)} · ${fmtDate(t.updatedAt)}</span>
+    <span class="t-meta">${quietSrc ? '' : `${esc(t.source || t.subject)} · `}${fmtDate(t.updatedAt)}</span>
   </li>`
 }
 
@@ -1014,6 +1053,11 @@ function renderCourseFilter() {
   const courses = [...new Set(state.sets.map((s) => (s.course || '').trim()).filter(Boolean))].sort(byCourse)
   const sel = $('#course-filter')
   sel.classList.toggle('hidden', !courses.length)
+  // remembered for the next load, so the filter's place is kept from the first paint (index.html)
+  document.documentElement.classList.remove('cf-boot')
+  try {
+    localStorage.setItem('desq-courses', courses.length ? '1' : '')
+  } catch {}
   if (state.course && !courses.includes(state.course)) state.course = ''
   sel.innerHTML = '<option value="">All courses</option>' + courses.map((c) => `<option${c === state.course ? ' selected' : ''}>${esc(c)}</option>`).join('')
 }
@@ -1153,7 +1197,7 @@ async function renderHome() {
 
 async function openLobby(id, topic = null) {
   await flushSave()
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   captureEdits()
   state.current = null
   state.dirty = false
@@ -1169,7 +1213,7 @@ async function openLobby(id, topic = null) {
   if (row) {
     row.scrollIntoView({ block: 'start' })
     row.classList.add('flash')
-  } else $('#main').scrollTop = 0
+  } else restoreScroll('lobby:' + id)
 }
 
 let katexP = null
@@ -1228,7 +1272,7 @@ async function renderLobbyView() {
     const label = `${ldot(ps.level)}<span class="lv">${esc(Lobbies.levelShort(ps.level))}${ps.setNo > 1 ? `<sub>${ps.setNo}</sub>` : ''}</span>`
     const mode = Lobbies.levelMode(lobby.kind, ps.level)
     const tip = `${ps.name} · ${plural(ps.tasks.length, 'task', 'tasks')} · ${mode === 'scored' ? 'scored: the first grading counts' : 'drill'}`
-    if (!p.set) return `<button type="button" class="lcell add" data-ladd-topic="${esc(tp.id)}" data-ladd-level="${esc(ps.level)}" data-ladd-setno="${ps.setNo || 1}" title="${esc(tip)}. Add it to your notebook">${label}<span class="ln">${ps.tasks.length}</span><span class="la">Add</span></button>`
+    if (!p.set) return `<button type="button" class="lcell add" data-ladd-topic="${esc(tp.id)}" data-ladd-level="${esc(ps.level)}" data-ladd-setno="${ps.setNo || 1}" title="${esc(tip)}. Add it to your notebook">${label}<span class="ln">${ps.tasks.length}</span><span class="la" aria-hidden="true">+</span><span class="sr-only">Add</span></button>`
     const sc = scoreOf(pr, ps.level, lobby.kind)
     return `<button type="button" class="lcell" data-lopen="${esc(p.set.id)}" title="${esc(tip)}">${label}<span class="ln">${pr.done}/${pr.total}</span>${sc != null ? `<span class="ls">${sc}%</span>` : ''}${pr.missing ? `<span class="la">+${pr.missing}</span>` : ''}</button>`
   }
@@ -1240,7 +1284,7 @@ async function renderLobbyView() {
       const sets = tp.sets.filter((ps) => ps.level === lv)
       return `<span class="lslot">${sets.map((ps) => cell(tp, ps)).join('')}</span>`
     }).join('')
-    const btn = !tIn ? `<button type="button" class="btn small" data-ladd-topic="${esc(tp.id)}">Add</button>` : tMissing ? `<button type="button" class="btn small" data-ladd-topic="${esc(tp.id)}" title="Adds the tasks you do not have yet; your answers and gradings stay">Update</button>` : ''
+    const btn = !tIn ? `<button type="button" class="btn small" data-ladd-topic="${esc(tp.id)}" title="Adds every level set of this topic">Add topic</button>` : tMissing ? `<button type="button" class="btn small" data-ladd-topic="${esc(tp.id)}" title="Adds the tasks you do not have yet; your answers and gradings stay">Update topic</button>` : ''
     return `<li class="ltopic" id="lt-${esc(tp.id)}"><div class="lt-text"><span class="lt-title">${esc(tp.title)}</span><span class="lt-blurb">${esc(tp.blurb || '')}</span></div><div class="lt-levels">${levels}</div><div class="lt-act">${btn}</div></li>`
   }).join('')
   const covers = (lobby.covers || []).map((c) => `<li><span>${esc(c.item)}</span><span class="to">${c.topics.map((t) => `<a href="#lobby=${esc(lobby.id)}/${esc(t)}">${esc(lobby.topics.find((x) => x.id === t)?.title || t)}</a>`).join(', ')}</span></li>`).join('')
@@ -1254,7 +1298,7 @@ async function renderLobbyView() {
       </div>
       <div class="lobby-actions">${action}<a class="btn ghost" href="lobby/${esc(lobby.id)}" target="_blank" rel="noopener">Public page</a></div>
     </header>
-    ${lobby.intro ? `<div class="lobby-intro">${mini(lobby.intro)}</div>` : ''}
+    ${lobby.intro ? `<div class="lobby-intro" id="lobby-intro">${mini(lobby.intro)}</div><button type="button" class="link-btn intro-more" data-intro-more aria-expanded="false" aria-controls="lobby-intro">More about this lobby</button>` : ''}
     <div class="lt-legend" aria-hidden="true"><span></span><span class="lt-levels">${Lobbies.LEVEL_ORDER.map((lv) => `<span class="lslot">${esc(Lobbies.LEVELS[lv].name)}</span>`).join('')}</span><span></span></div>
     <ul class="ltopics">${rows}</ul>
     ${covers ? `<section class="lobby-covers"><h3>What this lobby covers</h3><ul>${covers}</ul></section>` : ''}`
@@ -1338,6 +1382,14 @@ async function openSort() {
   const go = $('#sort-go')
   go.disabled = true
   go.textContent = 'Move'
+  go.classList.remove('hidden')
+  $('#sort-cancel').textContent = 'Cancel'
+  // nothing to move (or the comparison failed): one Close button instead of Cancel and an idle Move
+  const nothing = () => {
+    go.classList.add('hidden')
+    $('#sort-cancel').textContent = 'Close'
+    $('#sort-cancel').focus()
+  }
   body.innerHTML = '<p class="muted">Comparing your tasks with every lobby…</p>'
   dlg.classList.remove('hidden')
   let plan
@@ -1351,12 +1403,12 @@ async function openSort() {
     plan = Lobbies.sortPlan(full, lobbies, state.sets)
   } catch (e) {
     body.innerHTML = `<div class="error-box">Could not compare: ${esc(e.message)}</div>`
-    return
+    return nothing()
   }
   sortUi.plan = plan
   if (!plan.moves.length) {
     body.innerHTML = `<p>None of your tasks matches a lobby task, so nothing moves.</p><p class="muted">A task matches when its English statement is the same as a lobby task's (layout and spacing aside).</p>`
-    return
+    return nothing()
   }
   const groups = new Map()
   for (const mv of plan.moves) {
@@ -1436,7 +1488,7 @@ async function runSort() {
 function renderSortOffer() {
   const n = state.tasks.filter((t) => !t.packRef && spaceOf(t.subject) === 'math').length
   $('#sort-offer').classList.toggle('hidden', !n)
-  if (n) $('#sort-offer-text').textContent = `${plural(n, 'task', 'tasks')} of yours ${n === 1 ? 'is' : 'are'} not in a lobby yet.`
+  if (n) $('#sort-offer-text').textContent = `${plural(n, 'of your tasks is', 'of your tasks are')} outside the lobbies. Some may match a lobby task.`
 }
 
 // desq.lwyki.com/?lobby=<id>[&topic=<id>] (the public pages' buttons) offers to add it once the notebook has loaded;
@@ -1624,7 +1676,7 @@ async function openSetView(id, { focusTitle = false } = {}) {
   await flushSave()
   const set = state.sets.find((s) => s.id === id)
   if (!set) return
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   captureEdits()
   state.current = null
   state.dirty = false
@@ -1642,8 +1694,8 @@ async function openSetView(id, { focusTitle = false } = {}) {
   renderSetView()
   location.hash = 'set=' + id
   renderList()
-  $('#main').scrollTop = 0
   if (isPhone()) setSidebar(false)
+  restoreScroll('set:' + id)
   if (focusTitle) $('#set-title').select()
 }
 
@@ -1680,7 +1732,7 @@ function renderSetView() {
   const pct = st.max ? Math.round((100 * st.points) / st.max) : 0
   $('#set-total').innerHTML = st.tasks.length
     ? `<tr><td></td><td>Total</td><td class="num">${st.max}</td><td class="num">${hide ? '–' : st.points}</td>
-        <td>${hide ? 'Hidden until the exam is submitted' : `${pct}% · ${st.graded.length}/${st.tasks.length} graded`}</td>
+        <td>${hide ? 'Hidden until the exam is submitted' : `${pct}%<span class="tot-more"> of all points</span> · ${st.graded.length}/${st.tasks.length} graded${st.avg != null ? `<span class="tot-more">, avg ${st.avg}%</span>` : ''}`}</td>
         <td class="bar-col"><div class="mini-bar"><div style="width:${hide ? 0 : pct}%"></div></div></td></tr>`
     : ''
   renderExamPanel(set)
@@ -1755,7 +1807,7 @@ function renderExamProgress() {
   const pct = g.total ? Math.round((100 * g.done) / g.total) : 0
   const text = g.done < g.total ? `Graded ${g.done} of ${g.total}, ${GRADE_PARALLEL} at a time…` : 'Finishing…'
   if (state.setView === g.setId) {
-    $('#set-exam').innerHTML = `<div class="exam-box"><p><strong>Grading the exam.</strong> ${text}</p><div class="exam-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${g.total}" aria-valuenow="${g.done}"><div style="width:${pct}%"></div></div></div>`
+    $('#set-exam').innerHTML = `<div class="exam-box"><p><strong>Grading the exam.</strong> ${text}</p><div class="exam-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${g.total}" aria-valuenow="${g.done}"><div style="--p:${pct / 100}"></div></div></div>`
   }
   tickExam()
 }
@@ -2129,7 +2181,11 @@ async function stepTask(delta) {
   if (!set) return
   const ids = tasksOf(set).map((x) => x.id)
   const next = ids[ids.indexOf(t.id) + delta]
-  if (next) await openTask(next)
+  if (!next) return
+  const btn = document.activeElement
+  await openTask(next)
+  // at the end of the set the pressed button turns off: the focus moves to the other one, not to the page
+  if (btn?.disabled && (btn.id === 'next-task' || btn.id === 'prev-task')) $(btn.id === 'next-task' ? '#prev-task' : '#next-task').focus()
 }
 function renderTaskSetSelect() {
   const sel = $('#task-set')
@@ -2166,11 +2222,17 @@ function applyTheme() {
   const c = themeChoice()
   const dark = c === 'dark' || (c === 'system' && Boolean(darkQuery?.matches))
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  tintBrowserBar()
   const b = $('#theme-btn')
   if (b) {
     b.textContent = `Theme: ${THEME_NAME[c]}`
     b.title = 'Change the theme: system, light or dark'
   }
+}
+// the browser's own bar: the space colour on light, the dark panel on dark (as the header below it)
+function tintBrowserBar() {
+  const m = document.querySelector('meta[name="theme-color"]')
+  if (m) m.content = document.documentElement.dataset.theme === 'dark' ? '#1b1e22' : state.space === 'physics' ? '#0891b2' : '#0b5f9e'
 }
 function setTheme(c) {
   try {
@@ -2249,6 +2311,7 @@ function mountEditor(hostId, initialValue, onChange) {
     return Boolean(el)
   }
   queueMicrotask(() => label() || setTimeout(label, 50))
+  queueMicrotask(() => watchToolbar(container) || setTimeout(() => watchToolbar(container), 50))
   return window.makeRichText({
     container,
     initialValue: initialValue || '',
@@ -2262,8 +2325,66 @@ function mountEditor(hostId, initialValue, onChange) {
   })
 }
 
+// The editor's symbol toolbar is pinned under the header while an editor has the focus (it comes and goes with
+// the focus). Its height is published as --rte-tb-h, so the page can keep the line being edited below it; its
+// formula button gets an English name (the editor package speaks only Finnish and Swedish).
+const touchOnly = () => matchMedia('(hover: none) and (pointer: coarse)').matches
+const formulaKeyHint = () => (touchOnly() ? 'Formulas: Σ Formula in the bar at the top.' : 'Formulas: Ctrl+E')
+const toolbarEl = () => [...document.querySelectorAll('.rich-text-editor-toolbar-root [data-testid="toolbar"]')].find((el) => el.getBoundingClientRect().height > 0)
+let toolbarH = 0
+function publishToolbar() {
+  const h = Math.round(toolbarEl()?.getBoundingClientRect().height || 0)
+  if (h === toolbarH) return
+  toolbarH = h
+  document.documentElement.style.setProperty('--rte-tb-h', h + 'px')
+  if (h) keepCaretInView()
+}
+const toolbarSize = typeof ResizeObserver === 'function' ? new ResizeObserver(publishToolbar) : null
+function watchToolbar(container) {
+  const root = container.querySelector('.rich-text-editor-toolbar-root')
+  if (!root) return false
+  const fix = () => {
+    for (const b of root.querySelectorAll('button')) {
+      for (const n of b.childNodes) if (n.nodeType === 3 && n.nodeValue.trim() === 'Lisää kaava') n.nodeValue = 'Formula'
+      if (/Formula$/.test(b.textContent) && !b.title) b.title = 'Add a formula (Ctrl+E)'
+    }
+    root.querySelectorAll('[data-testid="toolbar"]').forEach((tb) => toolbarSize?.observe(tb))
+    publishToolbar()
+  }
+  new MutationObserver(fix).observe(root, { childList: true, subtree: true })
+  fix()
+  return true
+}
+// the formula or the line being edited stays below the toolbar (it is drawn over the page, nothing moves down)
+function keepCaretInView() {
+  const tb = toolbarEl()
+  if (!tb) return
+  const field = document.querySelector('.editor-host .math-editor-equation-field.mq-focused')
+  let rect = field?.getBoundingClientRect()
+  if (!field) {
+    const sel = getSelection()
+    if (!sel.rangeCount || !sel.anchorNode?.parentElement?.closest('.editor-host')) return
+    const rects = sel.getRangeAt(0).getClientRects()
+    rect = rects[rects.length - 1] || sel.getRangeAt(0).getBoundingClientRect()
+  }
+  if (!rect || !rect.height) return
+  const below = tb.getBoundingClientRect().bottom + 8
+  if (rect.top < below) scroller().scrollBy({ top: rect.top - below - 8 })
+}
+let caretFrame = 0
+document.addEventListener('selectionchange', () => {
+  if (!toolbarH || caretFrame) return
+  caretFrame = requestAnimationFrame(() => {
+    caretFrame = 0
+    keepCaretInView()
+  })
+})
+
 // ---------------------------------------------------------------- task view
 async function openTask(id) {
+  // the picked row answers at once; the task may take a moment to load
+  const picked = document.querySelectorAll(`#task-list li[data-id="${id}"], #set-rows tr[data-id="${id}"], #review-list [data-id="${id}"]`)
+  picked.forEach((r) => r.classList.add('opening'))
   await flushSave()
   let t
   try {
@@ -2271,9 +2392,11 @@ async function openTask(id) {
   } catch (e) {
     toast(saves.offline || e instanceof TypeError ? 'Offline: this task opens when the connection is back.' : 'Could not open the task: ' + e.message)
     return
+  } finally {
+    picked.forEach((r) => r.classList.remove('opening'))
   }
   clearHighlights()
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   state.current = t
   renderConflict()
   state.promptHtml = t.promptHtml || ''
@@ -2318,13 +2441,10 @@ async function openTask(id) {
   renderSaveState()
   location.hash = id
   renderList()
-  // each task keeps its own scroll position (the editors settle their height a moment later)
-  const y = state.scroll[id] || 0
-  const main = $('#main')
-  main.scrollTop = y
-  for (const ms of [120, 400]) setTimeout(() => state.current?.id === id && main.scrollTop < y && (main.scrollTop = y), ms)
   // on a phone the task gets the screen; "Tasks" brings the list back
   if (isPhone()) setSidebar(false)
+  // each task keeps its own scroll position, a task not seen yet opens at its top
+  restoreScroll(id)
 }
 
 function mountAnswer() {
@@ -2657,12 +2777,64 @@ function renderScoreLine() {
 }
 
 // ---------------------------------------------------------------- phone: the sidebar folds up to its top row
-const isPhone = () => window.matchMedia('(max-width: 760px)').matches
-function setSidebar(open) {
-  document.body.classList.toggle('sidebar-collapsed', !open)
+// phones, also in landscape (a short touch screen gets the phone layout too: the same query as style.css and the
+// inline script in index.html)
+const PHONE_Q = '(max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px)'
+const isPhone = () => window.matchMedia(PHONE_Q).matches
+// The list opens at the top of the page (it sits above the view): the place in the view is kept, and closing the
+// list with its button (restore) goes back to it. Opening something from the list scrolls on its own.
+let listFromY = null
+function setSidebar(open, { restore = false } = {}) {
+  const was = !document.body.classList.contains('sidebar-collapsed')
+  if (open && !was) {
+    document.body.classList.remove('sidebar-collapsed')
+    // only a phone shows the list above the view; elsewhere the class has no look, but it must not get stuck
+    if (isPhone()) {
+      listFromY = window.scrollY
+      window.scrollTo({ top: 0 })
+    }
+  } else if (!open && was) {
+    document.body.classList.add('sidebar-collapsed')
+    if (restore && listFromY != null) window.scrollTo({ top: listFromY })
+    listFromY = null
+  }
+  syncSidebarToggle()
+}
+function syncSidebarToggle() {
+  const open = !document.body.classList.contains('sidebar-collapsed')
   const b = $('#sidebar-toggle')
   b.setAttribute('aria-expanded', String(open))
   b.textContent = open ? 'Hide tasks' : `Tasks (${state.tasks.filter((t) => spaceOf(t.subject) === state.space).length})`
+}
+
+// ---------------------------------------------------------------- scroll positions
+// What scrolls the page: #main on desktop, the document on phones and tablets (#main is not a scroll box there).
+const scroller = () => (getComputedStyle($('#main')).overflowY === 'visible' ? document.scrollingElement : $('#main'))
+// what is open now, as the key its scroll position is kept under: a task id, 'set:<id>' or 'lobby:<id>'
+function viewKey() {
+  if (state.current) return state.current.id
+  if (state.setView) return 'set:' + state.setView
+  if (state.lobbyView) return 'lobby:' + state.lobbyView
+  return null
+}
+function saveScroll() {
+  const k = viewKey()
+  // on a phone with the list open, the page shows the list, not the view
+  if (!k || (isPhone() && !document.body.classList.contains('sidebar-collapsed'))) return
+  state.scroll[k] = scroller().scrollTop
+}
+// a view opens where it was left, or at its top (the editors settle their height a moment later)
+let anchorT = 0
+function restoreScroll(key) {
+  const y = (key && state.scroll[key]) || 0
+  const el = scroller()
+  el.scrollTop = y
+  if (!y) return
+  // while the view settles, the browser's scroll anchoring would shift the page by what grows above the old place
+  el.style.overflowAnchor = 'none'
+  clearTimeout(anchorT)
+  anchorT = setTimeout(() => (el.style.overflowAnchor = ''), 450)
+  for (const ms of [120, 400]) setTimeout(() => viewKey() === key && el.scrollTop < y && (el.scrollTop = y), ms)
 }
 
 // ---------------------------------------------------------------- saving that can be trusted (B8)
@@ -3163,12 +3335,13 @@ function renderLang() {
   }
   const t = state.current
   const auto = state.config?.canTranslate
+  const fx = formulaKeyHint()
   $('#prompt-hint').textContent =
     state.translating === t?.id ? (state.translatingTo === 'fi' ? 'Making the Finnish version…' : 'Making the English version…')
     : t?.translateError ? 'Translation failed: ' + t.translateError
-    : auto ? (fi ? 'Finnish statement. Edit it and the English one follows. Formulas: Ctrl+E' : 'English statement. Edit it and the Finnish one follows. Formulas: Ctrl+E')
-    : fi ? 'Finnish statement (optional). Formulas: Ctrl+E'
-    : 'Paste or write the task statement. Formulas: Ctrl+E'
+    : auto ? (fi ? `Finnish statement. Edit it and the English one follows. ${fx}` : `English statement. Edit it and the Finnish one follows. ${fx}`)
+    : fi ? `Finnish statement (optional). ${fx}`
+    : `Paste or write the task statement. ${fx}`
 }
 
 function setLang(lang) {
@@ -3185,6 +3358,12 @@ function renderSteps(check) {
   const host = $('#tab-steps')
   // a task in parts: the check of each part under its label
   if (state.parts?.length) {
+    if (!state.parts.some((p) => p.lastCheck?.results?.length)) {
+      host.innerHTML = checksHeld()
+        ? `<p class="muted">${heldText()} The grading still checks the steps.</p>`
+        : '<p class="muted">No steps checked yet. Run “Check steps”: each part is checked on its own.</p>'
+      return
+    }
     host.innerHTML = state.parts
       .map((p) => `<h3 class="part-steps-head">Part ${esc(p.label)})</h3>${p.lastCheck?.results?.length ? stepsHtml(p.lastCheck) : '<p class="muted">Not checked yet.</p>'}`)
       .join('')
@@ -3224,8 +3403,23 @@ function stepsHtml(check) {
 async function runCheck({ quiet } = {}) {
   if (!state.current || checksHeld()) return null
   const job = checkJob()
+  if (!quiet) {
+    setTab('steps')
+    revealResults(document.activeElement === $('#check-btn') && '#tab-steps')
+  }
   await flushSave()
   return checkTask(job, { quiet })
+}
+// A run started: on a phone or tablet the results sit below the editor, so they come into view (with the busy
+// state in them). A run started from its button by keyboard moves the focus to the panel that gets the result,
+// since the button is off while the run lasts and the focus would otherwise fall back to the page.
+function revealResults(focusPanel) {
+  const r = $('#results')
+  if (scroller() === document.scrollingElement) {
+    const top = r.getBoundingClientRect().top
+    if (top > window.innerHeight * 0.4 || top < 0) r.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+  if (focusPanel) $(focusPanel).focus({ preventScroll: true })
 }
 
 // ---------------------------------------------------------------- Lean (part C, lean.js)
@@ -3498,8 +3692,8 @@ function renderGrade(entry) {
     ${official ? `<div class="official-tag">${LOCK}Official grading</div>` : scoredTask ? '<div class="official-tag practice">Practice grading</div>' : ''}
     ${official && snapshot ? `<details class="submitted"><summary>Answer as submitted</summary><div class="snap">${snapshot}</div></details>` : ''}
     <div class="score"><span class="num">${g.points}</span><span class="den">/ ${g.max_points}</span>
-      ${quality != null ? `<span class="quality" title="How close the answer is to a model answer, mathematics and written reasoning together">quality ${quality}%</span>` : ''}</div>
-    ${quality != null ? `<div class="qbar"><div style="width:${quality}%"></div></div>` : ''}
+      ${quality != null ? `<span class="quality" title="How close the answer is to a model answer, mathematics and written reasoning together">Quality ${quality}%</span>` : ''}</div>
+    ${g.max_points > 0 ? `<div class="qbar" aria-hidden="true" title="${g.points} of ${g.max_points} points"><div style="width:${Math.max(0, Math.min(100, Math.round((100 * g.points) / g.max_points)))}%"></div></div>` : ''}
     <p class="verdict">${richText(g.verdict)}</p>
     ${Array.isArray(g.parts) && g.parts.length ? `<div class="g-section"><h3>Points per part</h3>${g.parts
       .map((p) => `<div class="crit"><span>Part ${esc(p.label)})</span><span class="pts">${p.points}/${p.max_points}</span><span class="c-comment">${richText(p.comments)}</span></div>`)
@@ -3646,10 +3840,12 @@ async function runGrade() {
   const title = $('#title').value.trim() || t0.title || 'Untitled task'
   const req = gradeRequest(state)
   const job = checksHeld(t0) ? null : checkJob()
+  const pressed = document.activeElement === $('#grade-btn')
   gradingNow.set(id, { title })
   updateCheckButtons()
   setTab('grade')
   $('#tab-grade').innerHTML = GRADE_BUSY
+  revealResults(pressed && '#tab-grade')
   renderList()
   try {
     await flushSave()
@@ -3865,15 +4061,15 @@ async function restoreVersion(key) {
 const reviewItems = () => Sets.reviewQueue(state.tasks, { hidden: (t) => hideScores(setOf(t)) })
 async function openReview() {
   await flushSave()
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   state.current = null
   state.dirty = false
   renderConflict()
   showView('review')
   if (location.hash !== '#review') location.hash = 'review'
   renderList()
-  $('#main').scrollTop = 0
   if (isPhone()) setSidebar(false)
+  restoreScroll(null)
 }
 function daysAgo(days) {
   const d = Math.floor(days)
@@ -3968,15 +4164,15 @@ async function duplicateTask() {
 const progressUi = { token: 0 }
 async function openProgress() {
   await flushSave()
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   state.current = null
   state.dirty = false
   renderConflict()
   showView('progress')
   if (location.hash !== '#progress') location.hash = 'progress'
   renderList()
-  $('#main').scrollTop = 0
   if (isPhone()) setSidebar(false)
+  restoreScroll(null)
   await renderProgress()
 }
 const pctText = (v) => (v == null ? '·' : `${v}%`)
@@ -4137,7 +4333,7 @@ function searchIndex() {
 }
 async function openSearch(q = '') {
   await flushSave()
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   state.current = null
   state.dirty = false
   renderConflict()
@@ -4147,8 +4343,8 @@ async function openSearch(q = '') {
   renderSearchFilters()
   const input = $('#content-search')
   if (q || !input.value) input.value = q
-  $('#main').scrollTop = 0
   if (isPhone()) setSidebar(false)
+  restoreScroll(null)
   input.focus()
   await runSearch()
 }
@@ -4267,15 +4463,15 @@ function clearHighlights() {
 // ---------------------------------------------------------------- the trash (B2)
 async function openTrash() {
   await flushSave()
-  if (state.current) state.scroll[state.current.id] = $('#main').scrollTop
+  saveScroll()
   state.current = null
   state.dirty = false
   renderConflict()
   showView('trash')
   if (location.hash !== '#trash') location.hash = 'trash'
   renderList()
-  $('#main').scrollTop = 0
   if (isPhone()) setSidebar(false)
+  restoreScroll(null)
   // what the trash held last time may be out of date: placeholders until the list arrives
   $('#trash-body').innerHTML = '<div class="skeleton-list" aria-label="Loading the trash"><div></div><div></div><div></div></div>'
   await renderTrash()
@@ -4343,6 +4539,7 @@ async function newTask({ setId } = {}) {
 }
 
 function closeTask() {
+  saveScroll()
   captureEdits()
   state.current = null
   state.dirty = false
@@ -4351,6 +4548,7 @@ function closeTask() {
   showView('empty')
   location.hash = ''
   renderList()
+  restoreScroll(null)
 }
 
 // ---------------------------------------------------------------- command palette (Ctrl/Cmd+K) and shortcuts (?)
@@ -4699,7 +4897,7 @@ function paletteCommands() {
   if (t || viewSet) act('Back to the notebook', () => closeTask(), { words: 'close home empty' })
   if (!$('#drive-open').classList.contains('hidden')) act('Open from Google Drive', () => openDriveBrowser(), { words: 'google drive import file pdf' })
   if (drive.sync?.folderId && !drive.sync.disconnected) act('Sync with Google Drive now', () => runPass({ interactive: true }), { words: 'drive sync now' })
-  act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed')), { words: 'sidebar' })
+  act(document.body.classList.contains('sidebar-collapsed') ? 'Show the task list' : 'Hide the task list', () => setSidebar(document.body.classList.contains('sidebar-collapsed'), { restore: true }), { words: 'sidebar' })
   if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
   if (t) act('Try again with an empty answer', () => tryAgain(t.id), { words: 'retry practise practice copy fresh review' })
   if (t) act('Duplicate this task', () => duplicateTask(), { words: 'copy clone' })
@@ -4795,7 +4993,13 @@ function bind() {
   bindFormulas()
   bindPrint()
   bindSaving()
-  $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'))
+  // touch screens have no Ctrl+E and no hover: the hints name the editor's formula button and taps instead
+  if (touchOnly()) {
+    $('#answer-hint').textContent = 'To add a formula, tap Σ Formula in the bar that opens at the top. Write one step per formula so each step can be checked.'
+    $('.fs-help').textContent = 'Tap a formula to copy it, then paste it into an answer.'
+  }
+  $('#prompt-hint').textContent = `Paste or write the task statement. ${formulaKeyHint()}`
+  $('#sidebar-toggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-collapsed'), { restore: true })
   $('#new-task').onclick = () => newTask()
   $('#new-task-2').onclick = () => newTask()
   $('#sort-open').onclick = () => openSort()
@@ -4814,6 +5018,13 @@ function bind() {
     openLobby(a.dataset.lobby)
   }
   $('#lobby-view').onclick = (e) => {
+    const more = e.target.closest('[data-intro-more]')
+    if (more) {
+      const open = $('#lobby-intro').classList.toggle('open')
+      more.setAttribute('aria-expanded', String(open))
+      more.textContent = open ? 'Less about this lobby' : 'More about this lobby'
+      return
+    }
     const el = e.target.closest('[data-home],[data-lopen],[data-ladd],[data-ladd-topic]')
     if (!el) return
     e.preventDefault()
