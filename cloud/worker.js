@@ -1246,6 +1246,12 @@ function internalDesq(env, holder) {
     setTasks: (id, ops) => j('POST', `/api/sets/${id}/tasks`, ops),
     listSets: () => j('GET', '/api/sets'),
     createSet: (body) => j('POST', '/api/sets', body),
+    // the lobby catalog (built into the assets by cloud/build-assets.js): an Inbox file naming a lobby level set
+    lobbyCatalog: async () => {
+      if (!env.ASSETS) return null
+      const r = await env.ASSETS.fetch(new Request('https://desq.assets/lobby-data/index.json'))
+      return r.ok ? r.json() : null
+    },
   }
 }
 
@@ -1306,6 +1312,23 @@ export default {
       const u = new URL(request.url)
       u.pathname = '/privacy.html'
       return env.ASSETS.fetch(new Request(u, request))
+    }
+
+    // lobbies: the public catalog (/lobbies) and one lobby (/lobby/<id>) are static pages that read lobby-data/;
+    // the old pack pages lead to their lobby
+    const base = url.pathname.startsWith(BASE + '/') ? BASE : ''
+    if (/^\/lobby\/[a-z0-9-]+\/$/.test(path)) return Response.redirect(url.origin + base + path.slice(0, -1) + url.search, 301)
+    const pack = path.match(/^\/packs\/([a-z0-9-]+)(\.html)?$/)
+    if (pack) return Response.redirect(`${url.origin}${base}/lobby/${pack[1]}`, 301)
+    const lobbyPage = path === '/lobbies' || path === '/lobbies/' ? '/lobbies.html' : /^\/lobby\/[a-z0-9-]+$/.test(path) ? '/lobby.html' : null
+    if (lobbyPage && env.ASSETS && request.method === 'GET') {
+      // the assets may answer "x.html" with a redirect to "x" (html_handling); follow it inside, not in the browser
+      const u = new URL(request.url)
+      u.pathname = lobbyPage
+      let res = await env.ASSETS.fetch(new Request(u, request))
+      const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
+      if (to) res = await env.ASSETS.fetch(new Request(new URL(to, u), request))
+      return res
     }
 
     // fallback sign-in with Cloudflare Access: the Access application covers only this path, so opening it

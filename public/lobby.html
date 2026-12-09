@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lobby · Desq</title>
+<meta name="description" content="Free Desq tasks, topic by topic and level by level, in English and Finnish, with answers and marking schemes.">
+<link rel="icon" href="../favicon.svg?v=6" type="image/svg+xml">
+<link rel="icon" href="../favicon-64.png?v=6" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="stylesheet" href="../public-pages.css">
+<script>
+  try {
+    const t = localStorage.getItem('desq-theme')
+    document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  } catch {}
+</script>
+</head>
+<body>
+<header class="band top">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="../">Desq</a><span aria-hidden="true">›</span><a href="../lobbies">Lobbies</a><span aria-hidden="true">›</span><span id="crumb-here" aria-current="page"></span></nav>
+  <div class="head">
+    <div>
+      <h1 id="title">Lobby</h1>
+      <p class="meta" id="meta"></p>
+      <p class="lede" id="blurb"></p>
+    </div>
+    <div class="ctl">
+      <div class="seg" role="group" aria-label="Task language"><button type="button" id="l-en" aria-pressed="true">English</button><button type="button" id="l-fi" aria-pressed="false">Suomi</button></div>
+      <button type="button" class="btn" id="all">Open all answers</button>
+      <a class="btn primary" id="add" href="../">Add to my Desq notebook</a>
+    </div>
+  </div>
+</header>
+<main class="band">
+  <section class="intro prose" id="intro" aria-label="About this lobby"></section>
+  <nav class="toc" id="toc" aria-label="Topics"></nav>
+  <div id="topics"></div>
+  <section class="covers" id="covers-wrap" aria-labelledby="covers-h">
+    <h2 id="covers-h">What this lobby covers</h2>
+    <ul id="covers"></ul>
+  </section>
+</main>
+<footer class="band foot">
+  <p><strong>Levels.</strong> <span class="dot l-1"></span> I is book level, <span class="dot l-2"></span> II is matriculation B level and scored in Desq (the first grading is the official score), <span class="dot l-pink"></span> III goes beyond the book, <span class="dot l-m"></span> mechanical sets are long calculations for accuracy.</p>
+  <p>“Add to my Desq notebook” copies the tasks into your notebook, free, signed in or not: both languages and the marking schemes, ready to solve, step-check and grade. Without signing in they stay in this browser. Adding again only adds tasks you do not have yet.</p>
+</footer>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+<script type="module">
+import { levelShort, LEVELS } from '../lobbies.js'
+import { mini } from '../public-md.js'
+const id = location.pathname.replace(/\/$/, '').split('/').pop()
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+let lobby = null
+let lang = 'en'
+try { if (localStorage.getItem('desq-lang') === 'fi') lang = 'fi' } catch {}
+const T = {
+  en: { ans: 'Answer and marking', all: 'Open all answers', none: 'Close all answers', drill: 'drill', scored: 'scored', tasks: (n) => `${n} ${n === 1 ? 'task' : 'tasks'}`, topics: (n) => `${n} ${n === 1 ? 'topic' : 'topics'}`, answer: 'Answer', add: 'Add to my Desq notebook', addTopic: 'Add this topic', beyond: 'Beyond high school' },
+  fi: { ans: 'Vastaus ja pisteytys', all: 'Avaa kaikki vastaukset', none: 'Sulje kaikki vastaukset', drill: 'harjoitus', scored: 'pisteytetty', tasks: (n) => `${n} tehtävä${n === 1 ? '' : 'ä'}`, topics: (n) => `${n} aihe${n === 1 ? '' : 'tta'}`, answer: 'Vastaus', add: 'Lisää omaan Desqiini', addTopic: 'Lisää tämä aihe', beyond: 'Lukion jälkeen' },
+}
+const setAnchor = (tp, ps) => `s-${tp.id}-${ps.level}${ps.setNo > 1 ? '-' + ps.setNo : ''}`
+const statement = (t) => {
+  const main = lang === 'fi' && t.promptFiMd ? t.promptFiMd : t.promptMd
+  const parts = (t.parts || []).map((p) => `<div class="part"><span class="plabel">${esc(p.label)})</span>${mini(lang === 'fi' && p.promptFiMd ? p.promptFiMd : p.promptMd)}</div>`).join('')
+  return mini(main) + parts
+}
+function render() {
+  const t = T[lang]
+  const tasks = lobby.topics.reduce((a, tp) => a + tp.sets.reduce((b, ps) => b + ps.tasks.length, 0), 0)
+  document.title = `${lobby.title} · Desq`
+  document.getElementById('title').textContent = lobby.title
+  document.getElementById('crumb-here').textContent = lobby.title
+  document.getElementById('meta').innerHTML = [lobby.kind === 'purple' ? `<span class="dot purple"></span>${t.beyond}` : '', ...lobby.courses.map(esc), t.topics(lobby.topics.length), t.tasks(tasks)].filter(Boolean).join(' · ')
+  document.getElementById('blurb').textContent = lobby.blurb
+  const add = document.getElementById('add')
+  add.textContent = t.add
+  add.href = `../?lobby=${encodeURIComponent(lobby.id)}`
+  document.getElementById('intro').innerHTML = mini(lobby.intro)
+  document.getElementById('toc').innerHTML = lobby.topics.map((tp) => `<a href="#t-${tp.id}">${esc(tp.title)}</a>`).join('')
+  document.getElementById('topics').innerHTML = lobby.topics.map((tp) => `
+    <section class="topic" id="t-${tp.id}">
+      <div class="topic-head"><h2>${esc(tp.title)}</h2><a class="btn small" href="../?lobby=${encodeURIComponent(lobby.id)}&amp;topic=${encodeURIComponent(tp.id)}">${t.addTopic}</a></div>
+      <p class="blurb">${esc(tp.blurb)}</p>
+      <div class="strip">${tp.sets.map((ps) => `<a href="#${setAnchor(tp, ps)}" title="${esc(LEVELS[ps.level].about)}"><span class="dot l-${ps.level}"></span>${esc(levelShort(ps.level))}${ps.setNo > 1 ? ' · ' + ps.setNo : ''} <span class="n">${ps.tasks.length}</span></a>`).join('')}</div>
+      ${tp.sets.map((ps) => `
+        <div class="set" id="${setAnchor(tp, ps)}">
+          <h3><span class="dot l-${ps.level}"></span>${esc(ps.name)} <span class="muted">${t.tasks(ps.tasks.length)} · ${ps.mode === 'scored' ? t.scored : t.drill}</span></h3>
+          ${ps.tasks.map((k, i) => `
+            <article class="task" id="${esc(k.packRef.replace(/\//g, '--'))}">
+              <div class="no">${i + 1}</div>
+              <div>
+                <div class="task-head"><h4>${esc(k.title)}</h4><span class="pts">${k.maxPoints} p</span></div>
+                <div class="q">${statement(k)}</div>
+                <details><summary>${t.ans}</summary><div class="ans">
+                  <p class="final">${t.answer}: ${esc(k.answer)}</p>
+                  <ul>${k.marking.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>
+                </div></details>
+              </div>
+            </article>`).join('')}
+        </div>`).join('')}
+    </section>`).join('')
+  document.getElementById('covers').innerHTML = (lobby.covers || []).map((c) => `<li><span>${esc(c.item)}</span><span class="to">${c.topics.map((tid) => {
+    const tp = lobby.topics.find((x) => x.id === tid)
+    return tp ? `<a href="#t-${tp.id}">${esc(tp.title)}</a>` : ''
+  }).join(', ')}</span></li>`).join('')
+  document.getElementById('covers-wrap').classList.toggle('hidden', !(lobby.covers || []).length)
+  typeset()
+  syncAll()
+}
+function typeset() {
+  if (!window.renderMathInElement) return
+  renderMathInElement(document.querySelector('main'), { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }], throwOnError: false })
+}
+function setLang(l) {
+  lang = l
+  try { localStorage.setItem('desq-lang', l) } catch {}
+  document.documentElement.lang = l
+  document.getElementById('l-en').setAttribute('aria-pressed', String(l === 'en'))
+  document.getElementById('l-fi').setAttribute('aria-pressed', String(l === 'fi'))
+  const open = [...document.querySelectorAll('details[open]')].map((d) => d.closest('.task').id)
+  render()
+  for (const tid of open) document.getElementById(tid)?.querySelector('details')?.setAttribute('open', '')
+  syncAll()
+}
+function syncAll() {
+  const ds = [...document.querySelectorAll('main details')]
+  document.getElementById('all').textContent = ds.length && ds.every((d) => d.open) ? T[lang].none : T[lang].all
+}
+document.getElementById('l-en').onclick = () => setLang('en')
+document.getElementById('l-fi').onclick = () => setLang('fi')
+document.getElementById('all').onclick = () => {
+  const ds = [...document.querySelectorAll('main details')]
+  const openAll = !ds.every((d) => d.open)
+  for (const d of ds) d.open = openAll
+  syncAll()
+}
+document.addEventListener('toggle', (e) => { if (e.target.matches?.('main details')) syncAll() }, true)
+try {
+  const r = await fetch(`../lobby-data/${encodeURIComponent(id)}.json`)
+  if (!r.ok) throw new Error(r.status)
+  lobby = await r.json()
+  setLang(lang)
+  if (location.hash) setTimeout(() => document.getElementById(location.hash.slice(1))?.scrollIntoView(), 150)
+} catch {
+  document.getElementById('title').textContent = 'No such lobby'
+  document.getElementById('crumb-here').textContent = 'Not found'
+  document.getElementById('intro').innerHTML = '<p>This lobby does not exist, or it could not be loaded. <a href="../lobbies">See all lobbies</a>.</p>'
+  for (const x of ['covers-wrap', 'add', 'all']) document.getElementById(x).classList.add('hidden')
+}
+window.addEventListener('load', typeset)
+</script>
+</body>
+</html>

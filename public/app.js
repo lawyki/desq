@@ -909,6 +909,25 @@ async function makeSetFrom(ids) {
   })
 }
 
+// ---------------------------------------------------------------- lobbies
+// lobby-data/index.json (built from lobbies/ at deploy) lists every lobby; lobby-data/<id>.json holds its tasks.
+let catalogP = null
+function loadCatalog() {
+  catalogP = catalogP || fetch(`${BASE}/lobby-data/index.json`, { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .catch((e) => { catalogP = null; throw e })
+  return catalogP
+}
+const lobbyData = new Map()
+function loadLobby(id) {
+  if (!lobbyData.has(id)) {
+    lobbyData.set(id, fetch(`${BASE}/lobby-data/${encodeURIComponent(id)}.json`, { cache: 'no-cache' })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .catch((e) => { lobbyData.delete(id); throw e }))
+  }
+  return lobbyData.get(id)
+}
+
 // ---------------------------------------------------------------- free task packs
 // A pack (public/packs/<id>.json, built by extras/build-packs.mjs) is a few ready sets of tasks. "Add" copies them into
 // this notebook, signed in or not, in order, with their scored or drill mode; a set already here (same title) is kept.
@@ -4826,6 +4845,7 @@ function desqForSync() {
     setTasks: (id, ops) => api('POST', `/api/sets/${id}/tasks`, ops),
     listSets: () => api('GET', '/api/sets'),
     createSet: (body) => api('POST', '/api/sets', body),
+    lobbyCatalog: () => loadCatalog(),
   }
 }
 

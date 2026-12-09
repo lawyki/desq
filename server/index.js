@@ -54,6 +54,18 @@ if (BASE_PATH) {
 
 app.use(express.json({ limit: '25mb' }))
 
+// ---------- lobbies: the public catalog and lobby pages, and their JSON built live from lobbies/ (the cloud builds it
+// at deploy time); the old pack pages now lead to their lobby
+app.get(['/lobbies', '/lobbies/'], (req, res) => res.sendFile(path.join(ROOT, 'public', 'lobbies.html')))
+app.get(/^\/lobby\/[a-z0-9-]+\/$/, (req, res) => res.redirect(301, BASE_PATH + req.path.replace(/\/$/, '')))
+app.get(/^\/lobby\/[a-z0-9-]+$/, (req, res) => res.sendFile(path.join(ROOT, 'public', 'lobby.html')))
+app.get(/^\/packs\/([a-z0-9-]+)(\.html)?$/, (req, res) => res.redirect(301, `${BASE_PATH}/lobby/${req.params[0]}`))
+app.get(/^\/lobby-data\/([a-z0-9-]+)\.json$/, async (req, res) => {
+  const { lobbyDataFor } = await import('../extras/lobbies.mjs')
+  const r = lobbyDataFor(req.params[0])
+  res.status(r.status).json(r.body)
+})
+
 // ---------- static
 app.use('/', express.static(path.join(ROOT, 'public')))
 app.get('/vendor/rich-text-editor-bundle.js', (req, res) =>
