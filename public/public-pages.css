@@ -129,7 +129,7 @@ details[open] summary::before { transform: rotate(45deg); }
 
 /* the catalog: cards that lift like the app's lobby cards */
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 12px; }
-.card { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--sh-1); padding: 16px 16px 14px; text-decoration: none; transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease), transform var(--dur-2) var(--ease); }
+.card { position: relative; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--sh-1); padding: 16px 16px 14px; text-decoration: none; transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease), transform var(--dur-2) var(--ease); }
 .card h2 { font-size: 17px; margin: 0 0 2px; font-weight: 650; }
 .card.purple h2::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--purple); margin-right: 8px; vertical-align: 2px; }
 .card .meta { font-size: 12.5px; font-variant-numeric: tabular-nums; }
@@ -138,6 +138,9 @@ details[open] summary::before { transform: rotate(45deg); }
 @media (hover: hover) {
   .card:hover { border-color: var(--accent-line); box-shadow: var(--sh-2); transform: translateY(-1px); }
 }
+/* the lifted card keeps its hover while the pointer is on the edge it rose from (no flicker) */
+.card::after { content: ''; position: absolute; inset: 0 0 -3px; }
+.card:active { border-color: var(--accent-line); }
 .group { font-size: 15px; font-weight: 600; margin: 28px auto 10px; display: flex; align-items: center; }
 
 @media (min-width: 1100px) { .covers ul { columns: 2; column-gap: 32px; } }
@@ -158,6 +161,14 @@ details[open] summary::before { transform: rotate(45deg); }
   .pts { margin-left: 0; }
   .covers li { padding: 9px 0; }
   .covers .to { font-size: 13px; }
+}
+/* the lobby page before its data is here: the page keeps its height, so the footer is not drawn where the topics go */
+main.loading { min-height: 100vh; }
+/* touch: links and small buttons get finger-sized targets (the text and the layout stay as they are) */
+@media (pointer: coarse) {
+  .crumbs a { padding: 12px 0; margin: -12px 0; }
+  .covers .to a, .toc a { display: inline-block; padding: 11px 0; margin: -11px 0; }
+  .topic-head .btn.small, .strip a { min-height: 40px; }
 }
 /* reduced motion: the last rule */
 @media (prefers-reduced-motion: reduce) {

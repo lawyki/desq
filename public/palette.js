@@ -60,6 +60,7 @@ export function createPalette({ commands, shortcuts }) {
     <div class="palette-card" role="dialog" aria-modal="true" aria-label="Commands">
       <input class="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list"
         placeholder="Open a task or set, or run a command" autocomplete="off" spellcheck="false" />
+      <button type="button" class="palette-close" data-cancel>Cancel</button>
       <ul class="palette-list" id="palette-list" role="listbox" aria-label="Results"></ul>
       <div class="palette-foot">↑↓ choose · Enter run · Esc close · <a href="#" data-keys>Shortcuts (?)</a></div>
     </div>`
@@ -188,6 +189,8 @@ export function createPalette({ commands, shortcuts }) {
     const li = e.target.closest('.palette-item')
     if (li) run(Number(li.dataset.i))
   })
+  // touch screens have no Esc: a Cancel button in the input row (shown on touch and narrow screens only)
+  root.querySelector('[data-cancel]').addEventListener('click', () => close())
   root.addEventListener('mousedown', (e) => {
     if (e.target === root) close()
   })

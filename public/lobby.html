@@ -32,11 +32,11 @@
     </div>
   </div>
 </header>
-<main class="band">
+<main class="band loading">
   <section class="intro prose" id="intro" aria-label="About this lobby"></section>
   <nav class="toc" id="toc" aria-label="Topics"></nav>
   <div id="topics"></div>
-  <section class="covers" id="covers-wrap" aria-labelledby="covers-h">
+  <section class="covers hidden" id="covers-wrap" aria-labelledby="covers-h">
     <h2 id="covers-h">What this lobby covers</h2>
     <ul id="covers"></ul>
   </section>
@@ -45,8 +45,6 @@
   <p><strong>Levels.</strong> <span class="nw"><span class="dot l-1"></span> I</span> is book level, <span class="nw"><span class="dot l-2"></span> II</span> is matriculation B level and scored in Desq (the first grading is the official score), <span class="nw"><span class="dot l-pink"></span> III</span> goes beyond the book, <span class="nw"><span class="dot l-m"></span> mechanical</span> sets are long calculations for accuracy.</p>
   <p>“Add to my Desq notebook” copies the tasks into your notebook, free, signed in or not: both languages and the marking schemes, ready to solve, step-check and grade. Without signing in they stay in this browser. Adding again only adds tasks you do not have yet.</p>
 </footer>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
 <script type="module">
 import { levelShort, LEVELS } from '../lobbies.js'
 import { mini } from '../public-md.js'
@@ -108,8 +106,23 @@ function render() {
   typeset()
   syncAll()
 }
+// KaTeX loads after the page is drawn (a slow CDN delays only the formulas): the page renders without it and the
+// formulas are typeset once it is here
+let katexP = null
+function loadKatex() {
+  return (katexP = katexP || new Promise((resolve, reject) => {
+    const add = (src, next) => {
+      const sc = document.createElement('script')
+      sc.src = src
+      sc.onload = next
+      sc.onerror = reject
+      document.head.appendChild(sc)
+    }
+    add('https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js', () => add('https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js', resolve))
+  }))
+}
 function typeset() {
-  if (!window.renderMathInElement) return
+  if (!window.renderMathInElement) return void loadKatex().then(typeset, () => {})
   renderMathInElement(document.querySelector('main'), { delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }], throwOnError: false })
 }
 function setLang(l) {
@@ -141,14 +154,15 @@ try {
   if (!r.ok) throw new Error(r.status)
   lobby = await r.json()
   setLang(lang)
+  document.querySelector('main').classList.remove('loading')
   if (location.hash) setTimeout(() => document.getElementById(location.hash.slice(1))?.scrollIntoView(), 150)
 } catch {
   document.getElementById('title').textContent = 'No such lobby'
   document.getElementById('crumb-here').textContent = 'Not found'
   document.getElementById('intro').innerHTML = '<p>This lobby does not exist, or it could not be loaded. <a href="../lobbies">See all lobbies</a>.</p>'
   for (const x of ['covers-wrap', 'add', 'all']) document.getElementById(x).classList.add('hidden')
+  document.querySelector('main').classList.remove('loading')
 }
-window.addEventListener('load', typeset)
 </script>
 </body>
 </html>
