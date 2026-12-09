@@ -642,7 +642,7 @@ body[data-space='physics'] .spaces::before { transform: translateX(100%); }
 
 /* the editors: one quiet box, a ring on focus (the formulas keep their own look) */
 /* the editor's symbol toolbar is pinned to the top of the window: start it under the header so no row is hidden */
-.rich-text-editor-toolbar-root [data-testid="toolbar"] { top: var(--header-h) !important; z-index: 43 !important; box-shadow: 0 8px 18px -12px var(--shadow); }
+.rich-text-editor-toolbar-root [data-testid="toolbar"] { top: var(--header-h) !important; z-index: 39 !important; box-shadow: 0 8px 18px -12px var(--shadow); }
 .editor-host .rich-text-editor { border: 1px solid var(--line) !important; border-radius: var(--r-ctl) !important; padding: 10px 12px !important; background: var(--panel-2) !important; font-family: inherit !important; color: var(--ink); }
 /* no transition on the editable box itself: a running transition there delays the editor's change event,
    so an edit typed just before closing the task could miss its save */
