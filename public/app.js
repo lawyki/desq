@@ -854,7 +854,7 @@ function taskRow(t, set, deep = false) {
   const hide = hideScores(set)
   const scored = Sets.effectiveMode(t, set) === 'scored'
   const sc = !hide && t.lastScore != null ? `${t.lastScore}/${t.maxPoints}` : t.stepErrors ? `${t.stepErrors} ✗` : '–'
-  const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : ''
+  const cls = !hide && t.lastScore != null ? scoreClass(t.lastScore, t.maxPoints) : sc === '–' ? 'none' : ''
   const grading = gradingNow.has(t.id)
   const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && !deep && 'purple-task', deep && 'deep']
     .filter(Boolean)
@@ -3445,7 +3445,7 @@ function renderHistory() {
     gs
       .map((g, i) => ({ g, i }))
       .reverse()
-      .map(({ g, i }) => `<button type="button" class="hist" data-i="${i}"><span>${fmtDate(g.at)}${isOfficial(g) ? '<span class="h-tag">Official</span>' : ''}</span><span class="h-pts">${g.result.points}/${g.result.max_points}</span></button>`)
+      .map(({ g, i }) => `<button type="button" class="hist" data-i="${i}"><span>${fmtDate(g.at)}${isOfficial(g) ? '<span class="h-tag">Official</span>' : ''}</span><span class="h-pts ${scoreClass(g.result.points, g.result.max_points)}">${g.result.points}/${g.result.max_points}</span></button>`)
       .join('') +
     attemptsHtml()
 }
@@ -3898,9 +3898,9 @@ async function renderProgress() {
   const card = (label, value, sub = '', cls = '') => `<div class="pg-card ${cls}"><div class="pg-label">${label}</div><div class="pg-value">${value}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div>`
   const cards = [
     card('Tasks done', `${o.done}/${o.total}`, 'graded at least once'),
-    card('Average', pctText(o.avg), 'official or latest grade', pctClass(o.avg)),
-    card('Scored average', pctText(o.scoredAvg), o.scoredCount ? `${plural(o.scoredCount, 'official score', 'official scores')}` : 'no official scores yet', pctClass(o.scoredAvg)),
-    card('Drill average', pctText(o.drillAvg), 'latest grading of drill tasks', pctClass(o.drillAvg)),
+    card('Average', pctText(o.avg), 'official or latest grade', pctClass(o.avg) || 'none'),
+    card('Scored average', pctText(o.scoredAvg), o.scoredCount ? `${plural(o.scoredCount, 'official score', 'official scores')}` : 'no official scores yet', pctClass(o.scoredAvg) || 'none'),
+    card('Drill average', pctText(o.drillAvg), 'latest grading of drill tasks', pctClass(o.drillAvg) || 'none'),
     o.purpleCount ? card('Purple', pctText(o.purpleAvg), `${o.purpleDone}/${o.purpleCount} done in university-level sets`, 'purple') : '',
   ].join('')
   const groups = m.groups
