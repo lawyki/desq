@@ -1,6 +1,6 @@
 # Two-way Google Drive sync: spec
 
-Status: phase 1 (two-way sync in the browser) and phase 2 (sync with no tab open: code flow, encrypted refresh token, a server pass every 10 minutes, Disconnect, privacy page) built and live on desq.lwyki.com (7 Dec 2026). Not yet shown live: done criterion 9 (all tabs closed, a Drive edit arrives within 10 min). Written 4 Dec 2026, against commit 4a0f1cb ("Open from Drive").
+Status: phase 1 (two-way sync in the browser) and phase 2 (sync with no tab open: code flow, encrypted refresh token, a server pass every 10 minutes, Disconnect, privacy page) built and live on desqlab.com (7 Dec 2026). Not yet shown live: done criterion 9 (all tabs closed, a Drive edit arrives within 10 min). Written 4 Dec 2026, against commit 4a0f1cb ("Open from Drive").
 
 ## Goal
 

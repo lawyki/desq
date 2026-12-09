@@ -45,6 +45,9 @@
   <p>Syncing happens in your open Desq tab: a while after you save, every few minutes while the tab is open, and when you click "Sync now". When you connect Drive (or click "Drive: connect again"), Google also gives Desq lasting ("offline") access with the same permissions you approved, nothing more, so Desq's server can sync every 10 minutes when no Desq tab is open and you never have to sign in to Drive again. What Desq keeps for this is Google's refresh token, stored encrypted (AES-GCM) in Desq's storage on Cloudflare and used only to make short-lived access tokens for the syncing; it is never shown to anyone or sent anywhere but Google.</p>
   <p>To stop it, click "Disconnect" in the Drive line of the sidebar: Desq tells Google to revoke the access and deletes the stored token. You can also remove Desq's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. Either way the files already in your Drive stay there, and your tasks stay in Desq.</p>
 
+  <h2>Moving to desqlab.com</h2>
+  <p>Desq used to live at desq.lwyki.com and now lives at desqlab.com. If you used Desq there without signing in, your notebook was kept only in that browser. On your first visit after the move, Desq packs it once, keeps it in Desq's storage on Cloudflare under a random one-time link, and unpacks it into desqlab.com in the same browser. Once it has arrived, the copy is set aside and never shown to anyone else. Your notebook in the old browser storage is not deleted.</p>
+
   <h2>Deleting your data</h2>
   <p>Delete tasks inside Desq, or email the address below to have your whole notebook removed.</p>
 

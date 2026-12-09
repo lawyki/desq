@@ -1,7 +1,7 @@
 // one grading of the parts task C live as a visitor, leaving and coming back while it runs; prints the Grade tab
 import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)('playwright')
-const APP = 'https://desq.lwyki.com'
+const APP = 'https://desqlab.com'
 const math = (l) => `<img src="/math.svg?latex=${encodeURIComponent(l)}" alt="${l}">`
 const now = new Date().toISOString()
 const tag = Math.random().toString(16).slice(2, 6)

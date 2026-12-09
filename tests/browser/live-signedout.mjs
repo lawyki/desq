@@ -1,10 +1,10 @@
-// desq.lwyki.com as a signed-out visitor, plus the new routes and assets, after the Drive sync deploy.
+// desqlab.com as a signed-out visitor, plus the new routes and assets, after the Drive sync deploy.
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import { OUT } from './lib.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
-const SITE = 'https://desq.lwyki.com'
+const SITE = 'https://desqlab.com'
 const results = []
 const ok = (name, cond, extra = '') => {
   results.push({ name, pass: Boolean(cond), extra })

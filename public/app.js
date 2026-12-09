@@ -1439,7 +1439,7 @@ function renderSortOffer() {
   if (n) $('#sort-offer-text').textContent = `${plural(n, 'task', 'tasks')} of yours ${n === 1 ? 'is' : 'are'} not in a lobby yet.`
 }
 
-// desq.lwyki.com/?lobby=<id>[&topic=<id>] (the public pages' buttons) offers to add it once the notebook has loaded;
+// desqlab.com/?lobby=<id>[&topic=<id>] (the public pages' buttons) offers to add it once the notebook has loaded;
 // the old ?pack=algebra-1 is the lobby algebra-1
 async function lobbyFromUrl() {
   const u = new URL(location.href)

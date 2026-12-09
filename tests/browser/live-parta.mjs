@@ -1,10 +1,10 @@
-// Part A on desq.lwyki.com as a signed-out visitor (the notebook in IndexedDB, grading through /api/public/*).
+// Part A on desqlab.com as a signed-out visitor (the notebook in IndexedDB, grading through /api/public/*).
 // Uses real gradings (FREE_GRADES_PER_DAY counts them by IP): one exam of two tasks, one of them in parts, with FI on.
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import { OUT } from './lib.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
-const SITE = 'https://desq.lwyki.com'
+const SITE = 'https://desqlab.com'
 const SHOTS = `${OUT}/shots-live`
 fs.mkdirSync(SHOTS, { recursive: true })
 const results = []

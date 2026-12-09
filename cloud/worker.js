@@ -108,7 +108,7 @@ function latexFallbackSvg(latex) {
 // handed over (public/moved.html -> /api/handoff -> public/handoff.html). Its /api, images and scripts keep working,
 // so open tabs keep saving and the owner's Apps Script backup keeps reading /api/export. MOVE_LIVE turns the
 // redirects on; until then both addresses serve Desq. Tests set the addresses through env.
-const MOVE_LIVE = false
+const MOVE_LIVE = true
 function moveConfig(env) {
   const origin = env.DESQ_ORIGIN || 'https://desqlab.com'
   const host = new URL(origin).host

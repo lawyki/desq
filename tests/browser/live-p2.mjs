@@ -1,8 +1,8 @@
-// desq.lwyki.com after the phase 2 deploy, before the secrets are set: the new code is there, the routes are
+// desqlab.com after the phase 2 deploy, before the secrets are set: the new code is there, the routes are
 // guarded, the privacy page explains offline access, and the signed-out page works as before.
 import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)('playwright')
-const SITE = 'https://desq.lwyki.com'
+const SITE = 'https://desqlab.com'
 const results = []
 const ok = (name, cond, extra = '') => {
   results.push(Boolean(cond))

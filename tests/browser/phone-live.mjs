@@ -1,4 +1,4 @@
-// The phone layout on desq.lwyki.com as a signed-out visitor: a new task opens the editor (iPhone 13).
+// The phone layout on desqlab.com as a signed-out visitor: a new task opens the editor (iPhone 13).
 import { createRequire } from 'node:module'
 import { OUT } from './lib.mjs'
 const { chromium, devices } = createRequire(import.meta.url)('playwright')
@@ -8,7 +8,7 @@ const p = await ctx.newPage()
 const errs = []
 p.on('pageerror', (e) => errs.push(e.message))
 p.on('dialog', (d) => d.accept())
-await p.goto('https://desq.lwyki.com/', { waitUntil: 'networkidle' })
+await p.goto('https://desqlab.com/', { waitUntil: 'networkidle' })
 await p.click('#new-task')
 await p.waitForSelector('#editor-view:not(.hidden)')
 await p.waitForTimeout(500)

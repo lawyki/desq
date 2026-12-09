@@ -61,4 +61,4 @@ Settings for a run: `APP` (the address, default the suite's own), `NAME` (a labe
 | `c-api.mjs`, `c-lean.mjs`, `lean-switch.mjs` | `lean` (`c-lean` also `lean-out`) | Lean: formalise, approve, run, the Lean tab, runs kept per task |
 | `c-grade.mjs` | `local-lean`, after `c-lean.mjs` | the grader gets the Lean summary only while the answer is the verified one |
 
-These run against desq.lwyki.com and need no local start. They use real gradings, which count towards the day's free gradings for your IP: `live-parta.mjs`, `live-signedout.mjs`, `live-p2.mjs`, `c-live.mjs`, `gs-c-live.mjs`, `phone-live.mjs`.
+These run against desqlab.com and need no local start. They use real gradings, which count towards the day's free gradings for your IP: `live-parta.mjs`, `live-signedout.mjs`, `live-p2.mjs`, `c-live.mjs`, `gs-c-live.mjs`, `phone-live.mjs`.

@@ -1,6 +1,6 @@
 # Roadmap: task sets, polish, Lean proof checking
 
-Status: parts A, B and C built and live on desq.lwyki.com (7 Dec 2026). Written 4 Dec 2026. Read together with `docs/drive-two-way-sync.md`.
+Status: parts A, B and C built and live on desqlab.com (7 Dec 2026). Written 4 Dec 2026. Read together with `docs/drive-two-way-sync.md`.
 
 Build order:
 
@@ -9,7 +9,7 @@ Build order:
 3. **C. Lean proof checking.**
 4. **Drive sync phase 1**, then phase 2 (separate spec).
 
-Ship and test each part on desq.lwyki.com before starting the next. Commit in small steps to `main` of lawyki/desq; a push deploys.
+Ship and test each part on desqlab.com before starting the next. Commit in small steps to `main` of lawyki/desq; a push deploys.
 
 Goal: Desq should feel like real study software, not a demo. That means fast, keyboard-friendly and consistent, with no dead ends, every action undoable, clear empty states, and no layout jumps. It must work for the signed-in cloud notebook, for signed-out visitors (IndexedDB) and for the local server (`server/index.js`) alike.
 

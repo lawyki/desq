@@ -8,10 +8,10 @@ import { FakeDrive, FOLDER } from '../../test/fakedrive.mjs'
 import { taskToMd, parseTaskMd } from '../../public/mdconv.js'
 
 const APP = 'http://localhost:8787' // the Worker (local wrangler dev)
-// LIVE=1: the page and its scripts come from desq.lwyki.com (the deployed front end); its /api and /images
+// LIVE=1: the page and its scripts come from desqlab.com (the deployed front end); its /api and /images
 // calls go to the local Worker, since the live one needs a real Google sign-in
 const LIVE = process.env.LIVE === '1'
-const PAGE = LIVE ? 'https://desq.lwyki.com' : APP
+const PAGE = LIVE ? 'https://desqlab.com' : APP
 const SHOTS = `${OUT}/shots${LIVE ? '-live' : ''}`
 fs.mkdirSync(SHOTS, { recursive: true })
 const results = []
@@ -150,7 +150,7 @@ try {
   await page.goto(PAGE + '/')
   if (LIVE) {
     const live = await page.evaluate(async () => (await (await fetch('/drivesync.js', { cache: 'no-store' })).text()).length)
-    ok('LIVE: the page runs the deployed front end', live > 1000 && (await page.evaluate(() => location.host)) === 'desq.lwyki.com', `drivesync.js ${live} bytes`)
+    ok('LIVE: the page runs the deployed front end', live > 1000 && (await page.evaluate(() => location.host)) === 'desqlab.com', `drivesync.js ${live} bytes`)
   }
   await page.waitForSelector('#task-list li[data-id]')
   await page.waitForFunction(() => document.querySelector('#drive').textContent.trim().length > 0)

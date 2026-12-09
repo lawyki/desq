@@ -1,10 +1,10 @@
-// C live: desq.lwyki.com as a signed-out visitor (the task lives only in this test browser's IndexedDB), real Claude,
+// C live: desqlab.com as a signed-out visitor (the task lives only in this test browser's IndexedDB), real Claude,
 // the live Lean container. A real MAA02 chain with one planted error must be ✗ at exactly that step.
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import { OUT } from './lib.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
-const APP = process.env.APP || 'https://desq.lwyki.com'
+const APP = process.env.APP || 'https://desqlab.com'
 const SHOTS = `${OUT}/shots-c-live`
 fs.mkdirSync(SHOTS, { recursive: true })
 let fails = 0

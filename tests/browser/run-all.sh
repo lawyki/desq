@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the local browser suites, each on a fresh start.sh, and prints one line per suite. Mocks only: no Claude,
-# Google, Lean or desq.lwyki.com needed. Exits 1 if any suite failed. About 20 minutes.
+# Google, Lean or desqlab.com needed. Exits 1 if any suite failed. About 20 minutes.
 HERE="$(cd "$(dirname "$0")" && pwd)"
 failed=()
 suite() { # mode, file, then VAR=value settings for the suite
