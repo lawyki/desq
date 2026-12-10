@@ -259,8 +259,13 @@ ${stepCheckSummary(task.lastCheck)}${leanBlock(task.leanSummary)}`
     if (!/tool_choice/.test(String(e.message || e))) throw e
     msg = await client.messages.create({ ...request, tool_choice: { type: 'auto' } })
   }
-  const tool = msg.content.find((b) => b.type === 'tool_use')
-  if (!tool) throw new Error('The model did not return a grade.')
+  let tool = msg.content.find((b) => b.type === 'tool_use')
+  if (!tool) {
+    // an answer without the tool call (rare): ask once more before giving up
+    msg = await client.messages.create({ ...request, tool_choice: { type: 'auto' } })
+    tool = msg.content.find((b) => b.type === 'tool_use')
+  }
+  if (!tool) throw new Error('The model did not return a grade. Try again.')
   return { model: msg.model, usage: msg.usage, grade: normalise(tool.input, maxPoints, parts) }
 }
 

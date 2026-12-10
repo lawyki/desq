@@ -9,7 +9,9 @@ class StepChecker {
     this.root = root
     this.queue = []
     this.proc = null
-    this.timeoutMs = 60000
+    // the checker ends a stuck step itself (6 s) and a whole answer at 30 s (stepcheck.py); this is the last line of
+    // defence, for a worker that does not answer at all
+    this.timeoutMs = 45000
   }
 
   pythonPath() {
@@ -18,10 +20,11 @@ class StepChecker {
   }
 
   start() {
-    this.proc = spawn(this.pythonPath(), [path.join(this.root, 'checker', 'stepcheck.py')], {
+    const proc = spawn(this.pythonPath(), [path.join(this.root, 'checker', 'stepcheck.py')], {
       stdio: ['pipe', 'pipe', 'inherit'],
     })
-    const rl = readline.createInterface({ input: this.proc.stdout })
+    this.proc = proc
+    const rl = readline.createInterface({ input: proc.stdout })
     rl.on('line', (line) => {
       const job = this.queue.shift()
       if (!job) return
@@ -31,24 +34,50 @@ class StepChecker {
       } catch (e) {
         job.reject(e)
       }
+      this.arm()
     })
-    this.proc.on('exit', () => {
+    proc.stdin.on('error', () => {}) // a worker that died: its exit handler deals with the queue
+    proc.on('exit', () => {
+      if (this.proc !== proc) return
       this.proc = null
-      while (this.queue.length) this.queue.shift().reject(new Error('Step checker stopped'))
+      // the request that was being worked on fails; the ones waiting behind it had nothing to do with it, so they
+      // go to a fresh worker (once)
+      const waiting = this.queue.splice(0)
+      const head = waiting.shift()
+      if (head) {
+        clearTimeout(head.timer)
+        head.reject(new Error(head.timedOut ? 'Step checker timed out' : 'Step checker stopped'))
+      }
+      for (const job of waiting) {
+        if (job.retried) job.reject(new Error('Step checker stopped'))
+        else {
+          job.retried = true
+          this.send(job)
+        }
+      }
     })
   }
 
-  check(items) {
+  // the clock runs for the request the worker is on, not for the ones still waiting their turn
+  arm() {
+    const head = this.queue[0]
+    if (!head || head.timer) return
+    head.timer = setTimeout(() => {
+      head.timedOut = true
+      if (this.proc) this.proc.kill('SIGKILL') // a stuck SymPy computation: the exit handler restarts the worker
+    }, this.timeoutMs)
+  }
+
+  send(job) {
     if (!this.proc) this.start()
+    this.queue.push(job)
+    this.proc.stdin.write(job.line)
+    this.arm()
+  }
+
+  check(items) {
     return new Promise((resolve, reject) => {
-      const job = { resolve, reject }
-      job.timer = setTimeout(() => {
-        // a stuck SymPy computation: restart the worker
-        reject(new Error('Step checker timed out'))
-        if (this.proc) this.proc.kill()
-      }, this.timeoutMs)
-      this.queue.push(job)
-      this.proc.stdin.write(JSON.stringify({ id: Date.now(), items }) + '\n')
+      this.send({ resolve, reject, line: JSON.stringify({ id: Date.now(), items }) + '\n' })
     })
   }
 }

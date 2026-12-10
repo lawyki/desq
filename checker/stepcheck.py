@@ -11,6 +11,7 @@ import json
 import re
 import signal
 import sys
+import time
 import random
 import warnings
 
@@ -22,12 +23,13 @@ from sympy.core.function import AppliedUndef
 from sympy.parsing.latex import parse_latex
 
 ITEM_TIMEOUT = 6  # seconds per math item
+REQUEST_BUDGET = 30  # seconds for a whole request: the steps after that are reported as not checked
 
 FUNC_NAMES = {"f", "g", "h", "F", "G", "H", "p", "q", "r", "s", "v", "u", "D", "P", "N", "T", "V", "A"}
 
 
-class Timeout(Exception):
-    pass
+class Timeout(BaseException):
+    """A step took too long. Not an Exception, so no "except Exception" (here or inside SymPy) swallows it."""
 
 
 def _alarm(signum, frame):
@@ -35,6 +37,15 @@ def _alarm(signum, frame):
 
 
 signal.signal(signal.SIGALRM, _alarm)
+
+
+def _start_timer(seconds):
+    # repeats every second after the first shot: if something does swallow a Timeout, the next one still ends the step
+    signal.setitimer(signal.ITIMER_REAL, seconds, 1.0)
+
+
+def _stop_timer():
+    signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 # ---------------------------------------------------------------- normalisation
@@ -179,10 +190,32 @@ class Context:
         except Exception:
             pass
         try:
-            expr = expr.doit()
+            expr = _doit(expr)
         except Exception:
             pass
         return expr
+
+
+def _number_limits(e):
+    return all(len(l) == 3 and l[1].is_number and l[2].is_number for l in e.limits)
+
+
+def _doit(expr):
+    """doit(), except that a sum or product up to a symbol (n) stays as written: SymPy's search for its closed form
+    can take minutes. Those are compared by sampling instead (is_identity)."""
+    if not expr.has(sp.Sum, sp.Product):
+        return expr.doit()
+    held = {}
+
+    def hold(e):
+        if _number_limits(e):
+            return e.doit()
+        d = sp.Dummy("held")
+        held[d] = e
+        return d
+
+    out = expr.replace(lambda e: isinstance(e, (sp.Sum, sp.Product)), hold).doit()
+    return out.xreplace(held) if held else out
 
 
 def unknowns(expr):
@@ -191,23 +224,53 @@ def unknowns(expr):
 
 # ---------------------------------------------------------------- semantics
 
+def _integer_symbols(expr):
+    """Symbols that only make sense as whole numbers: limits of sums and products, arguments of factorials and
+    binomial coefficients. Sampling gives them small integers (a sum up to n = 1.37 means nothing)."""
+    out = set()
+    for e in expr.atoms(sp.Sum, sp.Product):
+        for l in e.limits:
+            for bound in l[1:]:
+                out |= bound.free_symbols
+    for e in expr.atoms(sp.factorial, sp.binomial):
+        for arg in e.args:
+            out |= arg.free_symbols
+    return out
+
+
+def _sample_value(expr, vals):
+    v = expr.subs(vals)
+    if v.has(sp.Sum, sp.Product):
+        v = v.doit()  # number limits now: a finite sum
+    return complex(sp.N(v))
+
+
 def is_identity(a, b):
     """True / False / None (unknown) for a == b as expressions."""
-    try:
-        d = sp.simplify(a - b)
-        if d == 0:
-            return True
-    except Exception:
-        d = None
+    discrete = (a - b).has(sp.Sum, sp.Product)
+    d = None
+    if not discrete:  # simplify() on a symbolic sum can run for minutes; sums are compared by sampling
+        try:
+            d = sp.simplify(a - b)
+            if d == 0:
+                return True
+        except Exception:
+            d = None
     syms = list((a - b).free_symbols)
+    whole = _integer_symbols(a) | _integer_symbols(b)
     # numeric sampling
     rnd = random.Random(7)
     agree, tested = 0, 0
     for _ in range(12):
-        vals = {s: sp.Float(rnd.uniform(0.3, 2.7)) for s in syms}
+        # whole-number symbols descend in name order (n above k), so n - k and binomials stay meaningful
+        vals = {s: sp.Float(rnd.uniform(0.3, 2.7)) for s in syms if s not in whole}
+        top = rnd.randint(5, 9)
+        for s_ in sorted(whole & set(syms), key=str, reverse=True):
+            vals[s_] = sp.Integer(top)
+            top = rnd.randint(1, max(1, top - 1))
         try:
-            va = complex(sp.N(a.subs(vals)))
-            vb = complex(sp.N(b.subs(vals)))
+            va = _sample_value(a, vals)
+            vb = _sample_value(b, vals)
         except Exception:
             continue
         if any(map(lambda z: z != z, [va.real, vb.real])):
@@ -518,6 +581,7 @@ def check(items):
     prev_cond = None
     prev_last_expr_tex = None
     pending_connective = "UNK"
+    deadline = time.monotonic() + REQUEST_BUDGET
     for idx, item in enumerate(items):
         if item.get("kind") != "math":
             txt = item.get("value", "")
@@ -543,7 +607,12 @@ def check(items):
                 continue
             if sidx > 0:
                 connective = {"@IFF@": "IFF", "@IMP@": "IMP", "@RIMP@": "RIMP"}[seps[sidx - 1]]
-            signal.alarm(ITEM_TIMEOUT)
+            left = deadline - time.monotonic()
+            if left <= 0.5:
+                results.append({"index": idx, "segment": sidx, "latex": raw if len(segments) == 1 else seg, "status": "unknown",
+                                "message": "Not checked: the check of this answer ran out of time.", "parsed": ""})
+                continue
+            _start_timer(min(ITEM_TIMEOUT, left))
             try:
                 ctx.reset = False
                 status, msg, parsed, cond = analyse_statement(seg, ctx, prev_cond, connective)
@@ -556,7 +625,7 @@ def check(items):
             except Exception as e:  # noqa
                 status, msg, parsed = "unknown", "Could not interpret this formula (%s)." % _short(e), ""
             finally:
-                signal.alarm(0)
+                _stop_timer()
             results.append({"index": idx, "segment": sidx, "latex": raw if len(segments) == 1 else seg,
                             "status": status, "message": msg, "parsed": parsed})
             # remember last part of chain for continuation lines

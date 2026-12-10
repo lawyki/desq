@@ -877,10 +877,16 @@ async function handleData(path, request, env) {
     // a scored task's step checks wait for the official grading: the grader still gets one, made here
     const checkHere = checksLocked(t, set)
     if (checkHere) {
+      // a step check that fails or times out never stops the grading: the grader then works without it
       const check = async (list) => {
         if (!list.some((i) => i.kind === 'math')) return null
-        const out = await callCompute(env, '/internal/check', { items: list })
-        return { at: new Date().toISOString(), items: list, results: out.results || [] }
+        try {
+          const out = await callCompute(env, '/internal/check', { items: list })
+          return { at: new Date().toISOString(), items: list, results: out.results || [] }
+        } catch (e) {
+          console.error('step check before grading failed:', String(e.message || e))
+          return null
+        }
       }
       if (parts) {
         for (const p of parts) {
