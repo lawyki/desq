@@ -40,6 +40,28 @@ test('a sum up to n is checked by sampling whole numbers, quickly', { skip: !sym
   }
 })
 
+test('an equation SymPy cannot solve quickly is left uncompared, and a new definition is not a wrong rewrite', { skip: !sympy }, async () => {
+  const c = new StepChecker(ROOT)
+  try {
+    const t0 = Date.now()
+    const { results } = await c.check([
+      math('\\left(2x-\\frac{1}{x}\\right)^8=\\sum_{k=0}^8\\binom{8}{k}a^{8-k}b^k'),
+      math('a=2x'),
+      math('b=-\\frac{1}{x}'),
+      math('\\binom{8}{k}\\left(2x\\right)^{8-k}\\left(-\\frac{1}{x}\\right)^k=\\frac{8!}{k!\\left(8-k\\right)!}\\left(2x\\right)^{8-k}\\left(-\\frac{1}{x}\\right)^k=Ax^4'),
+      math('2a+4b=8'),
+      math('a+2b=5'),
+    ])
+    const st = results.map((r) => r.status)
+    assert.ok(!results.some((r) => /Timed out/.test(r.message)), 'no step runs into its time limit')
+    assert.ok(!['warn', 'error'].includes(st[1]) && !['warn', 'error'].includes(st[2]), 'a = 2x and b = -1/x are definitions, not wrong steps')
+    assert.equal(st[5], 'warn', 'a real wrong rewrite is still caught')
+    assert.ok(Date.now() - t0 < 15000)
+  } finally {
+    c.proc?.kill()
+  }
+})
+
 // a stand-in worker: answers every line, except that a request with "hang" in it never answers
 function fakeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desq-checker-'))

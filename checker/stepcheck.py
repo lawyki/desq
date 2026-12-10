@@ -48,6 +48,35 @@ def _stop_timer():
     signal.setitimer(signal.ITIMER_REAL, 0)
 
 
+class _Limit:
+    """A shorter time limit for one optional attempt inside a step (with _Limit(1.5) as lim: ...). If the attempt
+    runs out of time it is given up (lim.timed_out) and the step goes on with what is left of its own time."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self.timed_out = False
+
+    def __enter__(self):
+        self.outer = signal.getitimer(signal.ITIMER_REAL)[0]
+        self.t0 = time.monotonic()
+        self.inner = self.outer == 0 or self.seconds < self.outer
+        if self.inner:
+            signal.setitimer(signal.ITIMER_REAL, self.seconds, 1.0)
+        return self
+
+    def __exit__(self, etype, value, tb):
+        if not self.inner:
+            return False  # the step's own limit is the nearer one: its Timeout is the step's
+        if self.outer:
+            signal.setitimer(signal.ITIMER_REAL, max(0.05, self.outer - (time.monotonic() - self.t0)), 1.0)
+        else:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        if etype is Timeout:
+            self.timed_out = True
+            return True
+        return False
+
+
 # ---------------------------------------------------------------- normalisation
 
 CONNECTIVE_TEXT = {
@@ -330,6 +359,21 @@ def fmt_set(sset):
         return str(sset)
 
 
+def _solvable_for(eq, v):
+    """Whether solving eq for v is worth trying: no sums, products, factorials or binomials, and if it is a
+    polynomial in v, of degree at most 4 (a general solution of a higher one says nothing about a step)."""
+    e = eq.lhs - eq.rhs
+    if e.has(sp.Sum, sp.Product, sp.factorial, sp.binomial):
+        return False
+    try:
+        num = sp.fraction(sp.together(e))[0]
+        if num.is_polynomial(v):
+            return sp.Poly(num, v).degree() <= 4
+    except Exception:
+        pass
+    return sp.count_ops(e) <= 80
+
+
 def compare_conditions(prev: Condition, cur: Condition, connective: str):
     """Return (status, message) for moving from prev to cur."""
     syms_p, syms_c = prev.symbols(), cur.symbols()
@@ -358,24 +402,35 @@ def compare_conditions(prev: Condition, cur: Condition, connective: str):
             and len(cur.disjuncts[0]) == 1 and isinstance(prev.disjuncts[0][0], sp.Eq) and isinstance(cur.disjuncts[0][0], sp.Eq)):
         p, c = prev.disjuncts[0][0], cur.disjuncts[0][0]
         if set(syms_p) & set(syms_c):
-            try:
-                ratio = sp.simplify((c.lhs - c.rhs) / (p.lhs - p.rhs))
-                if ratio.is_number and ratio != 0:
-                    return "ok", "Equivalent to the previous step (multiplied by a nonzero constant)."
-            except Exception:
-                pass
+            # each attempt has a short limit of its own: an equation SymPy cannot solve quickly is left uncompared
+            # instead of using up the step's time
+            with _Limit(1.5):
+                try:
+                    ratio = sp.simplify((c.lhs - c.rhs) / (p.lhs - p.rhs))
+                    if ratio.is_number and ratio != 0:
+                        return "ok", "Equivalent to the previous step (multiplied by a nonzero constant)."
+                except Exception:
+                    pass
             # try solving for a shared symbol
             for v in sorted(set(syms_p) & set(syms_c), key=str):
-                try:
-                    sp1 = set(sp.solve(p, v))
-                    sc1 = set(sp.solve(c, v))
-                    if sp1 and sc1:
-                        if all(any(sp.simplify(a - b) == 0 for b in sc1) for a in sp1) and \
-                           all(any(sp.simplify(a - b) == 0 for b in sp1) for a in sc1):
-                            return "ok", "Equivalent to the previous step (same solution for $%s$)." % sp.latex(v)
-                        return "warn", "Solving for $%s$ gives different results than the previous step." % sp.latex(v)
-                except Exception:
+                if not (_solvable_for(p, v) and _solvable_for(c, v)):
                     continue
+                with _Limit(1.5):
+                    try:
+                        sp1 = set(sp.solve(p, v))
+                        sc1 = set(sp.solve(c, v))
+                        if sp1 and sc1:
+                            if all(any(sp.simplify(a - b) == 0 for b in sc1) for a in sp1) and \
+                               all(any(sp.simplify(a - b) == 0 for b in sp1) for a in sc1):
+                                return "ok", "Equivalent to the previous step (same solution for $%s$)." % sp.latex(v)
+                            new = sorted(set(syms_c) - set(syms_p), key=str)
+                            if new and set(syms_p) - set(syms_c):
+                                # each line has a symbol the other lacks ("a = 2x", then "b = -1/x"): a new relation,
+                                # not a rewrite of the previous one
+                                return "info", "A new relation (it brings in $%s$), not compared with the previous step." % ", ".join(sp.latex(x) for x in new)
+                            return "warn", "Solving for $%s$ gives different results than the previous step." % sp.latex(v)
+                    except Exception:
+                        continue
     if not (set(syms_p) & set(syms_c)):
         return "info", "New equation (different unknowns), not compared with the previous step."
     return "unknown", "Could not compare this step with the previous one automatically."
