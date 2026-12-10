@@ -101,12 +101,7 @@ export async function formaliseStatement({ taskText, partText, lang = 'en', feed
 }
 
 const cleanStatement = (s) => String(s || '').trim().replace(/\s*:=[\s\S]*$/, '').replace(/^```\w*\s*|```$/g, '').trim()
-function statementShape(s) {
-  if (!new RegExp(`^theorem ${L.THEOREM}[\\s(:{\\[]`).test(s)) return `The statement must start with "theorem ${L.THEOREM}".`
-  if (s.split(L.PLACEHOLDER).length > 2) return 'ANSWER may appear only once.'
-  if (s.length > 2000) return 'The statement is too long.'
-  return ''
-}
+const statementShape = (s) => L.statementProblem(s)
 
 // ---------------------------------------------------------------- 2. the answer
 const LINE = obj({ code: str, step: { type: ['integer', 'null'] } })
@@ -275,6 +270,9 @@ export async function leanAction({ action, lean, body = {}, lang = 'en', check, 
       ? { suitable: true, statement: r.statement, readable: r.readable, answerType: r.answerType, lang, madeAt: now, approvedAt: null }
       : { suitable: false, reason: r.reason, lang, madeAt: now, approvedAt: null }
   }
+  // a statement that did not come from formaliseStatement as it is (edited in a browser, an import or a file) is
+  // never approved or run
+  if ((action === 'approve' || action === 'run') && lean?.statement && L.statementProblem(lean.statement)) throw fail(409, 'This Lean statement cannot be used. Make the statement again.')
   if (action === 'approve') {
     if (!lean?.statement || typeof body.statement !== 'string' || body.statement !== lean.statement) throw fail(409, 'The statement changed. Read it again before approving it.')
     const { statementEdited, ...rest } = lean

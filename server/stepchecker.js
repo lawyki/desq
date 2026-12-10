@@ -12,6 +12,7 @@ class StepChecker {
     // the checker ends a stuck step itself (6 s) and a whole answer at 30 s (stepcheck.py); this is the last line of
     // defence, for a worker that does not answer at all
     this.timeoutMs = 45000
+    this.maxWaiting = 12
   }
 
   pythonPath() {
@@ -76,6 +77,8 @@ class StepChecker {
   }
 
   check(items) {
+    // one worker checks one answer at a time: a long line of waiting requests is turned away instead of timing out
+    if (this.queue.length >= this.maxWaiting) return Promise.reject(new Error('The step checker is busy. Try again in a moment.'))
     return new Promise((resolve, reject) => {
       this.send({ resolve, reject, line: JSON.stringify({ id: Date.now(), items }) + '\n' })
     })

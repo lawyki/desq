@@ -25,6 +25,11 @@
   @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
   .done .bar::after { animation: none; width: 100%; background: var(--good); }
   @media (prefers-reduced-motion: reduce) { .card, .bar::after { animation: none; } }
+  .choice { display: none; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .ask .choice { display: flex; }
+  .ask .bar { display: none; }
+  .choice button { min-height: 40px; padding: 0 16px; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  .choice .go { color: #fff; font-weight: 600; background: var(--accent); border-color: var(--accent); }
   .file { display: none; margin-top: 14px; }
   .pick .file { display: block; }
   .pick .bar { display: none; }
@@ -37,15 +42,23 @@
   <h1 id="title">Bringing your notebook over</h1>
   <p id="text">From desq.lwyki.com, the old address. This takes a moment.</p>
   <div class="bar" aria-hidden="true"></div>
+  <div class="choice"><button type="button" id="bring" class="go">Bring it into this browser</button><button type="button" id="skip">Skip</button></div>
   <div class="file"><input type="file" id="file" accept="application/json,.json" aria-label="A notebook file downloaded from desq.lwyki.com" /></div>
 </main>
 <script type="module">
   import { openDb, unpack } from './handoff.js'
   const q = new URLSearchParams(location.search)
   const token = q.get('t') || ''
-  const raw = q.get('to') || '/'
-  // only a path on this address
-  const to = raw.startsWith('/') && !raw.startsWith('//') ? raw : '/'
+  // where to go afterwards: only a place on this address (the browser resolves it, so "/\\other.site" and the like
+  // cannot lead away)
+  const to = (() => {
+    try {
+      const u = new URL(q.get('to') || '/', location.origin)
+      return u.origin === location.origin ? u.pathname + u.search + u.hash : '/'
+    } catch {
+      return '/'
+    }
+  })()
   const card = document.getElementById('card')
   const say = (title, text) => {
     document.getElementById('title').textContent = title
@@ -71,9 +84,23 @@
       return setTimeout(() => location.replace(to), 900)
     }
     if (!res.ok) throw new Error(`The notebook could not be fetched (${res.status}).`)
-    await bringIn(await res.json())
-    await fetch(`api/handoff/${encodeURIComponent(token)}/done`, { method: 'POST' }).catch(() => {})
-    setTimeout(() => location.replace(to), 1100)
+    const bundle = await res.json()
+    // a link can carry anyone's notebook: nothing is added to this browser until its owner says so
+    const n = (name) => (Array.isArray(bundle?.stores?.[name]) ? bundle.stores[name].length : 0)
+    card.classList.add('ask')
+    say('Bring your notebook over?', `A notebook from desq.lwyki.com is waiting: ${plural(n('tasks'), 'task', 'tasks')} and ${plural(n('sets'), 'set', 'sets')}. It is added to this browser; nothing here is replaced. If you did not just come from desq.lwyki.com, skip it.`)
+    document.getElementById('skip').onclick = () => location.replace('/')
+    document.getElementById('bring').onclick = async () => {
+      card.classList.remove('ask')
+      try {
+        await bringIn(bundle)
+        await fetch(`api/handoff/${encodeURIComponent(token)}/done`, { method: 'POST' }).catch(() => {})
+        setTimeout(() => location.replace(to), 1100)
+      } catch (e) {
+        say('Not brought over yet', `${e.message || e} Your notebook is safe on desq.lwyki.com. Reload this page to try again.`)
+      }
+    }
+    document.getElementById('bring').focus()
   }
 
   // without a token: bring in a notebook file downloaded from the old address

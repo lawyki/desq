@@ -40,6 +40,24 @@ app.use((req, res, next) => {
   next()
 })
 
+// ---------- only this computer's own pages talk to this server
+// Desq has no login of its own, so a web page elsewhere must not reach it by pointing its own domain name at
+// 127.0.0.1 (DNS rebinding). A browser that connects straight to this port under such a name says so in the Host
+// header (name and port): that is refused. localhost, IP addresses, names of the local network and anything in
+// ALLOWED_HOSTS (comma-separated) are fine; a tunnel or proxy in front (which sends its own Host, without this port)
+// is not affected, and neither is the cloud container (ALLOW_PUBLIC=1).
+const LOCAL_NAME = /^(localhost|[^.]+|.*\.(local|lan|home|internal|localhost)|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\])$/i
+const ALLOWED_HOSTS = String(process.env.ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+app.use((req, res, next) => {
+  if (process.env.ALLOW_PUBLIC === '1') return next()
+  const m = /^(.*?)(?::(\d+))?$/.exec(String(req.headers.host || '').toLowerCase())
+  const [name, port] = [m[1], m[2]]
+  if (port && port === String(process.env.PORT || 5180) && !LOCAL_NAME.test(name) && !ALLOWED_HOSTS.includes(name)) {
+    return res.status(403).send('Desq: this address is not this computer. Open http://localhost:' + port + ' (or add the name to ALLOWED_HOSTS in .env).')
+  }
+  next()
+})
+
 // Serve the app under a path prefix too (e.g. https://example.com/desq/) as well as at /.
 const BASE_PATH = (process.env.BASE_PATH ?? '/desq').replace(/\/+$/, '')
 if (BASE_PATH) {
@@ -111,8 +129,9 @@ app.get('/math.svg', (req, res) => {
 
 // ---------- pasted images (screenshots of graphs etc.)
 app.post('/api/images', express.raw({ type: 'image/*', limit: '20mb' }), (req, res) => {
-  const type = req.headers['content-type'] || 'image/png'
-  const ext = type.includes('jpeg') ? 'jpg' : type.includes('gif') ? 'gif' : 'png'
+  // pasted pictures only (as in the cloud version)
+  const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[String(req.headers['content-type'] || 'image/png').split(';')[0].trim().toLowerCase()]
+  if (!ext || !Buffer.isBuffer(req.body)) return res.status(415).json({ error: 'Only PNG, JPEG, GIF and WebP pictures can be pasted.' })
   const name = crypto.createHash('sha1').update(req.body).digest('hex').slice(0, 16) + '.' + ext
   fs.writeFileSync(path.join(IMG_DIR, name), req.body)
   res.json({ src: '/images/' + name })

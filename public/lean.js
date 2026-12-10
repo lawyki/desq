@@ -80,8 +80,13 @@ const FORBIDDEN_WORDS = [
   'prefix', 'postfix', 'instance', 'def', 'abbrev', 'structure', 'class', 'inductive', 'attribute', 'local', 'scoped',
   'open', 'namespace', 'section', 'variable', 'universe', 'set_option', 'import', 'initialize', 'builtin_initialize',
   'export', 'mutual', 'ofReduceBool', 'ofNat_decide', 'decide_eq_true_eq_unsafe', 'Lean', 'Elab', 'Meta', 'TacticM', 'CoreM', 'MetaM',
+  // more ways to run code while a file is checked, or to read files
+  'run_meta', 'by_elab', 'simproc', 'simproc_decl', 'dsimproc', 'notation3', 'include_str', 'declare_syntax_cat', 'binder_predicate',
+  'deriving', 'unsafeCast', 'dbg_trace', 'dbgTrace', 'panic',
 ]
 const FORBIDDEN_RE = new RegExp(`(?<![\\w.'])(${FORBIDDEN_WORDS.join('|')})(?![\\w'])`)
+// namespaces that reach the system or Lean's own machinery, however they are written (_root_.IO, Lean.Elab ...)
+const FORBIDDEN_NAMESPACE_RE = /(?<![\w'])(_root_|IO|Lean|Elab|Meta|System|Process|FS|TacticM|CoreM|MetaM|TermElabM|CommandElabM)(?![\w'])/
 
 // [{ text, line }] for each problem; [] when the code is fine
 export function safetyProblems(src) {
@@ -89,7 +94,7 @@ export function safetyProblems(src) {
   const problems = []
   const lines = code.split('\n')
   lines.forEach((l, i) => {
-    const w = FORBIDDEN_RE.exec(l)
+    const w = FORBIDDEN_RE.exec(l) || FORBIDDEN_NAMESPACE_RE.exec(l)
     if (w) problems.push({ line: i + 1, text: `“${w[1]}” is not allowed in a checked proof.` })
     if (/#[A-Za-z_]/.test(l)) problems.push({ line: i + 1, text: 'Commands such as #eval or #print are not allowed.' })
     if (/@\[/.test(l)) problems.push({ line: i + 1, text: 'Attributes (@[...]) are not allowed.' })
@@ -205,6 +210,22 @@ export function assemble({ statement, lines = [], helpers = [] }) {
 }
 
 export const withPreamble = (source) => PREAMBLE + '\n' + source
+
+// A theorem statement that may be approved and run: the one header "theorem desq_task ... : ..." with no body, no
+// second command and nothing the safety rules forbid. Statements are written by the server; this is checked again
+// whenever one comes back (from a browser, an import, a stored task), so a statement made elsewhere cannot run.
+// Returns '' or what is wrong.
+export function statementProblem(statement) {
+  const s = String(statement ?? '')
+  if (!new RegExp(`^theorem ${THEOREM}[\\s(:{\\[]`).test(s)) return `The statement must start with "theorem ${THEOREM}".`
+  if (s.length > 2000) return 'The statement is too long.'
+  if (s.split(PLACEHOLDER).length > 2) return `${PLACEHOLDER} may appear only once.`
+  const code = codeOnly(s)
+  if (code.includes(':=')) return 'The statement must not have a body.'
+  if (/(?<![\w.'])(theorem|lemma|example)(?![\w'])/.test(code.slice('theorem'.length))) return 'The statement must be one theorem.'
+  const bad = safetyProblems(`${s} := by\n  skip`)
+  return bad.length ? bad[0].text : ''
+}
 
 // the safety rule "the theorem statement must be byte-identical to the approved one": exactly one copy of the
 // approved header (with the answer filled in), followed by the proof

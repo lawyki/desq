@@ -105,7 +105,7 @@ Desq only listens on `localhost`, and it has **no login of its own**. Anyone who
 2. Add a self-hosted Access application for that hostname with a policy that allows only your own email.
 3. Open `https://projects.example.com/desq/`.
 
-Your API key stays in `.env` on your computer; the web version is the same Desq, so grading works. As a safety net, Desq refuses requests that arrive through Cloudflare without an Access login (set `ALLOW_PUBLIC=1` only if you really want it open). Do not open the port to the internet directly.
+Your API key stays in `.env` on your computer; the web version is the same Desq, so grading works. As a safety net, Desq refuses requests that arrive through Cloudflare without an Access login (set `ALLOW_PUBLIC=1` only if you really want it open). Do not open the port to the internet directly. Desq also refuses a browser that reaches its port under a public domain name (a web page elsewhere could otherwise point its own name at your computer); if you open it that way on purpose, list the name in `ALLOWED_HOSTS` in `.env`.
 
 ## Run it in the cloud (optional)
 

@@ -151,3 +151,32 @@ test('the Lean test set passes the rules a real check applies before Lean (the L
     for (const l of t.lines) assert.ok(l.step === null || (Number.isInteger(l.step) && l.step <= t.steps.length), `${t.id}: ${l.code}`)
   }
 })
+
+test('safety: ways around the word list are closed, and a statement is one bare theorem header', () => {
+  const body = ' := by\n  trivial'
+  for (const src of [
+    'run_meta do\n  let o ← _root_.IO.Process.output {cmd:="sh"}\ntheorem desq_task : True' + body,
+    'theorem desq_task : (by_elab return .const ``True []) ' + body,
+    'theorem desq_task : True' + body + '\n  exact _root_.Lean.Elab.foo',
+    'simproc foo (_) := fun _ => pure .continue\ntheorem desq_task : True' + body,
+    'notation3 "x" => 1\ntheorem desq_task : True' + body,
+    'theorem desq_task : (include_str "/etc/passwd").length = 0' + body,
+    'theorem desq_task : True' + body + '\n  have := System.FilePath.mk "x"',
+  ]) assert.ok(L.safetyProblems(src).length > 0, src)
+  // statements
+  assert.equal(L.statementProblem('theorem desq_task (x : ℝ) (h : x ^ 2 = 4) : x = 2 ∨ x = -2'), '')
+  assert.equal(L.statementProblem('theorem desq_task : (2 : ℝ) + 2 = ANSWER'), '')
+  assert.equal(L.statementProblem('theorem desq_task (x : ℝ)\n    (h : 0 < x) :\n    Real.sqrt (x ^ 2) = x'), '')
+  for (const bad of [
+    'run_meta do\n  pure ()\ntheorem desq_task : True',
+    'theorem desq_task : True := trivial\ntheorem other : False',
+    'theorem desq_task : True\ntheorem other : False',
+    'theorem desq_task : True\n#eval 1',
+    'theorem desq_task : (by_elab x)',
+    'theorem other : True',
+    'theorem desq_task : ANSWER = ANSWER',
+    'theorem desq_task : _root_.IO.FS.readFile "x" = y',
+    '',
+    null,
+  ]) assert.notEqual(L.statementProblem(bad), '', String(bad))
+})

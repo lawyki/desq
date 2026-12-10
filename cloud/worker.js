@@ -45,6 +45,7 @@ export class DesqCompute extends Container {
 export class LeanCompute extends Container {
   defaultPort = 8080
   sleepAfter = '10m'
+  enableInternet = false // it checks proofs with what is in its image: nothing in it needs the network
 }
 
 // DEV_LEAN_URL (local tests under wrangler dev only): a checker/lean/server.mjs running elsewhere
@@ -562,11 +563,16 @@ async function underDailyLimit(env, kind, limit) {
 // ---------------------------------------------------------------- free use without signing in
 // The notebook itself then lives in the visitor's browser; the Worker only checks steps and grades
 // (FREE_GRADES_PER_DAY a day per visitor, counted by IP address, default 6).
+// what a visitor may send at once: a step check or a Lean request is text, a grading can carry pasted pictures
+const PUBLIC_MAX = { '/api/public/check': 512 * 1024, '/api/public/lean': 1024 * 1024, '/api/public/grade': 12 * 1024 * 1024 }
+const shortItems = (list, n) => (Array.isArray(list) ? list.slice(0, n) : []).filter((i) => i && typeof i === 'object').map((i) => (i.kind === 'math' || i.kind === 'text' ? { ...i, value: String(i.value ?? '').slice(0, 4000) } : i))
+
 async function handlePublic(path, request, env) {
   if (request.method !== 'POST') return null
+  if (PUBLIC_MAX[path] && Number(request.headers.get('content-length') || 0) > PUBLIC_MAX[path]) return json({ error: 'That is too much to send at once.' }, 413)
   if (path === '/api/public/check') {
     const { items = [] } = await request.json().catch(() => ({}))
-    return json(await callCompute(env, '/internal/check', { items: items.slice(0, 400) }))
+    return json(await callCompute(env, '/internal/check', { items: shortItems(items, 400) }))
   }
   if (path === '/api/public/grade') {
     const body = await request.json().catch(() => ({}))
@@ -595,7 +601,7 @@ async function handlePublic(path, request, env) {
     if (!free.ok) {
       return json({ error: `You have used today's ${free.limit} free gradings. Sign in with Google (free) for more; step checks still work.` }, 429)
     }
-    const result = await callCompute(env, '/internal/grade', { task, items: body.items || [], promptItems: body.promptItems || [], parts: parts.length ? parts : undefined, lang: body.lang === 'fi' ? 'fi' : 'en' })
+    const result = await callCompute(env, '/internal/grade', { task, items: list(body.items, 4000), promptItems: list(body.promptItems, 2000), parts: parts.length ? parts : undefined, lang: body.lang === 'fi' ? 'fi' : 'en' })
     return json({ at: new Date().toISOString(), model: result.model, usage: result.usage, result: result.grade, freeLeft: free.left })
   }
   // Lean (part C) without signing in: the browser keeps the task and its Lean statement; each formalisation and each
@@ -608,22 +614,44 @@ async function handlePublic(path, request, env) {
       const h = await leanHealth(env)
       if (!h.ready) return json({ error: LEAN_STARTING, starting: true }, 503)
     }
+    const src = body.lean && typeof body.lean === 'object' ? body.lean : {}
+    const s = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '')
+    const lean = src.statement ? { suitable: true, statement: s(src.statement, 2000), readable: s(src.readable, 1200), answerType: s(src.answerType, 60), approvedAt: s(src.approvedAt, 40) || null, sig: s(src.sig, 80) } : null
+    // the browser keeps the statement, so it comes back with the signature this server gave it: a statement made
+    // anywhere else is never approved or run
+    if ((body.action === 'approve' || body.action === 'run') && !(lean && sameText(lean.sig, await leanSig(env, lean)))) {
+      return json({ error: 'This Lean statement was not made here. Make the statement again.' }, 409)
+    }
     let free = null
     if (body.action === 'statement' || body.action === 'run') {
       free = await useFreeGrade(env, request)
       if (!free.ok) return json({ error: `You have used today's ${free.limit} free gradings and Lean runs. Sign in with Google (free) for more; step checks still work.` }, 429)
     }
-    const src = body.lean && typeof body.lean === 'object' ? body.lean : {}
-    const s = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '')
-    const lean = src.statement ? { suitable: true, statement: s(src.statement, 2000), readable: s(src.readable, 1200), answerType: s(src.answerType, 60), approvedAt: s(src.approvedAt, 40) || null } : null
     try {
       const out = await leanAction({ action: String(body.action || ''), lean, body, lang: body.lang === 'fi' ? 'fi' : 'en', check: leanCheck(env), ...leanApi(env) })
+      if (body.action === 'statement' && out?.statement) out.sig = await leanSig(env, out)
       return json({ lean: out, ...(free ? { freeLeft: free.left } : {}) })
     } catch (e) {
       return json({ error: String(e.message || e) }, e.status || 500)
     }
   }
   return null
+}
+
+// The signature of a Lean statement made for a visitor (HMAC-SHA256 under a key only this Worker can derive).
+async function leanSig(env, lean) {
+  const enc = new TextEncoder()
+  const seed = await crypto.subtle.digest('SHA-256', enc.encode('desq-lean-statement-v1:' + (env.LEAN_SIGN_KEY || env.DRIVE_TOKEN_KEY || env.ANTHROPIC_API_KEY || 'dev')))
+  const key = await crypto.subtle.importKey('raw', seed, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const mac = await crypto.subtle.sign('HMAC', key, enc.encode(`${lean.statement}\n${lean.answerType || ''}`))
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+// equal strings, compared without stopping at the first difference
+function sameText(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
 }
 
 // one of a signed-out visitor's free gradings for today (FREE_GRADES_PER_DAY, counted per IP address)
@@ -636,6 +664,8 @@ async function useFreeGrade(env, request) {
   await env.DATA.put(key, String(used + 1))
   return { ok: true, limit, left: limit - used - 1 }
 }
+
+const IMAGE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
 
 async function handleData(path, request, env) {
   const method = request.method
@@ -1063,10 +1093,13 @@ async function handleData(path, request, env) {
   }
 
   if (path === '/api/images' && method === 'POST') {
-    const type = request.headers.get('content-type') || 'image/png'
+    // pasted pictures only: the stored type is one of these, never what the request claims (no HTML or SVG from here)
+    const claimed = (request.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase()
+    const type = IMAGE_TYPES[claimed] ? claimed : null
+    if (!type) return json({ error: 'Only PNG, JPEG, GIF and WebP pictures can be pasted.' }, 415)
     const bytes = await request.arrayBuffer()
     if (bytes.byteLength > 20 * 1024 * 1024) return json({ error: 'image too large' }, 413)
-    const ext = type.includes('jpeg') ? 'jpg' : type.includes('gif') ? 'gif' : 'png'
+    const ext = IMAGE_TYPES[type]
     const digest = await crypto.subtle.digest('SHA-1', bytes)
     const name = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16) + '.' + ext
     await env.DATA.put('images/' + name, bytes, { httpMetadata: { contentType: type } })
@@ -1077,9 +1110,13 @@ async function handleData(path, request, env) {
   if ((m = path.match(/^\/(?:api\/export\/image|images)\/([A-Za-z0-9._-]+)$/)) && method === 'GET') {
     const obj = await env.DATA.get('images/' + m[1])
     if (!obj) return new Response('Not found', { status: 404 })
+    // a picture, or a download: an older upload with any other type is never shown as a page
+    const stored = String(obj.httpMetadata?.contentType || '').split(';')[0].trim().toLowerCase()
     return new Response(obj.body, {
       headers: {
-        'content-type': obj.httpMetadata?.contentType || 'application/octet-stream',
+        'content-type': IMAGE_TYPES[stored] ? stored : 'application/octet-stream',
+        ...(IMAGE_TYPES[stored] ? {} : { 'content-disposition': 'attachment' }),
+        'content-security-policy': "default-src 'none'; sandbox",
         'cache-control': 'private, max-age=31536000, immutable',
       },
     })
@@ -1368,160 +1405,182 @@ export default {
     )
   },
 
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url)
-    let path = url.pathname
-    const mv = moveConfig(env)
-    if (url.host === mv.www) return Response.redirect(mv.origin + url.pathname + url.search, 301)
-    const onOld = mv.old.includes(url.host)
-    const BASE = '/desq'
-    if (path === BASE) return Response.redirect(url.origin + BASE + '/' + url.search, 301)
-    if (path.startsWith(BASE + '/')) path = path.slice(BASE.length)
+  // every response leaves with the security headers (secure, below)
+  fetch: (request, env, ctx) => route(request, env, ctx).then(secure),
+}
 
-    if (path === '/api/handoff' || path.startsWith('/api/handoff/')) return (await handoffRoute(path, request, env, mv, onOld)) || json({ error: 'not found' }, 404)
-    // the old address: its pages go to the same path on the new one; the app page first hands over a notebook kept
-    // in this browser (once; then the cookie sends the browser straight on)
-    if (onOld && mv.live && (request.method === 'GET' || request.method === 'HEAD')) {
-      const appPage = path === '' || path === '/' || path === '/index.html'
-      const page = appPage || path === '/privacy.html' || /^\/lobbies\/?$/.test(path) || /^\/lobby\/[a-z0-9-]+\/?$/.test(path) || /^\/packs\/[a-z0-9-]+(\.html)?$/.test(path)
-      if (page) {
-        const to = mv.origin + url.pathname + url.search
-        const handedOver = /(?:^|;\s*)desq_moved=1(?:;|$)/.test(request.headers.get('cookie') || '')
-        if (!appPage || handedOver || !env.ASSETS) return Response.redirect(to, 301)
-        const u = new URL(request.url)
-        u.pathname = '/moved.html'
-        let res = await env.ASSETS.fetch(new Request(u, request))
-        const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
-        if (loc) res = await env.ASSETS.fetch(new Request(new URL(loc, u), request))
-        const html = (await res.text()).replaceAll('__DESQ_NEW_ORIGIN__', mv.origin)
-        return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
-      }
-    }
+// Headers on every response. The app is never shown inside another site's frame (clickjacking), browsers do not
+// guess content types, other sites get only the origin as the referrer, and the browser keeps to HTTPS.
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'strict-transport-security': 'max-age=31536000',
+}
+// pages: no framing, no <base> or plugin tricks (script and style sources are not limited here: the page uses inline
+// scripts and Google's sign-in)
+const PAGE_CSP = "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+function secure(res) {
+  // a response from the assets, a redirect or the container may have immutable headers: copy it
+  const out = new Response(res.body, res)
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) if (!out.headers.has(k)) out.headers.set(k, v)
+  if ((out.headers.get('content-type') || '').includes('text/html') && !out.headers.has('content-security-policy')) out.headers.set('content-security-policy', PAGE_CSP)
+  return out
+}
 
-    // public page (Google needs it for the Drive sign-in screen)
-    if (path === '/privacy.html' && env.ASSETS) {
+async function route(request, env, ctx) {
+  const url = new URL(request.url)
+  let path = url.pathname
+  const mv = moveConfig(env)
+  if (url.host === mv.www) return Response.redirect(mv.origin + url.pathname + url.search, 301)
+  const onOld = mv.old.includes(url.host)
+  const BASE = '/desq'
+  if (path === BASE) return Response.redirect(url.origin + BASE + '/' + url.search, 301)
+  if (path.startsWith(BASE + '/')) path = path.slice(BASE.length)
+
+  if (path === '/api/handoff' || path.startsWith('/api/handoff/')) return (await handoffRoute(path, request, env, mv, onOld)) || json({ error: 'not found' }, 404)
+  // the old address: its pages go to the same path on the new one; the app page first hands over a notebook kept
+  // in this browser (once; then the cookie sends the browser straight on)
+  if (onOld && mv.live && (request.method === 'GET' || request.method === 'HEAD')) {
+    const appPage = path === '' || path === '/' || path === '/index.html'
+    const page = appPage || path === '/privacy.html' || /^\/lobbies\/?$/.test(path) || /^\/lobby\/[a-z0-9-]+\/?$/.test(path) || /^\/packs\/[a-z0-9-]+(\.html)?$/.test(path)
+    if (page) {
+      const to = mv.origin + url.pathname + url.search
+      const handedOver = /(?:^|;\s*)desq_moved=1(?:;|$)/.test(request.headers.get('cookie') || '')
+      if (!appPage || handedOver || !env.ASSETS) return Response.redirect(to, 301)
       const u = new URL(request.url)
-      u.pathname = '/privacy.html'
-      return env.ASSETS.fetch(new Request(u, request))
-    }
-
-    // lobbies: the public catalog (/lobbies) and one lobby (/lobby/<id>) are static pages that read lobby-data/;
-    // the old pack pages lead to their lobby
-    const base = url.pathname.startsWith(BASE + '/') ? BASE : ''
-    if (/^\/lobby\/[a-z0-9-]+\/$/.test(path)) return Response.redirect(url.origin + base + path.slice(0, -1) + url.search, 301)
-    const pack = path.match(/^\/packs\/([a-z0-9-]+)(\.html)?$/)
-    if (pack) return Response.redirect(`${url.origin}${base}/lobby/${pack[1]}`, 301)
-    const lobbyPage = path === '/lobbies' || path === '/lobbies/' ? '/lobbies.html' : /^\/lobby\/[a-z0-9-]+$/.test(path) ? '/lobby.html' : null
-    if (lobbyPage && env.ASSETS && request.method === 'GET') {
-      // the assets may answer "x.html" with a redirect to "x" (html_handling); follow it inside, not in the browser
-      const u = new URL(request.url)
-      u.pathname = lobbyPage
+      u.pathname = '/moved.html'
       let res = await env.ASSETS.fetch(new Request(u, request))
-      const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
-      if (to) res = await env.ASSETS.fetch(new Request(new URL(to, u), request))
-      return res
+      const loc = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
+      if (loc) res = await env.ASSETS.fetch(new Request(new URL(loc, u), request))
+      const html = (await res.text()).replaceAll('__DESQ_NEW_ORIGIN__', mv.origin)
+      return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
     }
+  }
 
-    // fallback sign-in with Cloudflare Access: the Access application covers only this path, so opening it
-    // asks for the Access login and sets the CF_Authorization cookie for the whole site; then back to the app
-    if (path === '/access' || path === '/access/') return Response.redirect(url.origin + '/', 302)
+  // public page (Google needs it for the Drive sign-in screen)
+  if (path === '/privacy.html' && env.ASSETS) {
+    const u = new URL(request.url)
+    u.pathname = '/privacy.html'
+    return env.ASSETS.fetch(new Request(u, request))
+  }
 
-    // container-only routes are never reachable from outside (they would skip the guest limits)
-    if (path.startsWith('/internal/')) return new Response('Not found', { status: 404 })
-    // the page, styles, editor bundle, privacy page and formula images load without signing in;
-    // the stored notebook (/api/*, pasted images) needs an identity
-    const needsIdentity = path.startsWith('/api/') || path.startsWith('/images/')
-    if (!needsIdentity && env.ASSETS && request.method === 'GET') {
-      const u = new URL(request.url)
-      u.pathname = path === '' ? '/' : path
-      const res = await env.ASSETS.fetch(new Request(u, request))
-      if (res.status !== 404) return res
-    }
+  // lobbies: the public catalog (/lobbies) and one lobby (/lobby/<id>) are static pages that read lobby-data/;
+  // the old pack pages lead to their lobby
+  const base = url.pathname.startsWith(BASE + '/') ? BASE : ''
+  if (/^\/lobby\/[a-z0-9-]+\/$/.test(path)) return Response.redirect(url.origin + base + path.slice(0, -1) + url.search, 301)
+  const pack = path.match(/^\/packs\/([a-z0-9-]+)(\.html)?$/)
+  if (pack) return Response.redirect(`${url.origin}${base}/lobby/${pack[1]}`, 301)
+  const lobbyPage = path === '/lobbies' || path === '/lobbies/' ? '/lobbies.html' : /^\/lobby\/[a-z0-9-]+$/.test(path) ? '/lobby.html' : null
+  if (lobbyPage && env.ASSETS && request.method === 'GET') {
+    // the assets may answer "x.html" with a redirect to "x" (html_handling); follow it inside, not in the browser
+    const u = new URL(request.url)
+    u.pathname = lobbyPage
+    let res = await env.ASSETS.fetch(new Request(u, request))
+    const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
+    if (to) res = await env.ASSETS.fetch(new Request(new URL(to, u), request))
+    return res
+  }
 
-    if (!needsIdentity) {
-      // formula images (MathJax) come from the container; nothing else of it is reachable
-      if (path !== '/math.svg') return new Response('Not found', { status: 404 })
-      // the same LaTeX always gives the same image: keep it in the edge cache (printing a set needs many at once)
-      const cache = request.method === 'GET' ? globalThis.caches?.default : null
-      const hit = cache ? await cache.match(request).catch(() => null) : null
-      if (hit) return hit
-      // the container restarts after each deploy and can be slow to wake: wait a few seconds at most, then answer
-      // with the formula's own text so the page never shows a broken image (not cached, so the real one follows)
-      let res = null
-      try {
-        res = await Promise.race([compute(env).fetch(request), new Promise((resolve) => setTimeout(() => resolve(null), 6000))])
-      } catch {
-        res = null
-      }
-      if (res && res.ok) {
-        if (cache && ctx?.waitUntil) ctx.waitUntil(cache.put(request, res.clone()).catch(() => {}))
-        return res
-      }
-      return latexFallbackSvg(url.searchParams.get('latex') || '')
-    }
+  // fallback sign-in with Cloudflare Access: the Access application covers only this path, so opening it
+  // asks for the Access login and sets the CF_Authorization cookie for the whole site; then back to the app
+  if (path === '/access' || path === '/access/') return Response.redirect(url.origin + '/', 302)
 
-    if (path.startsWith('/api/public/')) {
-      try {
-        return (await handlePublic(path, request, env)) || json({ error: 'not found' }, 404)
-      } catch (e) {
-        return json({ error: String(e.message || e) }, 500)
-      }
-    }
+  // container-only routes are never reachable from outside (they would skip the guest limits)
+  if (path.startsWith('/internal/')) return new Response('Not found', { status: 404 })
+  // the page, styles, editor bundle, privacy page and formula images load without signing in;
+  // the stored notebook (/api/*, pasted images) needs an identity
+  const needsIdentity = path.startsWith('/api/') || path.startsWith('/images/')
+  if (!needsIdentity && env.ASSETS && request.method === 'GET') {
+    const u = new URL(request.url)
+    u.pathname = path === '' ? '/' : path
+    const res = await env.ASSETS.fetch(new Request(u, request))
+    if (res.status !== 404) return res
+  }
 
-    const https = url.protocol === 'https:'
-    // signing out ends the Worker session even when nothing else identifies the browser any more
-    if (path === '/api/session/end' && request.method === 'POST') {
-      await Session.end(env.DATA, Session.readCookie(request)).catch(() => {})
-      return new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(null, { secure: https }) } })
-    }
-    const who = await identify(request, env, ctx)
-    const common = {
-      googleClientId: env.GOOGLE_CLIENT_ID || null,
-      hasApiKey: Boolean(env.ANTHROPIC_API_KEY || env.DEV_COMPUTE_URL), // under wrangler dev the local grader has its own
-      model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
-      freeGradesPerDay: Number(env.FREE_GRADES_PER_DAY || 6),
-      canLean: leanAvailable(env),
-    }
-    if (path === '/api/config' && !who) return json({ ...common, user: null, canTranslate: false })
-    if (!who) return json({ error: 'Sign in first.' }, 401)
-    const email = who.email
-    const prefix = await prefixFor(email, env)
-    const isOwner = prefix === ''
-    // the rest of the code sees only this user's part of the bucket
-    const scopedEnv = { ...env, DATA: scoped(env.DATA, prefix), isOwner, userPrefix: prefix, ROOT_DATA: env.DATA }
-
-    // a fresh Google sign-in becomes a Worker session (60 days, renewed on use), so the hourly ID token no longer matters
-    if (path === '/api/session' && request.method === 'POST') {
-      if (who.via === 'session') return new Response(JSON.stringify({ ok: true, via: 'session' }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(who.sid, { secure: https }) } })
-      if (who.via !== 'google') return json({ ok: false, error: 'A Google sign-in is needed for a session.' }, 400)
-      const { id, expires } = await Session.create(env.DATA, email)
-      return new Response(JSON.stringify({ ok: true, via: 'session', expires: new Date(expires).toISOString() }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(id, { secure: https }) } })
-    }
-
-    if (path === '/api/config') {
-      const res = json({
-        ...common,
-        user: email,
-        isOwner,
-        canTranslate: isOwner && Boolean(env.ANTHROPIC_API_KEY),
-        canGroupTopics: Boolean(env.ANTHROPIC_API_KEY || env.DEV_ANTHROPIC_URL),
-        signedInWith: who.via,
-        // Drive sync with no tab open: set up on this server, and connected for this user
-        driveOffline: DriveToken.offlineReady(env),
-        driveConnected: DriveToken.offlineReady(env) && (await DriveToken.hasStoredToken(scopedEnv)),
-        logoutUrl: who.via === 'access' && env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
-      })
-      // each app load moves the cookie's end 60 days on, as the record's
-      if (who.via === 'session') res.headers.set('set-cookie', Session.cookieHeader(who.sid, { secure: https }))
-      return res
-    }
-
+  if (!needsIdentity) {
+    // formula images (MathJax) come from the container; nothing else of it is reachable
+    if (path !== '/math.svg') return new Response('Not found', { status: 404 })
+    // the same LaTeX always gives the same image: keep it in the edge cache (printing a set needs many at once)
+    const cache = request.method === 'GET' ? globalThis.caches?.default : null
+    const hit = cache ? await cache.match(request).catch(() => null) : null
+    if (hit) return hit
+    // the container restarts after each deploy and can be slow to wake: wait a few seconds at most, then answer
+    // with the formula's own text so the page never shows a broken image (not cached, so the real one follows)
+    let res = null
     try {
-      const res = await handleData(path, request, scopedEnv)
-      if (res) return res
+      res = await Promise.race([compute(env).fetch(request), new Promise((resolve) => setTimeout(() => resolve(null), 6000))])
+    } catch {
+      res = null
+    }
+    if (res && res.ok) {
+      if (cache && ctx?.waitUntil) ctx.waitUntil(cache.put(request, res.clone()).catch(() => {}))
+      return res
+    }
+    return latexFallbackSvg(url.searchParams.get('latex') || '')
+  }
+
+  if (path.startsWith('/api/public/')) {
+    try {
+      return (await handlePublic(path, request, env)) || json({ error: 'not found' }, 404)
     } catch (e) {
       return json({ error: String(e.message || e) }, 500)
     }
-    return json({ error: 'not found' }, 404)
-  },
+  }
+
+  const https = url.protocol === 'https:'
+  // signing out ends the Worker session even when nothing else identifies the browser any more
+  if (path === '/api/session/end' && request.method === 'POST') {
+    await Session.end(env.DATA, Session.readCookie(request)).catch(() => {})
+    return new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(null, { secure: https }) } })
+  }
+  const who = await identify(request, env, ctx)
+  const common = {
+    googleClientId: env.GOOGLE_CLIENT_ID || null,
+    hasApiKey: Boolean(env.ANTHROPIC_API_KEY || env.DEV_COMPUTE_URL), // under wrangler dev the local grader has its own
+    model: env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+    freeGradesPerDay: Number(env.FREE_GRADES_PER_DAY || 6),
+    canLean: leanAvailable(env),
+  }
+  if (path === '/api/config' && !who) return json({ ...common, user: null, canTranslate: false })
+  if (!who) return json({ error: 'Sign in first.' }, 401)
+  const email = who.email
+  const prefix = await prefixFor(email, env)
+  const isOwner = prefix === ''
+  // the rest of the code sees only this user's part of the bucket
+  const scopedEnv = { ...env, DATA: scoped(env.DATA, prefix), isOwner, userPrefix: prefix, ROOT_DATA: env.DATA }
+
+  // a fresh Google sign-in becomes a Worker session (60 days, renewed on use), so the hourly ID token no longer matters
+  if (path === '/api/session' && request.method === 'POST') {
+    if (who.via === 'session') return new Response(JSON.stringify({ ok: true, via: 'session' }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(who.sid, { secure: https }) } })
+    if (who.via !== 'google') return json({ ok: false, error: 'A Google sign-in is needed for a session.' }, 400)
+    const { id, expires } = await Session.create(env.DATA, email)
+    return new Response(JSON.stringify({ ok: true, via: 'session', expires: new Date(expires).toISOString() }), { headers: { 'content-type': 'application/json', 'set-cookie': Session.cookieHeader(id, { secure: https }) } })
+  }
+
+  if (path === '/api/config') {
+    const res = json({
+      ...common,
+      user: email,
+      isOwner,
+      canTranslate: isOwner && Boolean(env.ANTHROPIC_API_KEY),
+      canGroupTopics: Boolean(env.ANTHROPIC_API_KEY || env.DEV_ANTHROPIC_URL),
+      signedInWith: who.via,
+      // Drive sync with no tab open: set up on this server, and connected for this user
+      driveOffline: DriveToken.offlineReady(env),
+      driveConnected: DriveToken.offlineReady(env) && (await DriveToken.hasStoredToken(scopedEnv)),
+      logoutUrl: who.via === 'access' && env.ACCESS_TEAM_DOMAIN ? '/cdn-cgi/access/logout' : null,
+    })
+    // each app load moves the cookie's end 60 days on, as the record's
+    if (who.via === 'session') res.headers.set('set-cookie', Session.cookieHeader(who.sid, { secure: https }))
+    return res
+  }
+
+  try {
+    const res = await handleData(path, request, scopedEnv)
+    if (res) return res
+  } catch (e) {
+    return json({ error: String(e.message || e) }, 500)
+  }
+  return json({ error: 'not found' }, 404)
 }

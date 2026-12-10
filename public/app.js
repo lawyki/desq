@@ -10,6 +10,7 @@ import * as Lean from './lean.js'
 import * as Lobbies from './lobbies.js'
 import { mini } from './public-md.js'
 import { ic, areaOf, glyphOf, AREA_GLYPH } from './icons.js'
+import { sanitizeHtml } from './sanitize.js'
 
 const $ = (sel) => document.querySelector(sel)
 
@@ -121,8 +122,19 @@ const auth = {
     } catch {
       auth.session = false
     }
-    if (auth.session) clearTimeout(auth.refreshTimer)
+    if (auth.session) {
+      clearTimeout(auth.refreshTimer)
+      auth.forgetToken()
+    }
     return auth.session
+  },
+  // With a session (an HttpOnly cookie that scripts cannot read) the Google ID token has done its job: it is not
+  // kept where a script could read it, in localStorage or in the desq_gid cookie.
+  forgetToken() {
+    try {
+      localStorage.removeItem(TOKEN_KEY)
+    } catch {}
+    document.cookie = `desq_gid=; Path=/; Max-Age=0; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`
   },
   async init() {
     if (auth.initialized || !state.config?.googleClientId) return
@@ -967,9 +979,9 @@ function taskRow(t, set, deep = false) {
   const classes = [state.current?.id === t.id && 'active', state.selected.has(t.id) && 'selected', set && 'in-set', set?.tier === 'purple' && !deep && 'purple-task', deep && 'deep']
     .filter(Boolean)
     .join(' ')
-  return `<li data-id="${t.id}" ${set ? `data-in-set="${set.id}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
-    <span class="t-title">${scored ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${t.partCount} parts</span>` : ''}</span>
-    <span class="t-score ${grading ? 'grading' : cls}">${grading ? 'Grading…' : sc}</span>
+  return `<li data-id="${esc(t.id)}" ${set ? `data-in-set="${esc(set.id)}"` : 'data-loose="1"'} class="${classes}" draggable="true" tabindex="0">
+    <span class="t-title">${scored ? LOCK : ''}${esc(t.title)}${t.partCount ? `<span class="parts-badge">${Number(t.partCount) || 0} parts</span>` : ''}</span>
+    <span class="t-score ${grading ? 'grading' : cls}">${grading ? 'Grading…' : esc(sc)}</span>
     <span class="t-meta">${quietSrc ? '' : `${esc(t.source || t.subject)} · `}${fmtDate(t.updatedAt)}</span>
   </li>`
 }
@@ -1446,24 +1458,35 @@ async function openLobby(id, topic = null) {
 }
 
 let katexP = null
+// KaTeX (the lobby introductions) comes from a CDN: the browser runs it only if it is exactly the published file
+const KATEX = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/'
+const KATEX_SRI = {
+  'katex.min.css': 'sha512-fHwaWebuwA7NSF5Qg/af4UeDx9XqUpYpOGgubo3yWu+b2IQR4UeQwbb42Ti7gVAjNtVoI/I9TEoYeu9omwcC6g==',
+  'katex.min.js': 'sha512-LQNxIMR5rXv7o+b1l8+N1EZMfhG7iFZ9HhnbJkTp4zjNr5Wvst75AqUeFDxeRUa7l5vEDyUiAip//r+EFLLCyA==',
+  'contrib/auto-render.min.js': 'sha512-iWiuBS5nt6r60fCz26Nd0Zqe0nbk1ZTIQbl3Kv7kYsX+yKMUFHzjaH2+AnM6vp2Xs+gNmaBAVWJjSmuPw76Efg==',
+}
 function loadKatex() {
   if (window.katex) return Promise.resolve()
   return (katexP = katexP || new Promise((resolve, reject) => {
-    const css = document.createElement('link')
-    css.rel = 'stylesheet'
-    css.href = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css'
-    document.head.appendChild(css)
-    const sc = document.createElement('script')
-    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js'
-    sc.onload = () => {
-      const ar = document.createElement('script')
-      ar.src = 'https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js'
-      ar.onload = resolve
-      ar.onerror = reject
-      document.head.appendChild(ar)
+    const add = (tag, file, onload) => {
+      const el = document.createElement(tag)
+      el.integrity = KATEX_SRI[file]
+      el.crossOrigin = 'anonymous'
+      if (tag === 'link') {
+        el.rel = 'stylesheet'
+        el.href = KATEX + file
+      } else {
+        el.src = KATEX + file
+        el.onload = onload
+        el.onerror = () => {
+          katexP = null
+          reject(new Error('KaTeX'))
+        }
+      }
+      document.head.appendChild(el)
     }
-    sc.onerror = () => { katexP = null; reject(new Error('KaTeX')) }
-    document.head.appendChild(sc)
+    add('link', 'katex.min.css')
+    add('script', 'katex.min.js', () => add('script', 'contrib/auto-render.min.js', resolve))
   }))
 }
 function typeset(el) {
@@ -2839,7 +2862,8 @@ function mountEditor(hostId, initialValue, onChange) {
   queueMicrotask(() => watchToolbar(container) || setTimeout(() => watchToolbar(container), 50))
   return window.makeRichText({
     container,
-    initialValue: initialValue || '',
+    // the editor shows its initial value as HTML: only Desq's own tags and attributes go in (sanitize.js)
+    initialValue: sanitizeHtml(initialValue || ''),
     baseUrl: BASE,
     language: 'FI',
     allowedFileTypes: ['image/png', 'image/jpeg', 'image/gif'],
@@ -3002,7 +3026,7 @@ function renderParts() {
   const fi = state.lang === 'fi'
   $('#parts').innerHTML = parts
     .map(
-      (p) => `<section class="block part" data-part="${p.id}">
+      (p) => `<section class="block part" data-part="${esc(p.id)}">
         <div class="block-head"><h2>Part ${esc(p.label)})</h2>
           <label class="hint">Points<input type="number" class="part-max" min="0" max="60" value="${Number(p.maxPoints) || 0}" aria-label="Points for part ${esc(p.label)}" /></label>
           <span class="part-tools">
@@ -3023,14 +3047,14 @@ function renderParts() {
 }
 function mountPart(p, which = ['en', 'fi', 'answer']) {
   if (which.includes('en'))
-    mountEditor(`part-${p.id}-en`, safeHtml(p.promptHtml), (a) => {
+    mountEditor(`part-${p.id}-en`, p.promptHtml, (a) => {
       if (a.answerHtml === p.promptHtml) return
       p.promptHtml = a.answerHtml
       p.editedSide = 'en'
       scheduleSave()
     })
   if (which.includes('fi'))
-    mountEditor(`part-${p.id}-fi`, safeHtml(p.promptHtmlFi), (a) => {
+    mountEditor(`part-${p.id}-fi`, p.promptHtmlFi, (a) => {
       if (a.answerHtml === p.promptHtmlFi) return
       p.promptHtmlFi = a.answerHtml
       p.editedSide = 'fi'
@@ -3749,14 +3773,14 @@ async function sha256Hex(s) {
 
 function mountPrompt(lang) {
   if (lang === 'fi') {
-    mountEditor('prompt-fi-host', safeHtml(state.promptHtmlFi), (a) => {
+    mountEditor('prompt-fi-host', state.promptHtmlFi, (a) => {
       if (a.answerHtml === state.promptHtmlFi) return
       state.promptHtmlFi = a.answerHtml
       state.editedSide = 'fi'
       scheduleSave()
     })
   } else {
-    mountEditor('prompt-host', safeHtml(state.promptHtml), (a) => {
+    mountEditor('prompt-host', state.promptHtml, (a) => {
       if (a.answerHtml === state.promptHtml) return
       state.promptHtml = a.answerHtml
       state.editedSide = 'en'
@@ -3830,19 +3854,7 @@ async function translateIfNeeded() {
 }
 
 // model output is shown as HTML: keep only harmless markup
-function safeHtml(html) {
-  const doc = new DOMParser().parseFromString(`<div>${html || ''}</div>`, 'text/html')
-  doc.querySelectorAll('script, style, iframe, object, embed, link, meta, form, input, button, textarea, select').forEach((n) => n.remove())
-  for (const el of doc.body.querySelectorAll('*')) {
-    for (const a of [...el.attributes]) {
-      const v = a.value.trim().toLowerCase()
-      if (a.name.startsWith('on') || ((a.name === 'src' || a.name === 'href') && /^(javascript|vbscript|data:text)/.test(v))) {
-        el.removeAttribute(a.name)
-      }
-    }
-  }
-  return doc.body.firstChild.innerHTML
-}
+const safeHtml = (html) => sanitizeHtml(html)
 
 function renderLang() {
   const fi = state.lang === 'fi'
@@ -3917,10 +3929,10 @@ function stepsHtml(check) {
     </div>` +
     check.results
       .map(
-        (r) => `<div class="step ${r.status}">
+        (r) => `<div class="step ${esc(r.status)}">
           <span class="mk ${mark[r.status] || ''}" aria-hidden="true"></span>
           <div class="formula">${mathImg(r.latex)}</div>
-          <div class="msg"><span class="badge">${label[r.status] || r.status}</span>${richText(r.message)}</div>
+          <div class="msg"><span class="badge">${esc(label[r.status] || r.status)}</span>${richText(r.message)}</div>
           ${r.parsed ? `<details class="parsed"><summary>Read as</summary>${mathImg(r.parsed)}</details>` : ''}
         </div>`,
       )
@@ -4207,7 +4219,8 @@ function renderGrade(entry) {
       : '<p class="empty">Add your API key to the <code>.env</code> file in the app folder (ANTHROPIC_API_KEY=…) and restart the app to enable grading.</p>'
     return
   }
-  const g = entry.result
+  // the numbers are numbers whatever the stored grading holds (they go into the page as they are)
+  const g = { ...entry.result, points: Number(entry.result.points) || 0, max_points: Number(entry.result.max_points) || 0 }
   const fa = g.final_answer || {}
   const faCls = fa.correct === true ? 'yes' : fa.correct === false ? 'no' : ''
   const faLabel = !fa.stated ? 'No clear final answer' : fa.correct === true ? 'Final answer correct' : fa.correct === false ? 'Final answer wrong' : 'Final answer'
@@ -4231,14 +4244,14 @@ function renderGrade(entry) {
     ${official && snapshot ? `<details class="submitted"><summary>Answer as submitted</summary><div class="snap">${snapshot}</div></details>` : ''}
     <p class="verdict">${richText(g.verdict)}</p>
     ${Array.isArray(g.parts) && g.parts.length ? `<div class="g-section"><h3>Points per part</h3>${g.parts
-      .map((p) => `<div class="crit"><span>Part ${esc(p.label)})</span><span class="pts">${p.points}/${p.max_points}</span><span class="c-comment">${richText(p.comments)}</span></div>`)
+      .map((p) => `<div class="crit"><span>Part ${esc(p.label)})</span><span class="pts">${esc(p.points)}/${esc(p.max_points)}</span><span class="c-comment">${richText(p.comments)}</span></div>`)
       .join('')}</div>` : ''}
     <div class="fa ${faCls}"><strong>${faLabel}.</strong> ${richText(fa.comment)}</div>
     ${improvementsHtml(g, full)}
     <div class="g-section"><h3>Points</h3>
       ${(g.criteria || [])
         .map(
-          (c) => `<div class="crit"><span class="mk ${Number(c.awarded) >= Number(c.possible) ? 'ok' : Number(c.awarded) > 0 ? 'warn' : 'err'}" aria-hidden="true"></span><span>${richText(c.criterion)}</span><span class="pts">${c.awarded}/${c.possible}</span>
+          (c) => `<div class="crit"><span class="mk ${Number(c.awarded) >= Number(c.possible) ? 'ok' : Number(c.awarded) > 0 ? 'warn' : 'err'}" aria-hidden="true"></span><span>${richText(c.criterion)}</span><span class="pts">${esc(c.awarded)}/${esc(c.possible)}</span>
           ${c.comment ? `<span class="c-comment">${richText(c.comment)}</span>` : ''}</div>`,
         )
         .join('')}
@@ -4246,7 +4259,7 @@ function renderGrade(entry) {
     ${(g.issues || []).length ? `<div class="g-section"><h3>Issues</h3>
       ${g.issues
         .map(
-          (i) => `<div class="issue ${i.severity}"><div class="i-head">${esc(i.severity)} · ${esc(String(i.type).replace('_', ' '))}</div>
+          (i) => `<div class="issue ${i.severity === 'major' ? 'major' : 'minor'}"><div class="i-head">${esc(i.severity)} · ${esc(String(i.type).replace('_', ' '))}</div>
           <div>${richText(i.step)}</div><div>${richText(i.explanation)}</div>
           <div class="i-fix"><strong>Fix:</strong> ${richText(i.fix)}</div></div>`,
         )

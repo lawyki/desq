@@ -69,13 +69,60 @@ export const hasContent = (b) => Object.values(b?.stores || {}).some((rows) => r
 const when = (r) => r?.updatedAt || r?.deletedAt || r?.movedAt || r?.createdAt || ''
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
+// A bundle comes over the network under a token anyone could have made, so its records are not trusted: an id is a
+// plain id, and the fields the app shows as numbers or codes are numbers and known codes. (The HTML of statements and
+// answers is cleaned where it is shown, sanitize.js.) Returns the tidied record, or null for one to leave out.
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/
+const isId = (v) => typeof v === 'string' && ID.test(v)
+const num = (v, max = 1000) => Math.max(0, Math.min(max, Number(v) || 0))
+const STATUSES = ['ok', 'warn', 'error', 'info', 'unknown', 'help']
+function tidyCheck(c) {
+  if (!c || typeof c !== 'object' || !Array.isArray(c.results)) return null
+  return { ...c, results: c.results.filter((r) => r && typeof r === 'object').map((r) => ({ ...r, status: STATUSES.includes(r.status) ? r.status : 'unknown', latex: String(r.latex ?? ''), message: String(r.message ?? ''), parsed: String(r.parsed ?? '') })) }
+}
+function tidyGrade(g) {
+  if (!g || typeof g !== 'object' || !g.result || typeof g.result !== 'object') return null
+  const r = g.result
+  return {
+    ...g,
+    id: isId(g.id) ? g.id : undefined,
+    result: {
+      ...r,
+      points: num(r.points),
+      max_points: num(r.max_points),
+      ...(r.quality != null ? { quality: num(r.quality, 100) } : {}),
+      criteria: (Array.isArray(r.criteria) ? r.criteria : []).filter((c) => c && typeof c === 'object').map((c) => ({ ...c, awarded: num(c.awarded), possible: num(c.possible) })),
+      issues: (Array.isArray(r.issues) ? r.issues : []).filter((i) => i && typeof i === 'object').map((i) => ({ ...i, severity: i.severity === 'major' ? 'major' : 'minor', type: String(i.type || 'other').replace(/[^a-z_]/gi, '').slice(0, 30) || 'other' })),
+      ...(Array.isArray(r.parts) ? { parts: r.parts.filter((x) => x && typeof x === 'object').map((x) => ({ ...x, points: num(x.points), max_points: num(x.max_points) })) } : {}),
+    },
+  }
+}
+export function tidyRecord(rec) {
+  if (!rec || typeof rec !== 'object' || !isId(rec.id)) return null
+  const r = { ...rec }
+  for (const k of ['setId', 'copyOf']) if (k in r && !isId(r[k])) delete r[k]
+  if ('maxPoints' in r) r.maxPoints = num(r.maxPoints, 60) || 12
+  if ('timeLimitMin' in r && r.timeLimitMin != null) r.timeLimitMin = num(r.timeLimitMin, 1440) || null
+  if ('taskIds' in r) r.taskIds = (Array.isArray(r.taskIds) ? r.taskIds : []).filter(isId)
+  if ('parts' in r) r.parts = (Array.isArray(r.parts) ? r.parts : []).filter((p) => p && typeof p === 'object' && isId(p.id)).map((p) => ({ ...p, maxPoints: num(p.maxPoints, 60), lastCheck: tidyCheck(p.lastCheck) }))
+  if ('lastCheck' in r) r.lastCheck = tidyCheck(r.lastCheck)
+  if ('gradings' in r) r.gradings = (Array.isArray(r.gradings) ? r.gradings : []).map(tidyGrade).filter(Boolean)
+  if (r.officialGrade != null) {
+    const og = r.officialGrade
+    if (og && typeof og === 'object') r.officialGrade = { ...og, points: num(og.points), max_points: num(og.max_points), gradingId: isId(og.gradingId) ? og.gradingId : undefined }
+    else delete r.officialGrade
+  }
+  return r
+}
+
 // What to write for one id-keyed store. existing: the records here (by id). Returns the records to put and the
 // tasks whose other copy goes into the history ({ task, via: 'import' }).
 export function planStore(name, existing, incoming) {
   const put = []
   const versions = []
-  for (const rec of incoming || []) {
-    if (!rec || rec.id == null) continue
+  for (const raw of Array.isArray(incoming) ? incoming : []) {
+    const rec = tidyRecord(raw)
+    if (!rec) continue
     const here = existing.get(rec.id)
     if (!here) {
       put.push(rec)
@@ -118,7 +165,7 @@ export async function unpack(db, bundle, storage = globalThis.localStorage) {
   }
   // versions already here stay; new ones come in
   const have = new Set((await all(db, HISTORY)).map((h) => `${h.taskId}\u0000${h.key}`))
-  const hist = (bundle.stores?.[HISTORY] || []).filter((h) => h && h.taskId && h.key && !have.has(`${h.taskId}\u0000${h.key}`))
+  const hist = (Array.isArray(bundle.stores?.[HISTORY]) ? bundle.stores[HISTORY] : []).filter((h) => h && isId(h.taskId) && isId(h.key) && !have.has(`${h.taskId}\u0000${h.key}`))
   if (hist.length) {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(HISTORY, 'readwrite')
@@ -131,9 +178,9 @@ export async function unpack(db, bundle, storage = globalThis.localStorage) {
   try {
     // preferences only where this address has none yet; saves not sent yet come along (the app sends them once
     // the same notebook is open here: signed out, or signed in to the same account)
-    for (const [k, v] of Object.entries(bundle.prefs || {})) if (PREFS.includes(k) && storage.getItem(k) == null) storage.setItem(k, v)
+    for (const [k, v] of Object.entries(bundle.prefs || {})) if (PREFS.includes(k) && typeof v === 'string' && v.length < 5000 && storage.getItem(k) == null) storage.setItem(k, v)
     for (const [k, v] of Object.entries(bundle.unsaved || {})) {
-      if (!k.startsWith(UNSAVED)) continue
+      if (!k.startsWith(UNSAVED) || typeof v !== 'string') continue
       const key = storage.getItem(k) == null ? k : `${k}-moved`
       storage.setItem(key, v)
       counts.unsaved++
