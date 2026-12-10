@@ -1831,6 +1831,58 @@ a.chip-s:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-stron
 .set-view .phead { flex: 1 1 320px; min-width: 0; }
 .set-view .phead .title-input { flex: 1; }
 
+/* ---------------------------------------------------------------- physics: its own home
+   the hero has wave fronts where mathematics has graph paper; the toolbox is the formula sheet by area and the constants */
+.wavebg { position: absolute; inset: -30px -20px 0 -40px; pointer-events: none; opacity: 0.55; background: repeating-radial-gradient(circle at 12% 30%, transparent 0 21px, var(--accent-line) 21px 22px); -webkit-mask-image: radial-gradient(ellipse 70% 90% at 12% 30%, #000, transparent 75%); mask-image: radial-gradient(ellipse 70% 90% at 12% 30%, #000, transparent 75%); }
+.demo .known { font: 600 12px ui-monospace, Menlo, monospace; color: var(--ink-2); padding: 1px 7px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--panel); }
+.dstep.err { border-color: var(--err-line, var(--err)); background: color-mix(in srgb, var(--err-soft) 45%, var(--panel)); }
+.phys-hello { align-items: center; }
+.phys-hello > div { flex: 1; min-width: 220px; }
+.phys-hello .tile { background: var(--accent-soft); color: var(--accent-text); }
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 8px; }
+.pcard { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px 12px; font: inherit; color: var(--ink); text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--sh-1); cursor: pointer; transition: transform var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease), border-color var(--dur-1); }
+.pcard:hover { transform: translateY(-1px); border-color: var(--accent-line); box-shadow: var(--sh-lift); }
+.pcard .tile { background: var(--accent-soft); color: var(--accent-text); font-style: italic; }
+.pcard b { display: block; font-weight: 600; font-size: var(--fs-md); line-height: 1.3; }
+.pcard .m { font-size: var(--fs-sm); color: var(--muted); }
+.consts { list-style: none; margin: 0; padding: 4px 14px; }
+.consts li { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); color: var(--ink-2); }
+.consts li:last-child { border-bottom: 0; }
+.consts img { max-width: 100%; height: auto; }
+:root[data-theme='dark'] .consts img { filter: invert(0.9) hue-rotate(180deg); }
+button.lnk { border: 0; padding: 0; background: none; font: inherit; cursor: pointer; }
+.psteps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; counter-reset: ps; }
+.psteps li { position: relative; padding: 12px 14px 12px 46px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); counter-increment: ps; }
+.psteps li::before { content: counter(ps); position: absolute; left: 13px; top: 12px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 700; }
+.psteps b { display: block; font-weight: 650; }
+.psteps span { font-size: var(--fs-sm); color: var(--ink-2); line-height: var(--lh-ui); }
+
+/* ---------------------------------------------------------------- where things are: the places, the guide, the hints
+   every place with what it is for (on the home and on the guide page); the sidebar says in a word what a place holds */
+.places { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 8px; }
+.place { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: start; align-content: start; width: 100%; padding: 11px 12px; font: inherit; color: var(--ink); text-align: left; text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); cursor: pointer; transition: border-color var(--dur-1), background var(--dur-1); }
+.place:hover { border-color: var(--accent-line); background: color-mix(in srgb, var(--accent-soft) 35%, var(--panel)); }
+.place .ic { grid-row: 1 / span 2; margin-top: 2px; color: var(--accent-text); }
+.place b { font-weight: 650; font-size: var(--fs-md); }
+.place span { grid-column: 2; font-size: var(--fs-sm); color: var(--ink-2); line-height: var(--lh-ui); }
+.guide-view { max-width: 1080px; }
+.guide-body > section { margin-top: 26px; }
+.guide-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); }
+.guide-list li { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 4px 16px; padding: 11px 14px; border-bottom: 1px solid var(--line); line-height: var(--lh-ui); }
+.guide-list li:last-child { border-bottom: 0; }
+.guide-list li > b { font-weight: 650; }
+.guide-list li > span { color: var(--ink-2); }
+.guide-keys { padding: 4px 14px; }
+.guide-keys > div { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 4px 16px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line); color: var(--ink-2); }
+.guide-keys > div:last-child { border-bottom: 0; }
+.guide-keys kbd { justify-self: start; }
+.nav .hint { margin-left: auto; font-size: var(--fs-xs); font-weight: 400; color: var(--muted); white-space: nowrap; }
+.nav kbd.hint { padding: 0 5px; }
+.nav .on .hint { color: inherit; opacity: 0.75; }
+.nav a:has(.cnt:not(.hidden)) .hint { display: none; }
+.task-details .dhint { margin-left: 4px; font-size: var(--fs-xs); color: var(--muted); }
+.task-details[open] .dhint { display: none; }
+
 /* ---------------------------------------------------------------- responsive
    up to 1280px: the task's results are tabs (Answer, Steps, Grade), Check / Grade sit in a bar at the bottom
    up to 900px:  the sidebar is an overlay with a scrim
@@ -1906,6 +1958,12 @@ body.no-grades #side-nav #review-link, body.no-grades #side-nav #progress-link {
   :root:has(#results:not(.hidden)) { --tabbar-h: 0px; }
   .sidebar { padding-bottom: calc(12px + var(--tabbar-h)); }
   .hero h1 { font-size: 27px; }
+  .guide-list li, .guide-keys > div { grid-template-columns: minmax(0, 1fr); }
+  .places { grid-template-columns: minmax(0, 1fr); }
+  .pgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pcard { padding: 9px 10px; gap: 9px; }
+  .task-details .dhint { display: none; }
+  .pcard, .place { min-height: 44px; }
   .hero { gap: 20px; }
   .hello .goal { width: 100%; }
   /* Today on a phone: three numbers, and the map as small squares */

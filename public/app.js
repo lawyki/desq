@@ -812,7 +812,7 @@ function emptyList(narrowed) {
     return `<li class="empty-state"><strong>${head}</strong><span>Try another word, or <button type="button" class="link-btn" data-empty="clear">clear the search and filter</button>.</span></li>`
   }
   const drive = !$('#drive-open').classList.contains('hidden')
-  if (!state.member) return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} pages in this browser yet.</strong><span>New page opens a blank one; a ready task on Start opens straight in the editor.</span></li>`
+  if (!state.member) return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} pages in this browser yet.</strong><span>${state.space === 'physics' ? 'New page opens a blank one. Units and values are checked line by line.' : 'New page opens a blank one; a ready task on Start opens straight in the editor.'}</span></li>`
   return `<li class="empty-state"><strong>No ${esc(space.toLowerCase())} tasks yet.</strong><span>Press New task to write or paste one${drive ? ', or Open from Google Drive to make tasks from a file' : ''}. New set groups tasks into a course session or a mock exam.</span></li>`
 }
 
@@ -1228,7 +1228,8 @@ async function readyTasks() {
   return out
 }
 async function renderStart(host, token) {
-  const isMath = state.space === 'math'
+  if (state.space === 'physics') return renderPhysicsStart(host, token)
+  const isMath = true
   const demo = DEMO.map(([st, f, w, m]) => `<div class="dstep ${st === 'warn' ? 'warn' : ''}"><span class="mk ${st}" aria-hidden="true"></span><div><div class="fm f">${esc(f)}</div><div class="msg"><b>${w}</b> · ${esc(m)}</div></div></div>`).join('')
   const m = modKey()
   const head = `<div class="hero"><div class="gridbg" aria-hidden="true"></div><div class="glow" aria-hidden="true"></div>
@@ -1257,8 +1258,128 @@ async function renderStart(host, token) {
       ${cards ? `<div class="qgrid">${cards}</div>` : `<p class="note">${isMath ? 'The ready tasks could not be loaded. A blank page works.' : 'Physics pages work today: open a blank page and write. There are no physics lobbies in Desq yet.'}</p>`}</section>
     <section style="flex: 0 1 340px"><div class="sech"><h2>Lobbies</h2><span class="grow"></span><a class="lnk small" href="#lobbies">All lobbies →</a></div>
       ${rows ? `<div class="card" style="padding: 6px">${rows}</div>` : '<p class="note">No lobbies in this space yet.</p>'}</section>`
+  host.insertAdjacentHTML('beforeend', placesHtml())
 }
 const startUi = { ready: [] }
+
+// ---- Physics: its own home. Mathematics starts from tasks and lobbies; physics starts from the model, the units and
+// the tables: the formula sheet's physics side area by area, the constants, and how an answer is built.
+const PHYS_GLYPH = { motion: 'v', forces: 'F', energy: 'W', heat: 'Q', waves: 'λ', electricity: 'I', magnetism: 'B', modern: 'γ' }
+// what the step checker says about a physics answer (the messages are the checker's own, checker/physics.py)
+const PHYS_DEMO = [
+  ['tip', 'mgh = ½mv²', 'Formula', 'An equation in g, h, m and v.'],
+  ['ok', 'v = √(2gh)', 'OK', 'Equivalent to the previous step.'],
+  ['ok', 'v = √(2 · 9,81 m/s² · 12 m) = 15,3 m/s', 'OK', 'Value and unit agree (m/s).'],
+  ['err', 'v ≈ 15 m', 'Unit', 'Units do not match: v = √(2gh) gives m/s, this line says m.'],
+]
+const PHYS_STEPS = [
+  ['Model', 'Name the law or draw the situation: what is conserved, which forces act.'],
+  ['Symbols', 'Solve for the quantity you want before any numbers go in.'],
+  ['Values', 'Put the values in with their units. Desq checks that both sides match.'],
+  ['Answer', 'Round to the precision of the data, and give the unit.'],
+]
+function physicsToolbox() {
+  const secs = Formulas.SECTIONS.filter((x) => x.space === 'physics')
+  const areas = secs.filter((x) => x.id !== 'constants').map((x) => `<button type="button" class="pcard" data-formula-sec="${esc(x.id)}"><span class="tile" aria-hidden="true">${esc(PHYS_GLYPH[x.id] || 'ħ')}</span><span><b>${esc(x.en)}</b><span class="m">${plural(x.items.length, 'formula', 'formulas')}</span></span></button>`).join('')
+  const consts = secs.find((x) => x.id === 'constants')
+  const rows = (consts?.items || []).slice(0, 6).map((it) => `<li><span>${esc(it.en)}</span><img alt="${esc(it.tex)}" src="${formulaSrc(it.tex)}" loading="lazy" decoding="async"></li>`).join('')
+  return `<div class="cols phys-tools">
+    <section><div class="sech"><h2>Physics by area</h2><span class="muted small">opens the formula sheet there</span></div><div class="pgrid">${areas}</div></section>
+    <section style="flex: 0 1 400px"><div class="sech"><h2>Constants</h2><span class="grow"></span><button type="button" class="lnk small" data-formula-sec="constants">All ${consts?.items.length || ''} →</button></div><ul class="card consts">${rows}</ul></section>
+  </div>`
+}
+const physicsSteps = () => `<div class="sech" style="margin-top: 26px"><h2>A physics answer, line by line</h2><span class="muted small">what the marking looks for</span></div>
+  <ol class="psteps">${PHYS_STEPS.map(([k, t]) => `<li><b>${k}</b><span>${t}</span></li>`).join('')}</ol>`
+const PHYS_NO_LOBBIES = 'There are no physics lobbies yet: the ready task sets are mathematics. Physics pages, step checks with units, grading and the formula sheet work today.'
+async function renderPhysicsStart(host, token) {
+  await loadFormulaSvgs().catch(() => {})
+  if (token !== homeUi.token) return
+  const demo = PHYS_DEMO.map(([st, f, w, m]) => `<div class="dstep ${st === 'err' ? 'err' : ''}"><span class="mk ${st}" aria-hidden="true"></span><div><div class="fm f">${esc(f)}</div><div class="msg"><b>${w}</b> · ${esc(m)}</div></div></div>`).join('')
+  host.innerHTML = `<div class="hero phys"><div class="wavebg" aria-hidden="true"></div><div class="glow" aria-hidden="true"></div>
+    <div class="hc"><p class="eyebrow">Physics · exam-style notebook · free, no account</p>
+      <h1>From the situation<br>to a number with a unit.</h1>
+      <p class="lead">Name the law, solve it in symbols, put the values in. Desq checks the unit and the value of every line, and Claude grades the whole answer the way the exam does.</p>
+      <div class="row"><button type="button" class="btn primary lg" data-home-act="blank">${ic('plus')}New physics page</button><button type="button" class="btn lg" data-home-act="formulas">${ic('sheet')}Formula sheet</button></div>
+      <p class="keys-line">Units as text or after a space: <kbd>12 N</kbd> · formulas with <kbd>Ctrl</kbd> <kbd>E</kbd> · the formula sheet with <kbd>F</kbd></p></div>
+    <div class="card demo hc" role="figure" aria-label="Example: how a checked physics answer looks"><div class="dh"><span class="eyebrow">Example answer</span><span class="known">h = 12 m</span><span class="grow"></span><span class="pill ok">${ic('ok')}2 OK</span><span class="pill err">${ic('warn')}1 unit</span></div><div class="db">${demo}</div></div></div>
+    ${physicsToolbox()}${physicsSteps()}
+    <p class="note" style="margin-top: 18px">${PHYS_NO_LOBBIES}</p>${placesHtml()}`
+}
+
+// ---- where things are: every place in Desq with what it is for (on the home and on the guide page)
+function places() {
+  const phys = state.space === 'physics'
+  const m = state.member
+  const graded = state.tasks.some((t) => t.lastScore != null)
+  return [
+    ['#lobbies', 'grid', 'Lobbies', phys ? 'Ready task sets by topic. Mathematics has them today; physics does not yet.' : 'Ready task sets: whole areas split into topics, each with levels that get harder.'],
+    (m || graded) && ['#review', 'review', 'Review', 'Graded tasks worth another try: a low score, or not practised for two weeks.'],
+    (m || graded) && ['#progress', 'bars', 'Progress', 'Your scores over time, the trend, and the mistakes that cost the most points.'],
+    m && ['#exams', 'exam', 'Exams', 'Mock exams: a set with a time limit, graded after you hand it in.'],
+    ['formulas', 'sheet', 'Formula sheet', `The formulas the exam tables allow${phys ? ', with the constants' : ''}. Click one to copy it.`],
+    ['#search', 'search', 'Search', 'Find a word or a formula in statements, answers and gradings.'],
+    m && ['#connections', 'plug', 'Connections', 'Google Drive sync, and tasks imported from your own Claude.'],
+    ['#settings', 'gear', 'Settings', m ? 'Theme, language of the statements, weekly goal, account.' : 'Theme and the language of the task statements.'],
+    ['#trash', 'trash', 'Trash', 'Deleted tasks and sets. They can be restored.'],
+    !m && ['#about', 'info', 'How it works', 'What is checked, what is graded, and where your pages are kept.'],
+  ].filter(Boolean)
+}
+const placeCards = () => places().map(([href, icon, name, what]) => (href === 'formulas' ? `<button type="button" class="place" data-home-act="formulas">${ic(icon)}<b>${name}</b><span>${esc(what)}</span></button>` : `<a class="place" href="${href}">${ic(icon)}<b>${name}</b><span>${esc(what)}</span></a>`)).join('')
+const placesHtml = () => `<div class="sech" style="margin-top: 30px"><h2>Where things are</h2><span class="muted small">every place in Desq and what it is for</span><span class="grow"></span><a class="lnk small" href="#guide">The whole guide →</a></div>
+  <div class="places">${placeCards()}</div>`
+// the formula sheet, opened at one section
+function openFormulaSection(id) {
+  formulaUi.open.add(id)
+  try {
+    localStorage.setItem('desq-formula-open', JSON.stringify([...formulaUi.open]))
+  } catch {}
+  toggleFormulas(true)
+  const show = () => {
+    renderFormulas()
+    const sec = $('#fs-body').querySelector(`.fs-sec[data-sec="${id}"]`)
+    if (sec) {
+      sec.open = true
+      sec.scrollIntoView({ block: 'start' })
+    }
+  }
+  loadFormulaSvgs().then(show)
+}
+// a click on the home or the guide: the formula sheet, or one of its sections
+function placeClick(e) {
+  const el = e.target.closest('[data-formula-sec],[data-home-act="formulas"]')
+  if (!el) return false
+  e.preventDefault()
+  if (el.dataset.formulaSec) openFormulaSection(el.dataset.formulaSec)
+  else toggleFormulas(true)
+  return true
+}
+
+// ---- the guide: where everything is, on one page
+function renderGuide() {
+  const m = modKey()
+  const row = (k, t) => `<li><b>${k}</b><span>${t}</span></li>`
+  $('#guide-body').innerHTML = `
+    <section><div class="sech"><h2>The screen</h2></div><ol class="guide-list">
+      ${row('Top bar', `The space switch: Mathematics and Physics each keep their own tasks, review and progress. <b>Search</b> (${m} K) finds any task, set, lobby or command. Then the theme${state.member ? ' and your account' : ' and Sign in'}.`)}
+      ${row('Left side', `${state.member ? 'New task and New set' : 'New page'}, the places below, then your notebook: every task, grouped into its sets. The field above the list filters it. The button at the top left folds the side away.`)}
+      ${row('Middle', 'The page you are on: the home, a lobby, a set, or the task you are writing.')}
+      ${row('Right side', 'Only on a task: <b>Check steps</b> and <b>Grade answer</b>, and under them what they said.')}
+    </ol></section>
+    <section><div class="sech"><h2>Places</h2><span class="muted small">in the ${esc(SPACE_NAME[state.space])} space</span></div><div class="places">${placeCards()}</div></section>
+    <section><div class="sech"><h2>On a task page</h2></div><ol class="guide-list">
+      ${row('The bar above the page', 'Formula (Ctrl E) starts a formula where the cursor is, Text goes back to text, ⇒ and ⇔ link the lines of a solution. Formula sheet (F) opens the tables. EN / FI switches the language of the statement.')}
+      ${row('Details', 'Under the title: the subject, the set the task belongs to, its points, and whether it is a drill (grade as often as you like) or scored (one official grading). Delete is here too.')}
+      ${row('Task, guidelines, answer', 'The statement, the marking guidelines (hidden until you open them, they usually show the answer), and your answer.')}
+      ${row('Check steps', 'SymPy compares each line with the one before it. A mark appears beside every formula: OK, check, or not verified.')}
+      ${row('Grade answer', 'Claude grades the whole answer against the guidelines: points, what cost points, and what to improve first.')}
+      ${row('The tabs on the right', 'Steps and Grade show the latest results. History has the earlier gradings, Versions the earlier texts of the answer.')}
+    </ol></section>
+    <section><div class="sech"><h2>Keyboard</h2></div><div class="card guide-keys">${shortcutList().map(([k, t]) => `<div><kbd>${esc(k)}</kbd><span>${esc(t)}</span></div>`).join('')}</div></section>`
+}
+const openGuide = async () => {
+  await openPage('guide', 'guide')
+  renderGuide()
+}
 
 // ---- Today: a restrained game layer. Points, done/total and levels only: no streaks, no confetti, no XP.
 const GOAL_KEY = 'desq-goal'
@@ -1318,11 +1439,24 @@ async function renderToday(host, token) {
   if (token !== homeUi.token || !state.member) return
   docs = docs.filter((d) => spaceOf(d.subject) === space && !hideScores(setOf(rowOf(d.id) || d)))
   const name = firstName()
+  const phys = space === 'physics'
+  if (phys) {
+    await loadFormulaSvgs().catch(() => {})
+    if (token !== homeUi.token || !state.member) return
+  }
+  if (!mine.length && phys) {
+    host.innerHTML = `<div class="hello phys-hello"><span class="tile l" aria-hidden="true">ħ</span><div><h1>Physics</h1><p class="muted">Its own notebook: separate tasks, sets, review and progress${name ? `, ${esc(name)}` : ''}.</p></div></div>
+      <div class="plan"><button type="button" class="quest first a-none" data-home-act="blank"><span class="k">Start</span><b>New physics task</b><span class="muted small">Write or paste a task. Units and values are checked line by line</span><span class="go">Open a blank page →</span></button>
+      <button type="button" class="quest a-none" data-home-act="formulas"><span class="k">Look up</span><b>Formula sheet and constants</b><span class="muted small">The physics side of the tables, area by area</span><span class="go">Open the sheet →</span></button></div>
+      ${physicsToolbox()}${physicsSteps()}
+      <p class="note" style="margin-top: 18px">${PHYS_NO_LOBBIES} Your milestones and activity appear here after the first graded task.</p>${placesHtml()}`
+    return
+  }
   if (!mine.length) {
-    host.innerHTML = `<div class="hello"><div><h1>${space === 'physics' ? 'Physics' : name ? `Welcome, ${esc(name)}` : 'Welcome'}</h1><p class="muted">${space === 'physics' ? 'Its own place: separate tasks, sets and progress.' : 'Your notebook is empty. Start with a lobby set or a task of your own.'}</p></div></div>
-      <div class="plan"><button type="button" class="quest first a-none" data-home-act="blank"><span class="k">Start</span><b>New ${space === 'physics' ? 'physics ' : ''}task</b><span class="muted small">Write or paste a task; the editor takes formulas${space === 'physics' ? ', units and vectors' : ''}</span><span class="go">Open a blank page →</span></button>
-      <a class="quest a-none" href="#lobbies"><span class="k">Explore</span><b>${SPACE_NAME[space]} lobbies</b><span class="muted small">${spaceLobbies(cat).length ? 'Whole areas, topic by topic, level by level' : 'No physics lobbies yet'}</span><span class="go">See the lobbies →</span></a></div>
-      <p class="note" style="margin-top: 16px">Nothing graded in ${SPACE_NAME[space]} yet. Your map, milestones and activity appear here after the first graded task.</p>`
+    host.innerHTML = `<div class="hello"><div><h1>${name ? `Welcome, ${esc(name)}` : 'Welcome'}</h1><p class="muted">Your notebook is empty. Start with a lobby set or a task of your own.</p></div></div>
+      <div class="plan"><button type="button" class="quest first a-none" data-home-act="blank"><span class="k">Start</span><b>New task</b><span class="muted small">Write or paste a task; the editor takes formulas</span><span class="go">Open a blank page →</span></button>
+      <a class="quest a-none" href="#lobbies"><span class="k">Explore</span><b>${SPACE_NAME[space]} lobbies</b><span class="muted small">Whole areas, topic by topic, level by level</span><span class="go">See the lobbies →</span></a></div>
+      <p class="note" style="margin-top: 16px">Nothing graded in ${SPACE_NAME[space]} yet. Your map, milestones and activity appear here after the first graded task.</p>${placesHtml()}`
     return
   }
   // the week: gradings since Monday, one dot per day
@@ -1366,7 +1500,8 @@ async function renderToday(host, token) {
     const k = nextTask ? tasksOf(next.set).findIndex((t) => t.id === nextTask.id) + 1 : 0
     const attrs = nextTask ? `data-open-task="${esc(nextTask.id)}"` : next.set ? `data-open-set="${esc(next.set.id)}"` : `data-add-set="${esc(next.l.id)}|${esc(next.tp.id)}|${esc(next.ps.level)}|${next.ps.setNo || 1}"`
     plan.push(card(`a-${areaOf(next.l.id)}`, 'New', `${next.tp.title} · ${Lobbies.levelShort(next.ps.level)}${next.ps.setNo > 1 ? ` · set ${next.ps.setNo}` : ''}`, `${rem === next.pr.total ? 'Not started' : `${plural(rem, 'task finishes', 'tasks finish')} the level`}`, pipsHtml(next.set, nextTask?.id), nextTask ? `Start task ${k} →` : next.set ? 'Open the set →' : 'Add the set →', attrs))
-  } else plan.push(`<a class="quest quiet a-none" href="#lobbies"><span class="k">New</span><b>${spaceLobbies(cat).length ? 'Pick a lobby' : 'No lobbies here yet'}</b><span class="muted small">${spaceLobbies(cat).length ? 'Add a topic or a level set; the next one shows here' : 'Physics lobbies are not in Desq yet'}</span><span class="go">See the lobbies →</span></a>`)
+  } else if (phys) plan.push(`<button type="button" class="quest quiet a-none" data-home-act="formulas"><span class="k">Look up</span><b>Formula sheet and constants</b><span class="muted small">The physics side of the tables, area by area</span><span class="go">Open the sheet →</span></button>`)
+  else plan.push(`<a class="quest quiet a-none" href="#lobbies"><span class="k">New</span><b>${spaceLobbies(cat).length ? 'Pick a lobby' : 'No lobbies here yet'}</b><span class="muted small">${spaceLobbies(cat).length ? 'Add a topic or a level set; the next one shows here' : 'There are no lobbies in this space yet'}</span><span class="go">See the lobbies →</span></a>`)
   // the map: topics this notebook has, level by level
   // the topics in hand: something done in them, or the next set; a notebook with nothing graded shows its first few
   const allTopics = []
@@ -1432,7 +1567,7 @@ async function renderToday(host, token) {
   act.sort((a, b) => String(b.at).localeCompare(String(a.at)))
   const actHtml = act.slice(0, 6).map((a) => `<li class="li"><span class="mk b ${a.mk}" aria-hidden="true"></span><span class="x"><a href="${a.href}">${esc(a.n)}</a><span>${esc(a.m)} · ${esc(timeShort(a.at))}</span></span></li>`).join('')
   host.innerHTML = `
-    <div class="hello"><div><h1>${name ? `Welcome back, ${esc(name)}` : 'Welcome back'}</h1><p class="muted">${esc([SPACE_NAME[space], open ? `${plural(open, 'task', 'tasks')} answered, not graded` : '', due.length ? `${due.length} to review` : ''].filter(Boolean).join(' · '))}</p></div>
+    <div class="hello${phys ? ' phys-hello' : ''}">${phys ? '<span class="tile l" aria-hidden="true">ħ</span>' : ''}<div><h1>${phys ? 'Physics' : name ? `Welcome back, ${esc(name)}` : 'Welcome back'}</h1><p class="muted">${esc([phys ? (name ? `Welcome back, ${name}` : 'Welcome back') : SPACE_NAME[space], open ? `${plural(open, 'task', 'tasks')} answered, not graded` : '', due.length ? `${due.length} to review` : ''].filter(Boolean).join(' · '))}</p></div>
       <div class="card goal"><div class="ring s" style="background: conic-gradient(var(--ok) ${ringPct}%, var(--track) 0)" role="img" aria-label="${thisWeek.length} of ${goal} graded this week"><div class="ring-in"><b>${thisWeek.length}</b><span>/ ${goal}</span></div></div>
         <div><div class="eyebrow">Weekly goal</div><b>${thisWeek.length} of ${goal} tasks graded</b><div class="week" role="img" aria-label="Days of this week with a grading">${days}</div></div></div></div>
     <div class="stats3"><div><b>${thisWeek.length}</b><span>graded this week</span></div><div><b class="${pctClass(wkPct)}">${pctText(wkPct)}</b><span>of points</span></div><a href="#review"${due.length ? ' class="due"' : ''}><b>${due.length}</b><span>to review</span></a></div>
@@ -1440,10 +1575,11 @@ async function renderToday(host, token) {
     ${mapRows ? `<div class="sech" style="margin-top: 24px"><h2>Your map</h2><span class="muted small map-key">colour = the area · fuller = more done · outlined = the next set</span><span class="grow"></span><a class="lnk small" href="#lobbies">All lobbies →</a></div>
       <div class="card map-card"><div><div class="trow h"><span>Topic</span>${[['1', 'I', ' · book'], ['2', 'II', ' · matric B'], ['pink', 'III', ' · beyond'], ['m', 'M', 'echanical']].map(([lv, a, b]) => `<span><span class="ldot l-${lv}"></span>${a}<span class="lv-long">${b}</span></span>`).join('')}</div>${mapRows}</div></div>
       <p class="muted small map-note">Outlined square = the next set. Fuller colour = more done.</p>` : ''}
+    ${phys ? physicsToolbox() : ''}
     <div class="cols">
       <section><div class="sech"><h2>Milestones</h2><span class="muted small">earned by finishing a level or full points on a scored task</span></div>${medals ? `<div class="medals">${medals}</div>` : '<p class="note">None yet. Finish every task of a level set, or get full points on a scored task.</p>'}</section>
       <section><div class="sech"><h2>Activity</h2><span class="muted small">here, in Drive and through the import</span></div>${actHtml ? `<ul class="list">${actHtml}</ul>` : '<p class="note">Nothing yet. Grade an answer and it shows here.</p>'}</section>
-    </div>`
+    </div>${placesHtml()}`
 }
 
 async function openLobby(id, topic = null) {
@@ -1916,7 +2052,7 @@ function bindDrag() {
 }
 
 // ---- the set view
-const VIEWS = { empty: '#empty', task: '#editor-view', set: '#set-view', trash: '#trash-view', search: '#search-view', review: '#review-view', progress: '#progress-view', lobby: '#lobby-view', lobbies: '#lobbies-view', exams: '#exams-view', connect: '#connect-view', settings: '#settings-view', about: '#about-view' }
+const VIEWS = { empty: '#empty', task: '#editor-view', set: '#set-view', trash: '#trash-view', search: '#search-view', review: '#review-view', progress: '#progress-view', lobby: '#lobby-view', lobbies: '#lobbies-view', exams: '#exams-view', connect: '#connect-view', settings: '#settings-view', about: '#about-view', guide: '#guide-view' }
 function showView(name) {
   // leaving a set with an edit not handed over yet (its fields are about to show another set or go away)
   if (setSaveTimer && state.setView) saveSet()
@@ -1978,7 +2114,7 @@ const openAbout = async () => {
 // the sidebar's nav and the phone tab bar mark where you are
 function renderNav() {
   const v = state.view
-  const here = { empty: 'home', lobbies: 'lobbies', lobby: 'lobbies', review: 'review', progress: 'progress', exams: 'exams', connect: 'connections', settings: 'settings', about: 'about' }[v] || ''
+  const here = { empty: 'home', lobbies: 'lobbies', lobby: 'lobbies', review: 'review', progress: 'progress', exams: 'exams', connect: 'connections', settings: 'settings', about: 'about', guide: 'guide' }[v] || ''
   document.querySelectorAll('#sidebar [data-nav]').forEach((a) => {
     const on = a.dataset.nav === here || (a.dataset.nav === 'formulas' && formulasOpen())
     a.classList.toggle('on', on)
@@ -2006,7 +2142,7 @@ function renderCrumb() {
     else if (set) parts = [link(`#set=${set.id}`, set.title || 'Untitled set'), `<span>${esc(t.title || 'Untitled task')}</span>`]
     else parts = [`<span>${state.member ? 'Notebook' : 'This browser'}</span>`, `<span>${esc(t?.title || 'Untitled task')}</span>`]
   } else {
-    const names = { review: 'Review', progress: 'Progress', search: 'Search', trash: 'Trash', exams: 'Exams', connect: 'Connections', settings: 'Settings', about: 'How it works' }
+    const names = { review: 'Review', progress: 'Progress', search: 'Search', trash: 'Trash', exams: 'Exams', connect: 'Connections', settings: 'Settings', about: 'How it works', guide: 'Find your way' }
     parts = [`<span>${names[v] || ''}</span>`]
   }
   el.innerHTML = parts.join(sep)
@@ -2525,6 +2661,10 @@ function renderSetNav() {
 function renderTaskHead() {
   const t = state.current
   if (!t) return
+  // physics: the answer's hint says how units are read
+  const hint = $('#answer-hint')
+  hint.dataset.base ||= hint.textContent
+  hint.textContent = hint.dataset.base + ($('#subject').value === 'Physics' ? ' Units as text or after a space (12 N) are checked too.' : '')
   const set = setOf(rowOf(t.id) || t)
   const area = areaOf(set?.lobby)
   const head = $('#task-head')
@@ -3918,7 +4058,9 @@ function renderSteps(check) {
   if (!check || !check.results?.length) {
     host.innerHTML = checksHeld()
       ? `<p class="empty">${heldText()} The grading still checks the steps.</p>`
-      : '<p class="empty">Run “Check steps” to compare each formula with the one before it. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
+      : state.current?.subject === 'Physics'
+        ? '<p class="empty">Run “Check steps” to check each line: the unit and the value of every “=”, and the values you put into a formula. Write units as text or after a space (12 N).</p>'
+        : '<p class="empty">Run “Check steps” to compare each formula with the one before it. Write one step per formula; text between formulas such as ⇔ or ⇒ is taken into account.</p>'
     return
   }
   host.innerHTML = stepsHtml(check)
@@ -5278,6 +5420,7 @@ async function renderAbout() {
 }
 
 function bindPages() {
+  $('#guide-body').addEventListener('click', placeClick)
   $('#exams-body').addEventListener('click', (e) => {
     if (e.target.closest('#exam-new')) return newExamSet()
     const sub = e.target.closest('[data-submit-exam]')
@@ -5699,6 +5842,7 @@ function paletteCommands() {
   if (t) act('Versions of this task', () => setTab('versions'), { words: 'history undo restore earlier version' })
   if (t) act('Try again with an empty answer', () => tryAgain(t.id), { words: 'retry practise practice copy fresh review' })
   if (t) act('Duplicate this task', () => duplicateTask(), { words: 'copy clone' })
+  act('Find your way: where things are', () => openGuide(), { words: 'help guide where find map tour how places navigation ohje apua' })
   act('Review: tasks to practise again', () => openReview(), { words: 'review practise practice queue spaced repetition retry' })
   act('Progress', () => openProgress(), { words: 'progress statistics stats average trend course issues' })
   act('Open the trash', () => openTrash(), { words: 'deleted restore bin trash undo' })
@@ -5902,6 +6046,7 @@ function bindShell() {
   // the home: Start's buttons and ready tasks, Today's plan and map
   $('#home-body').addEventListener('click', (e) => {
     const el = e.target.closest('[data-home-act],[data-ready],[data-open-task],[data-try],[data-open-set],[data-open-lobby],[data-add-set]')
+    if (placeClick(e)) return
     if (!el || e.metaKey || e.ctrlKey || e.shiftKey) return
     e.preventDefault()
     const d = el.dataset
@@ -6367,7 +6512,7 @@ async function init() {
   healFormulaImages()
 }
 
-const PAGES = { lobbies: ['lobbies', () => openLobbies()], exams: ['exams', () => openExams()], connections: ['connect', () => openConnections()], settings: ['settings', () => openSettings()], about: ['about', () => openAbout()] }
+const PAGES = { lobbies: ['lobbies', () => openLobbies()], exams: ['exams', () => openExams()], connections: ['connect', () => openConnections()], settings: ['settings', () => openSettings()], about: ['about', () => openAbout()], guide: ['guide', () => openGuide()] }
 async function followHash() {
   const id = location.hash.slice(1)
   if (PAGES[id]) {

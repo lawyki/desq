@@ -15,6 +15,15 @@ export const ICONS = {
   list: '<path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>',
   warn: '<path d="M8 3 14 13H2zM8 7v2.5M8 11.2v.1"/>',
   exam: '<rect x="3" y="2.5" width="10" height="11" rx="1.5"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/>',
+  grid: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>',
+  review: '<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5"/>',
+  bars: '<path d="M3 13V8M8 13V3M13 13V6"/>',
+  sheet: '<path d="M4 2.5h6l2.5 2.5v8.5H4zM6.5 7h3M6.5 9.5h3"/>',
+  search: '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>',
+  plug: '<path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2a3.5 3.5 0 0 1-7 0zM8 11v2.5"/>',
+  gear: '<circle cx="8" cy="8" r="2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>',
+  trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v4M9.2 7v4"/>',
+  compass: '<circle cx="8" cy="8" r="5.5"/><path d="m10.3 5.7-1.4 3.2-3.2 1.4 1.4-3.2z"/>',
 }
 
 // an icon as markup: decorative (aria-hidden), the word next to it says what it is
