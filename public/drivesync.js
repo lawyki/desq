@@ -24,7 +24,6 @@ const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3'
 const FIELDS = 'id,name,md5Checksum,modifiedTime,parents,mimeType,trashed,explicitlyTrashed,size,webViewLink'
 export const fileLink = (id) => `https://drive.google.com/file/d/${id}/view`
-export const folderLink = (id) => `https://drive.google.com/drive/folders/${id}`
 
 // a short hash of the file text Desq writes (cyrb53): notices changes that leave updatedAt alone,
 // such as an owner's automatic translation or a new grading

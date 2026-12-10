@@ -183,7 +183,7 @@ a.btn { text-decoration: none; }
 .link-btn { font: inherit; color: var(--accent-text); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
 /* saving (B8): the indicator at the right of the header band, and what is behind it */
-.save-ind { position: fixed; top: 7px; right: 12px; height: 28px; z-index: 45; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: var(--fs-sm); padding: 0 10px; border-radius: var(--r-pill); border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease); }
+.save-ind { flex: none; height: 28px; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: var(--fs-sm); padding: 0 10px; border-radius: var(--r-pill); border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease); }
 .save-ind:hover { background: var(--hover); color: var(--ink); }
 .save-ind .si-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; transition: background-color var(--dur-2) var(--ease); }
 .save-ind.saving .si-dot { background: var(--accent); animation: si-pulse 1s ease-in-out infinite; }
@@ -290,11 +290,7 @@ a.btn { text-decoration: none; }
 .task-list li.skeleton .skel:first-child { height: 12px; }
 
 /* the foot: stats, then one row of links with the theme at its end */
-.sidebar-foot { display: grid; gap: 6px; padding: 10px 4px 2px; border-top: 1px solid var(--line); font-size: var(--fs-xs); color: var(--muted); }
 #stats { min-height: calc(var(--fs-xs) * 1.45); font-variant-numeric: tabular-nums; padding: 0 2px; } /* one line kept from the first paint */
-.foot-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 -2px; }
-.foot-links a, .foot-links .link-btn { display: inline-flex; align-items: center; padding: 4px 6px; border-radius: var(--r-sm); font-size: var(--fs-sm); color: var(--muted); text-decoration: none; transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease); }
-.foot-links a:hover, .foot-links a:focus-visible, .foot-links .link-btn:hover, .foot-links .link-btn:focus-visible { color: var(--ink); background: var(--hover); }
 .who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; }
 .who a { color: var(--accent-text); text-decoration: none; }
 .who a:hover { text-decoration: underline; }
@@ -314,7 +310,6 @@ a.btn { text-decoration: none; }
 .lobby-card .lc-meta { font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
 .lobby-card .lc-blurb { flex: 1; margin: 6px 0 12px; font-size: var(--fs-md); line-height: var(--lh-ui); color: var(--ink-2); }
 .lobby-card .lc-prog { padding-top: 10px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
-.lobby-card .lc-prog.on { color: var(--accent-text); font-weight: 600; }
 @media (hover: hover) {
   .lobby-card:hover { border-color: var(--accent-line); box-shadow: var(--sh-2); transform: translateY(-1px); }
 }
@@ -479,7 +474,6 @@ a.btn { text-decoration: none; }
 
 /* EN | FI: a small segment like the space switch */
 .lang-toggle { display: inline-flex; align-items: center; padding: 2px; border-radius: var(--r-ctl); background: var(--track); }
-.lang-toggle > span { display: none; }
 .lang-toggle button { min-height: 22px; padding: 0 8px; font: inherit; font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.02em; color: var(--muted); background: transparent; border: 0; border-radius: var(--r-sm); cursor: pointer; transition: color var(--dur-1) var(--ease), background-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease); }
 .lang-toggle button:hover { color: var(--ink); }
 .lang-toggle button.active { color: var(--accent-text); background: var(--panel); box-shadow: var(--sh-1), 0 0 0 1px var(--line); }
@@ -1482,7 +1476,6 @@ body:not(.guest) .only-guest, body:not(.member) .only-member { display: none !im
 .topbar .exam-name:hover { text-decoration: underline; }
 .topbar .btn { min-height: 26px; padding: 0 10px; gap: 0; font-size: var(--fs-sm); }
 /* the save indicator now lives in the header row */
-.save-ind { position: static; height: 28px; flex: none; }
 .save-menu { top: calc(var(--header-h) + 4px); }
 
 .app { flex: 1; min-height: 0; display: flex; position: relative; margin: 0; height: auto; grid-template-columns: none; }
@@ -1524,9 +1517,9 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .srow .m.bad { color: var(--warn); }
 .srow .gdrive-logo { width: 16px; height: 16px; }
 .srow .mk { width: 18px; height: 18px; }
-.foot-links { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; }
-.foot-links a { padding: 2px 0; font-size: var(--fs-sm); color: var(--accent-text); font-weight: 550; text-decoration: none; background: none; }
-.foot-links a:hover { text-decoration: underline; background: none; color: var(--accent-text); }
+.foot-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 0; }
+.foot-links a { display: inline-flex; align-items: center; padding: 2px 0; border-radius: var(--r-sm); font-size: var(--fs-sm); color: var(--accent-text); font-weight: 550; text-decoration: none; }
+.foot-links a:hover, .foot-links a:focus-visible { text-decoration: underline; }
 
 /* ---------------------------------------------------------------- page heads and views */
 .page-head { margin-bottom: 14px; }
@@ -1630,7 +1623,6 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .lobby-card .lc-blurb { flex: 1; margin: 0; color: var(--ink-2); }
 .lobby-card .lc-prog { display: flex; align-items: center; gap: 8px; padding: 0; border: 0; font-size: var(--fs-sm); color: var(--muted); }
 .lobby-card .lc-prog .bar { flex: 1; }
-.lobby-card .lc-prog.on { color: var(--muted); font-weight: 400; }
 .lv4 { display: flex; gap: 2px; height: 6px; border-radius: var(--r-pill); overflow: hidden; }
 .lv4 i { background: var(--l-1); }
 .lv4 i.l-2 { background: var(--l-2); }

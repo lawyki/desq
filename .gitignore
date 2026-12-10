@@ -8,3 +8,5 @@ desq.log
 .cloud-assets/
 tests/browser/shots/
 tests/browser/.state/
+__pycache__/
+*.pyc

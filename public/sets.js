@@ -305,7 +305,6 @@ export function creationFields(task, body) {
 export const effectiveMode = (task, set) =>
   task?.copyOf ? 'drill' : set?.tier === 'purple' ? 'drill' : set?.mode === 'exam' ? 'scored' : task.gradingMode === 'scored' ? 'scored' : 'drill'
 export const COPY_IS_DRILL = 'A copy is a drill task: it never gets an official score.'
-export const PURPLE = '#7c3aed'
 
 // drill -> scored only while the task has no gradings; scored -> drill always (officialGrade stays)
 export function modeChange(task, wanted) {
