@@ -71,7 +71,7 @@ const rowTitles = () => page.locator('#review-list .rv-title').allTextContents()
 
 // 1. the queue
 // each space keeps its own queue: Mathematics has two to review (the physics task is in Physics)
-ok('sidebar: Review shows 2 in Mathematics', (await page.locator('#review-count').textContent()) === '2', await page.locator('#review-count').textContent())
+ok('sidebar: Review shows 2 in Mathematics', (await page.locator('#review-count').textContent()) === '2 to practise', await page.locator('#review-count').textContent())
 await page.click('#review-link')
 await page.waitForSelector('#review-view:not(.hidden) .review-row')
 let titles = await rowTitles()
@@ -123,8 +123,8 @@ await page.waitForFunction(() => document.querySelector('#save-state').textConte
 await page.click('#grade-btn')
 await page.waitForFunction(() => /\d+\s*\/\s*12/.test(document.querySelector('#tab-grade').textContent) && !document.querySelector('#grade-btn').disabled, null, { timeout: 60000 })
 ok('a copy grades without the "Scored task" confirmation', !dialogs.some((d) => /Scored task/.test(d)))
-await page.waitForFunction(() => document.querySelector('#review-count').textContent === '1', null, { timeout: 10000 }).catch(() => {})
-ok('graded at 75%: the task leaves the queue, Review shows 1', (await page.locator('#review-count').textContent()) === '1', await page.locator('#review-count').textContent())
+await page.waitForFunction(() => document.querySelector('#review-count').textContent === '1 to practise', null, { timeout: 10000 }).catch(() => {})
+ok('graded at 75%: the task leaves the queue, Review shows 1', (await page.locator('#review-count').textContent()) === '1 to practise', await page.locator('#review-count').textContent())
 ok('the original keeps its official score', (await page.locator(`#task-list li[data-id="2026-12-07-rv0001"]`).textContent()).includes('4'))
 
 // 5. Duplicate: a scored task gives a linked drill copy with its answer

@@ -83,25 +83,25 @@ const auth = {
       return null
     }
   },
-  expiry(t) {
+  // what the ID token says (its payload is UTF-8: names with ä or ö must survive)
+  claims(t) {
     try {
-      return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000
+      const bytes = Uint8Array.from(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))
+      return JSON.parse(new TextDecoder().decode(bytes)) || {}
     } catch {
-      return 0
+      return {}
     }
   },
-  email(t) {
-    try {
-      return String(JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).email || '').toLowerCase()
-    } catch {
-      return ''
-    }
-  },
+  expiry: (t) => (Number(auth.claims(t).exp) || 0) * 1000,
+  email: (t) => String(auth.claims(t).email || '').toLowerCase(),
   store(t) {
     try {
       if (t) {
         localStorage.setItem(TOKEN_KEY, t)
         localStorage.setItem('desq-was-signed-in', '1')
+        // the first name for "Welcome back" outlives the one-hour token (this browser only; Sign out forgets it)
+        const name = String(auth.claims(t).given_name || '')
+        if (name) localStorage.setItem('desq-name', name)
       } else localStorage.removeItem(TOKEN_KEY)
     } catch {}
     const secure = location.protocol === 'https:' ? '; Secure' : ''
@@ -175,6 +175,7 @@ const auth = {
     auth.store(null)
     try {
       localStorage.removeItem('desq-was-signed-in')
+      localStorage.removeItem('desq-name')
     } catch {}
     try {
       google.accounts.id.disableAutoSelect()
@@ -654,7 +655,8 @@ async function offerMove() {
     e.preventDefault()
     el.textContent = 'Moving…'
     try {
-      await api('POST', '/api/import', { tasks: local, sets: localSets })
+      // source: 'browser' = this notebook's own pages moving in, not an import to show in Today's activity
+      await api('POST', '/api/import', { tasks: local, sets: localSets, source: 'browser' })
       for (const t of local) {
         await idb.put('moved', t)
         await idb.del('tasks', t.id)
@@ -920,6 +922,8 @@ function renderList() {
     $('#stats').title = ''
   }
   syncSidebarToggle()
+  // a visitor's sidebar stays the editor's: Review and Progress join it once something here is graded
+  document.body.classList.toggle('no-grades', !state.member && !state.tasks.some((x) => x.lastScore != null))
   if (state.member) renderClaudeMini()
 }
 
@@ -1204,7 +1208,7 @@ async function readyTasks() {
 async function renderStart(host, token) {
   const isMath = state.space === 'math'
   const demo = DEMO.map(([st, f, w, m]) => `<div class="dstep ${st === 'warn' ? 'warn' : ''}"><span class="mk ${st}" aria-hidden="true"></span><div><div class="fm f">${esc(f)}</div><div class="msg"><b>${w}</b> · ${esc(m)}</div></div></div>`).join('')
-  const m = modKey() === 'Ctrl' ? 'Ctrl' : '⌘'
+  const m = modKey()
   const head = `<div class="hero"><div class="gridbg" aria-hidden="true"></div><div class="glow" aria-hidden="true"></div>
     <div class="hc"><p class="eyebrow">${SPACE_NAME[state.space]} · exam-style notebook · free, no account</p>
       <h1>Write the solution.<br>Every step gets checked.</h1>
@@ -1251,11 +1255,10 @@ const startOfWeek = (d = new Date()) => {
 }
 const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
 const pctOf = (p, max) => Math.round((100 * p) / (max || 12))
-// the first name in the Google sign-in, if the browser has it
+// the first name from the Google sign-in, if this browser has it (auth.store keeps it)
 function firstName() {
   try {
-    const t = localStorage.getItem(TOKEN_KEY)
-    return t ? String(JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).given_name || '') : ''
+    return state.config?.user ? localStorage.getItem('desq-name') || '' : ''
   } catch {
     return ''
   }
@@ -1314,6 +1317,7 @@ async function renderToday(host, token) {
     return `<i class="${[graded.has(k) ? 'on' : '', k === today ? 'now' : ''].join(' ').trim()}" title="${d.toLocaleDateString('en-GB', { weekday: 'long' })}${graded.has(k) ? ': graded' : ''}"></i>`
   }).join('')
   const ringPct = Math.min(100, Math.round((100 * thisWeek.length) / goal))
+  const wkPct = thisWeek.length ? Math.round((100 * thisWeek.reduce((a, { d, g }) => a + g.points / (g.max || d.maxPoints), 0)) / thisWeek.length) : null
   const due = reviewItems().filter(({ task }) => spaceOf(task.subject) === space)
   const open = mine.filter((t) => t.lastScore == null && t.answered).length
   // 1. continue: the latest task not graded yet
@@ -1342,9 +1346,12 @@ async function renderToday(host, token) {
     plan.push(card(`a-${areaOf(next.l.id)}`, 'New', `${next.tp.title} · ${Lobbies.levelShort(next.ps.level)}${next.ps.setNo > 1 ? ` · set ${next.ps.setNo}` : ''}`, `${rem === next.pr.total ? 'Not started' : `${plural(rem, 'task finishes', 'tasks finish')} the level`}`, pipsHtml(next.set, nextTask?.id), nextTask ? `Start task ${k} →` : next.set ? 'Open the set →' : 'Add the set →', attrs))
   } else plan.push(`<a class="quest quiet a-none" href="#lobbies"><span class="k">New</span><b>${spaceLobbies(cat).length ? 'Pick a lobby' : 'No lobbies here yet'}</b><span class="muted small">${spaceLobbies(cat).length ? 'Add a topic or a level set; the next one shows here' : 'Physics lobbies are not in Desq yet'}</span><span class="go">See the lobbies →</span></a>`)
   // the map: topics this notebook has, level by level
-  const topicKeys = []
-  for (const x of path) if (x.set && !topicKeys.some((k) => k.l === x.l && k.tp === x.tp)) topicKeys.push({ l: x.l, tp: x.tp })
-  const mapRows = topicKeys.slice(0, 10).map(({ l, tp }) => {
+  // the topics in hand: something done in them, or the next set; a notebook with nothing graded shows its first few
+  const allTopics = []
+  for (const x of path) if (x.set && !allTopics.some((k) => k.l === x.l && k.tp === x.tp)) allTopics.push({ l: x.l, tp: x.tp })
+  const inHand = allTopics.filter(({ l, tp }) => path.some((x) => x.l === l && x.tp === tp && (x.pr.done > 0 || x === next)))
+  const topicKeys = (inHand.length ? inHand : allTopics.slice(0, 4)).slice(0, 8)
+  const mapRows = topicKeys.map(({ l, tp }) => {
     const cells = Lobbies.LEVEL_ORDER.map((lv) => {
       const xs = path.filter((x) => x.l === l && x.tp === tp && String(x.ps.level) === lv)
       if (!xs.length) return '<span class="cell off" aria-hidden="true">—</span>'
@@ -1406,9 +1413,11 @@ async function renderToday(host, token) {
     <div class="hello"><div><h1>${name ? `Welcome back, ${esc(name)}` : 'Welcome back'}</h1><p class="muted">${esc([SPACE_NAME[space], open ? `${plural(open, 'task', 'tasks')} answered, not graded` : '', due.length ? `${due.length} to review` : ''].filter(Boolean).join(' · '))}</p></div>
       <div class="card goal"><div class="ring s" style="background: conic-gradient(var(--ok) ${ringPct}%, var(--track) 0)" role="img" aria-label="${thisWeek.length} of ${goal} graded this week"><div class="ring-in"><b>${thisWeek.length}</b><span>/ ${goal}</span></div></div>
         <div><div class="eyebrow">Weekly goal</div><b>${thisWeek.length} of ${goal} tasks graded</b><div class="week" role="img" aria-label="Days of this week with a grading">${days}</div></div></div></div>
+    <div class="stats3"><div><b>${thisWeek.length}</b><span>graded this week</span></div><div><b class="${pctClass(wkPct)}">${pctText(wkPct)}</b><span>of points</span></div><a href="#review"${due.length ? ' class="due"' : ''}><b>${due.length}</b><span>to review</span></a></div>
     <div class="plan" aria-label="Today's plan">${plan.join('')}</div>
-    ${mapRows ? `<div class="sech" style="margin-top: 24px"><h2>Your map</h2><span class="muted small">colour = the area · fuller = more done · outlined = the next set</span><span class="grow"></span><a class="lnk small" href="#lobbies">All lobbies →</a></div>
-      <div class="card map-card"><div><div class="trow h"><span>Topic</span><span><span class="ldot l-1"></span>I · book</span><span><span class="ldot l-2"></span>II · matric B</span><span><span class="ldot l-pink"></span>III · beyond</span><span><span class="ldot l-m"></span>Mechanical</span></div>${mapRows}</div></div>` : ''}
+    ${mapRows ? `<div class="sech" style="margin-top: 24px"><h2>Your map</h2><span class="muted small map-key">colour = the area · fuller = more done · outlined = the next set</span><span class="grow"></span><a class="lnk small" href="#lobbies">All lobbies →</a></div>
+      <div class="card map-card"><div><div class="trow h"><span>Topic</span>${[['1', 'I', ' · book'], ['2', 'II', ' · matric B'], ['pink', 'III', ' · beyond'], ['m', 'M', 'echanical']].map(([lv, a, b]) => `<span><span class="ldot l-${lv}"></span>${a}<span class="lv-long">${b}</span></span>`).join('')}</div>${mapRows}</div></div>
+      <p class="muted small map-note">Outlined square = the next set. Fuller colour = more done.</p>` : ''}
     <div class="cols">
       <section><div class="sech"><h2>Milestones</h2><span class="muted small">earned by finishing a level or full points on a scored task</span></div>${medals ? `<div class="medals">${medals}</div>` : '<p class="note">None yet. Finish every task of a level set, or get full points on a scored task.</p>'}</section>
       <section><div class="sech"><h2>Activity</h2><span class="muted small">here, in Drive and through the import</span></div>${actHtml ? `<ul class="list">${actHtml}</ul>` : '<p class="note">Nothing yet. Grade an answer and it shows here.</p>'}</section>
@@ -2151,7 +2160,7 @@ function tickExam() {
   const g = exam.grading
   if (g) {
     bar.dataset.mode = 'grading'
-    bar.innerHTML = `<span class="timer">${ic('grade')}Grading the exam: ${Math.min(g.done + 1, g.total)} of ${g.total}</span>`
+    bar.innerHTML = `<span class="timer">${ic('grade')}Grading<span class="tl"> the exam</span>: ${Math.min(g.done + 1, g.total)} of ${g.total}</span>`
     return
   }
   const set = runningExam()
@@ -2168,17 +2177,17 @@ function tickExam() {
   const left = Sets.examEndsAt(set) - Date.now()
   if (left <= 0) {
     bar.dataset.mode = 'timeup'
-    bar.innerHTML = '<span class="timer low">Time is up: submitting the exam…</span>'
+    bar.innerHTML = '<span class="timer low">Time is up<span class="tl">: submitting the exam…</span></span>'
     if (!exam.submitting && Date.now() >= exam.retryAt) submitExam(set.id, { auto: true })
     return
   }
   if (bar.dataset.mode !== 'running:' + set.id) {
     bar.dataset.mode = 'running:' + set.id
-    bar.innerHTML = `<span class="timer" role="timer">${ic('timer')}<span class="tt"></span></span><a href="#set=${set.id}" class="exam-name" data-open-set="${set.id}">${esc(set.title)}</a><button type="button" class="btn" data-submit-exam="${set.id}">Submit exam</button>`
+    bar.innerHTML = `<span class="timer" role="timer">${ic('timer')}<span class="tt"></span><span class="tl"> left</span></span><a href="#set=${set.id}" class="exam-name" data-open-set="${set.id}">${esc(set.title)}</a><button type="button" class="btn" data-submit-exam="${set.id}">Submit<span class="tl">&nbsp;exam</span></button>`
   }
   const txt = fmtLeft(left) + ' left'
   const tm = bar.querySelector('.timer')
-  tm.querySelector('.tt').textContent = txt
+  tm.querySelector('.tt').textContent = fmtLeft(left)
   tm.classList.toggle('low', left < 10 * 60000)
   document.querySelectorAll('[data-exam-left]').forEach((el) => (el.textContent = txt))
   if (left < 10 * 60000 && exam.warned !== set.id) {
@@ -2540,7 +2549,7 @@ function placeStepBadges() {
     k = j + 1
     const rect = imgs[j].getBoundingClientRect()
     if (!b || !rect.height) continue
-    out.push(`<span class="pill step-badge ${b[0]}" style="top:${Math.round(rect.top - box.top + rect.height / 2)}px" title="${esc(String(r.message || '').replace(/\$/g, ''))}">${ic(b[1] === 'info' ? 'info' : b[1])}${b[2]}</span>`)
+    out.push(`<span class="pill step-badge ${b[0]}" style="top:${Math.round(rect.top - box.top + rect.height / 2)}px" title="${esc(String(r.message || '').replace(/\$/g, ''))}">${ic(b[1])}${b[2]}</span>`)
   }
   host.innerHTML = out.join('')
 }
@@ -2573,7 +2582,7 @@ function focusEditorEnd(el) {
 }
 function ribbonAction(what) {
   if (!state.current) return
-  if (isPhone()) setPhoneTab('answer')
+  if (tabsLayout()) setPhoneTab('answer')
   const el = ribbonEditor()
   if (!el) return
   const inFormula = Boolean(document.activeElement?.closest?.('.math-editor, .math-editor-equation-field'))
@@ -3304,6 +3313,8 @@ function renderScoreLine() {
 // from it closes it. On wider screens the toggle folds it away (remembered in this browser).
 const PHONE_Q = '(max-width: 900px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px)'
 const isPhone = () => window.matchMedia(PHONE_Q).matches
+// up to 1280px a task shows either its page or its results: Answer, Steps, Grade (the same width as in style.css)
+const tabsLayout = () => window.matchMedia('(max-width: 1280px)').matches
 function setSidebar(open) {
   document.body.classList.toggle('sidebar-collapsed', !open)
   if (!isPhone()) {
@@ -3932,7 +3943,7 @@ async function runCheck({ quiet } = {}) {
 // since the button is off while the run lasts and the focus would otherwise fall back to the page.
 function revealResults(focusPanel, tab = 'steps') {
   // narrow screens show the answer or the results: the run's tab comes forward
-  if (isPhone()) setPhoneTab(tab)
+  if (tabsLayout()) setPhoneTab(tab)
   if (focusPanel) $(focusPanel).focus({ preventScroll: true })
 }
 // narrow screens: Answer, Steps or Grade gets the screen (style.css body[data-ptab])
@@ -4246,6 +4257,26 @@ function renderGrade(entry) {
     ${state.member ? '' : `<div class="note guest-note">This page is saved in this browser only. <button type="button" class="lnk" data-signin>Sign in with Google</button> to keep it, track your progress and follow a path through the lobbies.</div>`}
     <div class="usage">${esc(entry.model)} · ${fmtDate(entry.at)}${entry.usage ? ` · ${entry.usage.input_tokens} in / ${entry.usage.output_tokens} out tokens` : ''}</div>`
 }
+// Narrow screens, the Grade tab with a grading on it: the bar at the bottom offers what comes after a grade (Try
+// again, and the next task of the set or grading again) instead of Check steps / Grade answer
+function nextUngraded(t) {
+  const set = t ? setOf(rowOf(t.id) || t) : null
+  if (!set || hideScores(set)) return null
+  const ts = tasksOf(set)
+  const i = ts.findIndex((x) => x.id === t.id)
+  return [...ts.slice(i + 1), ...ts.slice(0, Math.max(0, i))].find((x) => x.lastScore == null) || null
+}
+function renderGradeBar() {
+  const t = state.current
+  const shown = Boolean(t && $('#tab-grade .g-top'))
+  $('#results').toggleAttribute('data-graded', shown)
+  if (!shown) return
+  const next = nextUngraded(t)
+  const b = $('#gb-next')
+  b.dataset.next = next?.id || ''
+  b.innerHTML = next ? `Next task${ic('next')}` : 'Grade again'
+  b.disabled = !next && $('#grade-btn').disabled
+}
 // "Next on your path": the next task of the set that is not graded yet (signed in)
 function nextOnPathHtml() {
   const t = state.current
@@ -4253,9 +4284,7 @@ function nextOnPathHtml() {
   const set = setOf(rowOf(t.id) || t)
   if (!set || hideScores(set)) return ''
   const ts = tasksOf(set)
-  const i = ts.findIndex((x) => x.id === t.id)
-  const after = [...ts.slice(i + 1), ...ts.slice(0, Math.max(0, i))]
-  const n = after.find((x) => x.lastScore == null)
+  const n = nextUngraded(t)
   const left = ts.filter((x) => x.lastScore == null && x.id !== t.id).length
   if (!n) return `<div class="note next-card a-${areaOf(set.lobby)}"><div class="eyebrow" style="margin-bottom: 6px">Next on your path</div><p>Every task of ${esc(setLabel(set) || 'this set')} is graded.</p>${set.lobby ? `<a class="lnk" href="#lobby=${esc(set.lobby)}/${esc(set.topic)}">The next level →</a>` : `<a class="lnk" href="#set=${esc(set.id)}">The set →</a>`}</div>`
   return `<div class="note next-card a-${areaOf(set.lobby)}"><div class="eyebrow" style="margin-bottom: 6px">Next on your path</div>
@@ -4800,7 +4829,7 @@ async function renderProgress() {
   const stats = [
     stat('<span class="mk b ok" aria-hidden="true"></span>', `${o.done}<span class="muted small"> / ${o.total}</span>`, 'tasks graded'),
     stat('<span class="tile a-none" aria-hidden="true">%</span>', pctText(wkPct), wk.length ? `of points this week · ${plural(wk.length, 'grading', 'gradings')}` : 'of points this week · none yet'),
-    stat('<span class="tile" style="--acs: var(--purple-soft); --ac: var(--purple)" aria-hidden="true">Q</span>', avgQ ?? '·', 'average quality, latest gradings'),
+    stat('<span class="tile" style="--acs: var(--purple-soft); --act: var(--purple)" aria-hidden="true">Q</span>', avgQ ?? '·', 'average quality, latest gradings'),
     stat('<span class="tile a-none" aria-hidden="true">' + ic('lock') + '</span>', pctText(o.scoredAvg), o.scoredCount ? `scored average · ${plural(o.scoredCount, 'official score', 'official scores')}` : 'scored average · no official scores yet'),
   ].join('')
   // by lobby and level: done per level, as bars in the lobby's colour
@@ -5701,7 +5730,7 @@ function shortcutList() {
 const palette = createPalette({ commands: paletteCommands, shortcuts: shortcutList })
 
 function bindPalette() {
-  $('#palette-kbd').textContent = `${modKey() === 'Ctrl' ? 'Ctrl' : '⌘'} K`
+  $('#palette-kbd').textContent = `${modKey()} K`
   $('#palette-btn').title = `Search tasks, lobbies and commands (${modKey()}+K)`
   $('#palette-btn').onclick = () => palette.open()
   // capture: works inside the editors too
@@ -5830,6 +5859,10 @@ function bindShell() {
     const b = e.target.closest('[data-rb]')
     if (b) ribbonAction(b.dataset.rb)
   })
+  // the Grade tab's bar follows what the tab shows
+  new MutationObserver(renderGradeBar).observe($('#tab-grade'), { childList: true })
+  $('#gb-try').onclick = () => state.current && tryAgain(state.current.id)
+  $('#gb-next').onclick = (e) => (e.currentTarget.dataset.next ? openTask(e.currentTarget.dataset.next) : runGrade())
   $('#copy-link').onclick = copyTaskLink
   $('#save-image').onclick = saveAsImage
   $('#rb-print').onclick = () => openPrint()

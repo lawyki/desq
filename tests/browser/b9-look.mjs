@@ -89,6 +89,7 @@ ok('the palette offers dark and light, not the current choice', labels.includes(
 await page.fill('.palette:not(.sheet) .palette-input', 'light theme')
 await sleep(150)
 await page.keyboard.press('Enter')
+await sleep(100) // a palette command runs in a task of its own, right after the key
 ok('"Light theme" from the palette', (await theme()) === 'light' && (await page.evaluate(() => localStorage.getItem('desq-theme'))) === 'light')
 labels = await palette('theme')
 ok('then it offers "follow the system"', labels.includes('Theme: follow the system') && !labels.includes('Light theme'))

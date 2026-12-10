@@ -79,9 +79,8 @@
   --i-search: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235f656c' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.6'/%3E%3Cpath d='M10.4 10.4 13.6 13.6'/%3E%3C/svg%3E");
   --i-search-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='4.6'/%3E%3Cpath d='M10.4 10.4 13.6 13.6'/%3E%3C/svg%3E");
   /* layout */
-  --header-h: 40px; --page-w: 900px; --editor-w: 860px;
+  --header-h: 48px; --page-w: 900px; --editor-w: 860px;
   --dock: 0px;        /* height of the phone bottom action bar when it shows */
-  --timer-dock: 0px;  /* height of the phone exam timer pill when it shows */
   /* motion */
   --dur-1: 120ms; --dur-2: 160ms; --dur-3: 200ms;
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1); /* an ease-out curve */
@@ -137,8 +136,6 @@
 @media (min-width: 1280px) { :root { --page-w: 1040px; } }
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) { :root { --header-h: 52px; } }
 @media (max-width: 760px), (pointer: coarse) { :root { --ctl-h: 44px; --ctl-h-sm: 36px; --ctl-fs: 16px; } } /* 16px stops iOS zoom */
-  body:has(#topbar[data-mode]) { --timer-dock: 48px; }
-}
 /* spaces: physics gets its own colour, the rest follows --accent */
 body[data-space='physics'] { --accent: #0891b2; /* physics: cyan */ --accent-soft: #dff6fb; --accent-line: #a5e3f0; --accent-text: #0e7490; --accent-fill: #0e7490; }
 :root[data-theme='dark'] body[data-space='physics'] { --accent-soft: #0d3a44; --accent-line: #1c6574; --accent-text: #4fd0e6; }
@@ -1130,7 +1127,7 @@ body.palette-open { overflow: hidden; }
   .keys { grid-template-columns: 1fr; gap: 2px; }
   .keys dd { margin-bottom: 8px; color: var(--muted); }
   .formula-panel { width: 100vw; border-left: none; box-shadow: none; animation-name: d-fade-up; }
-  .toast { left: 12px; right: 12px; bottom: calc(12px + var(--dock) + var(--timer-dock) + env(safe-area-inset-bottom)); max-width: none; justify-content: space-between; transform: none; animation-name: toast-in-m; }
+  .toast { left: 12px; right: 12px; bottom: calc(12px + var(--dock) + env(safe-area-inset-bottom)); max-width: none; justify-content: space-between; transform: none; animation-name: toast-in-m; }
   .toast #toast-undo { min-height: 36px; }
 }
 /* touch: no key hints in the palette foot, the Shortcuts link stays */
@@ -1159,9 +1156,11 @@ body.palette-open { overflow: hidden; }
 @page { size: A4; margin: 16mm 16mm 18mm; }
 @media print {
   body.printing > :not(#print-root) { display: none !important; }
-  body.printing::before { display: none !important; }
   body.printing { background: #fff; }
   body.printing #print-root { display: block; }
+  /* the app's page never scrolls; the printed document flows over as many pages as it needs */
+  html, body { height: auto !important; overflow: visible !important; }
+  body { display: block !important; }
 }
 .pr-doc { font: 11pt/1.5 Georgia, 'Times New Roman', serif; color: #000; }
 .pr-doc h1 { font-size: 18pt; margin: 0 0 2pt; }
@@ -1227,11 +1226,9 @@ body.palette-open { overflow: hidden; }
 
 
 /* ================================================================ smooth and clear: scrolling, feedback, fallbacks */
-/* where the document scrolls (phones, tablets) a scrolled-to element stops under the fixed header, and under the
-   editor's symbol toolbar while it shows (--rte-tb-h comes from app.js); on desktop #main scrolls under the band */
+/* #main scrolls: a scrolled-to element stops under the task's tabs and ribbon, and under the editor's symbol toolbar
+   while it shows (--rte-tb-h comes from app.js) */
 :root { --rte-tb-h: 0px; }
-html { scroll-padding-top: calc(var(--header-h) + var(--rte-tb-h) + 8px); scroll-padding-bottom: calc(var(--dock) + env(safe-area-inset-bottom)); }
-.main { scroll-padding-top: calc(var(--rte-tb-h) + 8px); }
 
 /* phone: the symbol rows scroll sideways, clear of the expand and help buttons at the right end */
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
@@ -1312,7 +1309,6 @@ html.cf-boot #course-filter.hidden { display: block !important; visibility: hidd
 @media (max-width: 359px) { #set-nav-pos { display: none; } }
 /* phones and tablets: the set total stays short, so the task titles keep their width (the sidebar gives the average) */
 @media (max-width: 1100px) { #set-total .tot-more { display: none; } }
-@media (min-width: 761px) and (max-width: 1100px) and (min-height: 501px), (min-width: 761px) and (max-width: 1100px) and (pointer: fine), (min-width: 761px) and (max-width: 1100px) and (min-width: 1001px) { .ltopic { scroll-margin-top: 44px; } }
 
 /* ================================================================ the redesign (desqlab design system, "Direction")
    The page never scrolls: a 48px frosted header, a 252px sidebar that folds (an overlay under 900px), and panes that
@@ -1324,10 +1320,15 @@ html.cf-boot #course-filter.hidden { display: block !important; visibility: hidd
   --sidebar-w: 252px;
   --results-w: 380px;
   --tabbar-h: 0px;
+  --ribbon-h: 41px;   /* the editor ribbon over the page */
+  --main-px: 28px;    /* side padding of the main pane */
+  --ptabs-h: 0px;     /* Answer | Steps | Grade, on narrow screens */
   /* areas: their glyph tile, the 3px strip on their cards and task header, their cells in the map */
   --area-alg: #2a64c5; --area-alg-soft: #e8eefa; --area-alg-fill: #2a64c5;
   --area-trig: #0b7f74; --area-trig-soft: #ddf1ee; --area-trig-fill: #0b7f74;
   --area-proof: #b4561a; --area-proof-soft: #fbeadf; --area-proof-fill: #b4561a;
+  /* small text on the area's own tint (glyph tiles, pills): trig and proof a step darker so they pass AA (4.5:1) there */
+  --area-alg-text: #2a64c5; --area-trig-text: #0a776d; --area-proof-text: #a95118;
 }
 :root[data-theme='dark'] {
   --glass: rgba(27, 30, 34, 0.72);
@@ -1337,12 +1338,12 @@ html.cf-boot #course-filter.hidden { display: block !important; visibility: hidd
   --area-alg: #7aa7f0; --area-alg-soft: #16284a;
   --area-trig: #4cc3b5; --area-trig-soft: #0f2f2c;
   --area-proof: #f0a46a; --area-proof-soft: #3a2414;
+  --area-alg-text: #7aa7f0; --area-trig-text: #4cc3b5; --area-proof-text: #f0a46a;
 }
-.a-alg { --ac: var(--area-alg); --acs: var(--area-alg-soft); --acf: var(--area-alg-fill); }
-.a-trig { --ac: var(--area-trig); --acs: var(--area-trig-soft); --acf: var(--area-trig-fill); }
-.a-proof { --ac: var(--area-proof); --acs: var(--area-proof-soft); --acf: var(--area-proof-fill); }
-.a-none, :root { --ac: var(--muted); --acs: var(--hover); --acf: var(--info); }
-.a-none { --ac: var(--muted); --acs: var(--hover); --acf: var(--info); }
+.a-alg { --ac: var(--area-alg); --acs: var(--area-alg-soft); --acf: var(--area-alg-fill); --act: var(--area-alg-text); }
+.a-trig { --ac: var(--area-trig); --acs: var(--area-trig-soft); --acf: var(--area-trig-fill); --act: var(--area-trig-text); }
+.a-proof { --ac: var(--area-proof); --acs: var(--area-proof-soft); --acf: var(--area-proof-fill); --act: var(--area-proof-text); }
+:root, .a-none { --ac: var(--muted); --acs: var(--hover); --acf: var(--info); --act: var(--muted); } /* no area: neutral */
 
 @keyframes d-up { from { opacity: 0; transform: translateY(6px); } }
 @keyframes d-pop2 { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
@@ -1379,7 +1380,7 @@ html.cf-boot #course-filter.hidden { display: block !important; visibility: hidd
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--sh-1); }
 .note { padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel-2); font-size: var(--fs-sm); color: var(--ink-2); line-height: var(--lh-ui); }
 .note p { margin: 0; }
-.tile { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--acs); color: var(--ac); font-size: 16px; font-family: 'Cambria Math', 'STIX Two Math', Georgia, serif; line-height: 1; transition: background-color var(--dur-3) var(--ease), color var(--dur-3) var(--ease); }
+.tile { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--acs); color: var(--act); font-size: 16px; font-family: 'Cambria Math', 'STIX Two Math', Georgia, serif; line-height: 1; transition: background-color var(--dur-3) var(--ease), color var(--dur-3) var(--ease); }
 .tile.s { width: 22px; height: 22px; border-radius: 6px; font-size: 12px; }
 .tile.l { width: 48px; height: 48px; border-radius: 12px; font-size: 23px; }
 .tile.mono { font: 700 12px ui-monospace, Menlo, monospace; }
@@ -1391,7 +1392,7 @@ html.cf-boot #course-filter.hidden { display: block !important; visibility: hidd
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .pill.error, .pill.err { background: var(--err-soft); color: var(--err); }
 .pill.acc, .pill.help { background: var(--accent-soft); color: var(--accent-text); }
-.pill.area { background: var(--acs); color: var(--ac); }
+.pill.area { background: var(--acs); color: var(--act); }
 .pill.pur { background: var(--purple-soft); color: var(--purple); }
 .pill.unknown { background: var(--info-soft); color: var(--info); box-shadow: none; }
 /* status marks: a round mark with its sign; the word sits next to it */
@@ -1474,11 +1475,12 @@ body:not(.guest) .only-guest, body:not(.member) .only-member { display: none !im
 .topbar:empty { display: none; }
 .topbar[data-mode] { padding: 3px 4px 3px 10px; border-radius: var(--r-pill); background: var(--err-soft); color: var(--err); font-weight: 700; font-variant-numeric: tabular-nums; animation: d-pop2 0.2s var(--ease); }
 .topbar[data-mode='grading'] { background: var(--accent-soft); color: var(--accent-text); padding-right: 12px; }
-.topbar .timer { display: inline-flex; align-items: center; gap: 6px; font-weight: var(--fw-num); }
+.topbar .timer { font-weight: var(--fw-num); white-space: nowrap; }
+.topbar .timer .ic { vertical-align: -3px; margin-right: 6px; }
 .topbar .timer.low { color: var(--err); }
 .topbar .exam-name { color: inherit; font-weight: 600; text-decoration: none; max-width: 22vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .exam-name:hover { text-decoration: underline; }
-.topbar .btn { min-height: 26px; padding: 0 10px; font-size: var(--fs-sm); }
+.topbar .btn { min-height: 26px; padding: 0 10px; gap: 0; font-size: var(--fs-sm); }
 /* the save indicator now lives in the header row */
 .save-ind { position: static; height: 28px; flex: none; }
 .save-menu { top: calc(var(--header-h) + 4px); }
@@ -1486,15 +1488,16 @@ body:not(.guest) .only-guest, body:not(.member) .only-member { display: none !im
 .app { flex: 1; min-height: 0; display: flex; position: relative; margin: 0; height: auto; grid-template-columns: none; }
 .sidebar { position: relative; width: var(--sidebar-w); flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--panel-2); border-right: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; transition: width 220ms var(--ease), padding 220ms var(--ease), opacity 150ms var(--ease), transform 220ms var(--ease); }
 .sidebar > * { min-width: calc(var(--sidebar-w) - 25px); flex-shrink: 0; }
+body { --dock-l: var(--sidebar-w); --dock-r: var(--results-w); } /* what sits beside the editor column */
+body.sidebar-collapsed { --dock-l: 0px; }
 body.sidebar-collapsed .sidebar { width: 0; padding-left: 0; padding-right: 0; opacity: 0; border-right-width: 0; pointer-events: none; }
 body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .scrim { display: none; }
-.main { flex: 1; min-width: 0; height: 100%; overflow: auto; padding: 24px 28px 28px; position: relative; scroll-padding-top: calc(var(--rte-tb-h, 0px) + 56px); outline: none; }
+.main { flex: 1; min-width: 0; height: 100%; overflow: auto; padding: 24px var(--main-px) 28px; position: relative; scroll-padding-top: calc(var(--ptabs-h) + var(--ribbon-h) + var(--rte-tb-h) + 8px); scroll-padding-bottom: calc(var(--dock) + 8px); outline: none; }
 .main > .view, .main > .editor-view { max-width: 1080px; margin: 0 auto; }
 .main > :not(.hidden) { animation: d-up 240ms var(--ease); }
 .results { width: var(--results-w); flex: none; min-height: 0; height: 100%; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); }
 .results.hidden { display: none !important; }
-@media (min-width: 901px) and (max-width: 1180px) { :root { --results-w: 330px; } }
 
 /* the sidebar */
 .side-spaces { display: none; }
@@ -1511,6 +1514,7 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .sidebar .task-list { flex: 1 0 auto; overflow: visible; min-height: 60px; }
 .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 0 2px; border-top: 1px solid var(--line); font-size: var(--fs-sm); }
 .signin-note .btn { margin-top: 8px; }
+.move-note a { color: var(--accent-text); font-weight: 550; }
 .connected { display: flex; flex-direction: column; gap: 2px; }
 .connected .eyebrow { margin: 2px 0 4px; }
 .srow { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 7px; font-size: 13px; color: var(--ink-2); text-decoration: none; }
@@ -1576,7 +1580,7 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .quest { position: relative; display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 14px; font: inherit; color: var(--ink); text-align: left; text-decoration: none; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); box-shadow: inset 0 3px var(--acf), var(--sh-1); counter-increment: q; cursor: pointer; transition: transform 150ms var(--ease), box-shadow 150ms var(--ease); }
 .quest:hover { transform: translateY(-2px); box-shadow: inset 0 3px var(--acf), var(--sh-lift); }
 .quest .k { display: flex; align-items: center; gap: 8px; font-size: var(--eb-fs); font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
-.quest .k::before { content: counter(q); display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--acs); color: var(--ac); font-size: 11px; }
+.quest .k::before { content: counter(q); display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--acs); color: var(--act); font-size: 11px; }
 .quest b { font-size: var(--fs-lg); font-weight: 650; }
 .quest .go { margin-top: auto; font-weight: 600; color: var(--ac); }
 .quest.first { background: linear-gradient(var(--acs), var(--panel) 70%); }
@@ -1590,7 +1594,8 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .medals { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .medal { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); color: inherit; text-decoration: none; }
 .medal .tile { border-radius: 50%; box-shadow: 0 0 0 3px var(--panel), 0 0 0 4px var(--ac); font-size: 14px; }
-.medal.off { opacity: 0.6; }
+.medal.off { border-style: dashed; background: transparent; } /* not earned yet: quiet, still readable */
+.medal.off b { color: var(--ink-2); }
 .medal.off .tile { box-shadow: 0 0 0 3px var(--panel), 0 0 0 4px var(--line-strong); background: var(--hover); color: var(--muted); }
 .medal b { font-size: 13px; font-weight: 650; }
 .medal .l { font-size: 12px; color: var(--muted); }
@@ -1611,8 +1616,8 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 .cell.part { background: var(--acs); color: var(--ink); box-shadow: none; }
 .cell.full { background: var(--acf); color: #fff; font-weight: 600; box-shadow: none; }
 .cell.next { background: var(--acs); color: var(--ink); box-shadow: inset 0 0 0 2px var(--ac); }
-.cell.next em { font-style: normal; font-weight: 700; font-size: 10.5px; letter-spacing: 0.05em; color: var(--ac); }
-.cell.off { opacity: 0.55; pointer-events: none; box-shadow: none; background: transparent; }
+.cell.next em { font-style: normal; font-weight: 700; font-size: 10.5px; letter-spacing: 0.05em; color: var(--act); }
+.cell.off { pointer-events: none; cursor: default; box-shadow: none; background: transparent; color: var(--muted); }
 .cell.add { background: transparent; box-shadow: inset 0 0 0 1px var(--line); border: 1px dashed transparent; }
 
 /* ---------------------------------------------------------------- lobbies */
@@ -1655,7 +1660,7 @@ body.sidebar-collapsed .sidebar > * { visibility: hidden; }
 /* ---------------------------------------------------------------- the task workspace */
 .main:has(> .editor-view:not(.hidden)) { padding-top: 0; }
 .editor-view { gap: 0; max-width: none !important; }
-.ribbon { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 4px; margin: 0 -28px 18px; padding: 6px 14px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.ribbon { position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 4px; margin: 0 calc(-1 * var(--main-px)) 18px; padding: 6px 14px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 .ribbon::-webkit-scrollbar { display: none; }
 .ribbon .btn { flex: none; color: var(--ink-2); }
 .ribbon .btn:hover { color: var(--ink); }
@@ -1807,33 +1812,48 @@ a.chip-s:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-stron
 @media (hover: hover) { .fs-item:hover { border-color: var(--accent-line); background: var(--panel); } }
 .toast { border-radius: var(--r-card); box-shadow: var(--sh-float); }
 
-/* the RTE symbol toolbar: pinned under the header and the ribbon, over the editor column */
-.rich-text-editor-toolbar-root [data-testid="toolbar"] { top: calc(var(--header-h) + 45px) !important; }
-@media (min-width: 901px) {
-  .rich-text-editor-toolbar-root [data-testid="toolbar"] { left: var(--sidebar-w) !important; right: var(--results-w) !important; width: auto !important; grid-template-columns: max-content minmax(0, 1fr) max-content !important; }
-  body.sidebar-collapsed .rich-text-editor-toolbar-root [data-testid="toolbar"] { left: 0 !important; }
+/* the RTE symbol toolbar: pinned under the header and the ribbon, over the editor column only; its symbols wrap
+   inside the bar instead of running over the columns beside it */
+.rich-text-editor-toolbar-root [data-testid="toolbar"] { top: calc(var(--header-h) + var(--ptabs-h) + var(--ribbon-h)) !important; left: var(--dock-l) !important; right: var(--dock-r) !important; width: auto !important; }
+@media (max-width: 760px), (pointer: coarse) { :root { --ribbon-h: 49px; } }
+@media (min-width: 761px) and (min-height: 501px), (min-width: 761px) and (pointer: fine), (min-width: 761px) and (min-width: 1001px) {
+  .rich-text-editor-toolbar-root [data-testid="toolbar"] { grid-template-columns: max-content minmax(0, 1fr) max-content !important; }
+  .rich-text-editor-toolbar-root [data-testid="toolbar"] > div:first-child { min-width: 120px; }
+  .rich-text-editor-toolbar-root [data-testid="toolbar"] > div:nth-child(2) { min-width: 0; flex-wrap: wrap; justify-content: center; row-gap: 0; align-content: flex-start; }
 }
 
-/* ---------------------------------------------------------------- narrow: under 900px the sidebar is an overlay,
-   the task's results are tabs (Answer, Steps, Grade) and Check / Grade sit in a bar at the bottom */
-.phone-tabs { display: none; }
-.tabbar { display: none; }
-@media (max-width: 900px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
-  .crumb { display: none; }
-  .sidebar { position: absolute; z-index: 40; top: 0; bottom: 0; left: 0; width: min(300px, 86vw); box-shadow: var(--sh-float); padding-left: max(12px, env(safe-area-inset-left)); }
-  .sidebar > * { min-width: 0; }
-  body.sidebar-collapsed .sidebar { width: min(300px, 86vw); padding: 12px; opacity: 1; transform: translateX(-105%); box-shadow: none; }
-  .scrim { display: block; position: absolute; inset: 0; z-index: 39; background: var(--overlay); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: d-fade 150ms var(--ease); }
-  body.sidebar-collapsed .scrim { display: none; }
-  .main { padding: 16px; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); padding-bottom: calc(24px + var(--tabbar-h) + var(--dock)); }
-  .ribbon { margin: 0 -16px 14px; }
-  .rich-text-editor-toolbar-root [data-testid="toolbar"] { top: calc(var(--header-h) + 45px + 46px) !important; }
-  /* the task: Answer, Steps or Grade gets the screen */
-  .phone-tabs { position: sticky; top: 0; z-index: 7; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 -16px; padding: 6px 12px; border-radius: 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+/* small things of the task page and the dialogs */
+.g-top.score { align-items: center; margin-bottom: 12px; } /* the ring keeps the old score line's classes (tests and print read them) */
+.g-top .ring-in .num { font-size: 24px; }
+.g-top .ring-in .den { font-size: 12px; }
+.g-bars .quality { margin: 0; font-size: inherit; color: var(--ink); }
+.lt-legend { margin: 8px 8px 0; }
+.signin-card a { color: var(--accent-text); }
+.prose .sub { color: var(--muted); font-size: var(--fs-md); margin-top: 0; }
+.prose p { margin: 0 0 10px; }
+/* the task column never grows wider than the pane (the set strip and long formulas shrink or scroll inside) */
+.page { width: 100%; min-width: 0; }
+.page > * { min-width: 0; max-width: 100%; }
+.set-nav-crumbs { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.editor-host .rich-text-editor { max-width: 100%; overflow-wrap: anywhere; }
+.set-view .phead { flex: 1 1 320px; min-width: 0; }
+.set-view .phead .title-input { flex: 1; }
+
+/* ---------------------------------------------------------------- responsive
+   up to 1280px: the task's results are tabs (Answer, Steps, Grade), Check / Grade sit in a bar at the bottom
+   up to 900px:  the sidebar is an overlay with a scrim
+   up to 760px:  phones: 44px targets, one column, the bottom tab bar */
+.phone-tabs, .tabbar, .grade-bar, .stats3, .map-note { display: none; }
+body.no-grades #side-nav #review-link, body.no-grades #side-nav #progress-link { display: none; }
+@media (max-width: 1280px) {
+  :root { --ptabs-h: 47px; }
+  body { --dock-r: 0px; }
+  .phone-tabs { position: sticky; top: 0; z-index: 7; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 calc(-1 * var(--main-px)); padding: 6px 12px; border-radius: 0; background: var(--panel); border-bottom: 1px solid var(--line); }
   .phone-tabs button { justify-content: center; min-height: 34px; font-size: 13px; border-radius: 8px; }
-  :root[data-theme='dark'] .phone-tabs { background: var(--panel); }
-  .ribbon { top: 47px; }
-  body:has(#editor-view:not(.hidden)) .results { position: absolute; z-index: 5; top: 47px; left: 0; right: 0; bottom: 0; width: auto; border-left: 0; }
+  .ribbon { top: var(--ptabs-h); }
+  .main { padding-bottom: calc(24px + var(--tabbar-h) + var(--dock)); }
+  /* the results take the place of the page while Steps or Grade is the tab */
+  body:has(#editor-view:not(.hidden)) .results { position: absolute; z-index: 5; top: var(--ptabs-h); left: var(--dock-l); right: 0; bottom: 0; width: auto; border-left: 0; }
   body[data-ptab='answer'] .results { visibility: hidden; pointer-events: none; }
   body[data-ptab='answer'] .results .actions { visibility: visible; pointer-events: auto; }
   body:not([data-ptab='answer']) #editor-view > :not(.phone-tabs) { visibility: hidden; }
@@ -1842,21 +1862,44 @@ a.chip-s:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-stron
   .results .tabs:not(:has(button:not(.hidden):not([data-tab='steps']):not([data-tab='grade']))) { display: none; }
   .results .model-line { padding-top: 12px; }
   .results .tab-body { padding-bottom: calc(24px + var(--dock)); }
-  #results .actions { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); gap: 8px; background: var(--panel); border-top: 1px solid var(--line); box-shadow: var(--sh-bar); }
-  #results .actions .btn { min-height: 48px; font-size: var(--fs-lg); border-radius: 10px; }
+  .results .tab-body > * { max-width: 800px; margin-left: auto; margin-right: auto; }
+  #results .actions { position: fixed; left: var(--dock-l); right: 0; bottom: 0; z-index: 30; margin: 0; padding: 10px var(--main-px) calc(10px + env(safe-area-inset-bottom)); gap: 8px; justify-content: center; background: var(--panel); border-top: 1px solid var(--line); box-shadow: var(--sh-bar); }
+  #results .actions .btn { min-height: 48px; max-width: 396px; font-size: var(--fs-lg); border-radius: 10px; }
   :root:has(#results:not(.hidden)) { --dock: 72px; }
+  /* the Grade tab with a grading on it: Try again and the next task take the bar */
+  body[data-ptab='grade'] #results[data-graded] .grade-bar { display: flex; }
+  body[data-ptab='grade'] #results[data-graded] .actions:not(.grade-bar) { display: none; }
+  .grade-bar #gb-try { flex: 0 1 auto; padding: 0 18px; }
+}
+@media (max-width: 900px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
+  :root { --main-px: 16px; }
+  body, body.sidebar-collapsed { --dock-l: 0px; }
+  .crumb { display: none; }
+  .sidebar { position: absolute; z-index: 40; top: 0; bottom: 0; left: 0; width: min(300px, 86vw); box-shadow: var(--sh-float); padding-left: max(12px, env(safe-area-inset-left)); }
+  .sidebar > * { min-width: 0; }
+  body.sidebar-collapsed .sidebar { width: min(300px, 86vw); padding: 12px; opacity: 1; transform: translateX(-105%); box-shadow: none; }
+  .scrim { display: block; position: absolute; inset: 0; z-index: 39; background: var(--overlay); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: d-fade 150ms var(--ease); }
+  body.sidebar-collapsed .scrim { display: none; }
+  .main { padding-top: 16px; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); overflow-x: hidden; }
+  .ribbon { margin-bottom: 14px; }
+  .set-nav-crumbs { display: none; }
   .step-badge { right: 14px; }
   .lt-legend { display: none; }
   .ltopic { grid-template-columns: minmax(0, 1fr) auto; padding-top: 12px; padding-bottom: 12px; }
   .ltopic .lt-levels { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .settings-list .set-row, .pset { grid-template-columns: minmax(0, 1fr); }
 }
-/* phones: 44px targets, one column, the bottom tab bar */
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
-  :root { --header-h: 52px; --tabbar-h: 60px; }
+  :root { --header-h: 52px; --tabbar-h: 60px; --ptabs-h: 49px; }
   .top { gap: 4px; padding-right: max(8px, env(safe-area-inset-right)); }
   .top .ibtn, .top .palette-btn { width: 44px; height: 44px; min-height: 44px; padding: 0; justify-content: center; }
-  .top .kb, .top .spaces, .wm i { display: none; }
+  .top .spaces, .wm i { display: none; }
+  /* an exam running: the timer pill gets the room of the wordmark and the theme button, in its short form */
+  .topbar .exam-name, .topbar .tl { display: none; }
+  .topbar .timer { white-space: nowrap; }
+  body:has(#topbar[data-mode]) .wm, body:has(#topbar[data-mode]) #theme-btn { display: none; }
+  /* the Search label goes out of sight but stays the button's name */
+  .top .palette-btn .kb { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .top .palette-btn .ic, .top .ibtn .ic { width: 20px; height: 20px; stroke-width: 1.7; }
   .save-ind .si-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .save-ind.offline .si-text, .save-ind.error .si-text { position: static; width: auto; height: auto; clip: auto; }
@@ -1873,43 +1916,34 @@ a.chip-s:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-stron
   .hero h1 { font-size: 27px; }
   .hero { gap: 20px; }
   .hello .goal { width: 100%; }
+  /* Today on a phone: three numbers, and the map as small squares */
+  .stats3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  .stats3 > * { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; }
+  .stats3 b { display: block; font-size: 20px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .stats3 b.good { color: var(--ok); } .stats3 b.mid { color: var(--warn); } .stats3 b.low { color: var(--err); }
+  .stats3 span { font-size: 11.5px; color: var(--muted); }
+  .stats3 .due { border-color: var(--warn-line); }
+  .stats3 .due b, .stats3 .due span { color: var(--warn); }
+  .map-key, .lv-long, .trow.h .ldot { display: none; }
+  .map-note { display: block; margin: 8px 2px 0; }
+  .map-card { padding: 4px 10px 6px; overflow: visible; }
+  .map-card > div { min-width: 0; }
+  .trow { grid-template-columns: minmax(0, 1fr) repeat(4, 28px); gap: 4px; align-items: center; }
+  .trow.h > span:not(:first-child) { text-align: center; }
+  .cell { min-height: 28px; padding: 0; justify-content: center; border-radius: 6px; }
+  .cell > span:not(.sr-only), .cell em { display: none; }
   .page-head h1, .view h1 { font-size: var(--fs-xl); }
   .ribbon .rb-label { display: none; }
   .phone-tabs button { min-height: 36px; }
+  #results .actions .btn { max-width: none; }
+  .formula-panel { width: 100vw; left: 0; right: 0; }
   .toast { bottom: calc(16px + var(--tabbar-h) + var(--dock) + env(safe-area-inset-bottom)); }
   .modal-card.signin-card { padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
 }
 
-/* ================================================================ reduced motion: the last rule */
+/* ================================================================ reduced motion: the last rule
+   No animation, no transition, no lifts (the colour and border changes on hover stay). */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-  .lobby-card:hover, .lcell:hover, .btn:active, .card:hover { transform: none !important; }
-}
-/* the grade's ring keeps the classes the old score line had (tests and print read them) */
-.g-top.score { align-items: center; margin-bottom: 12px; }
-.g-top .ring-in .num { font-size: 24px; }
-.g-top .ring-in .den { font-size: 12px; }
-.g-bars .quality { margin: 0; font-size: inherit; color: var(--ink); }
-.lt-legend { margin: 8px 8px 0; }
-.signin-card a { color: var(--accent-text); }
-.prose .sub { color: var(--muted); font-size: var(--fs-md); margin-top: 0; } .prose p { margin: 0 0 10px; }
-/* the task column never grows wider than the pane (the set strip and long formulas shrink or scroll inside) */
-.page { width: 100%; min-width: 0; }
-.page > * { min-width: 0; max-width: 100%; }
-.set-nav-crumbs { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.editor-host .rich-text-editor { max-width: 100%; overflow-wrap: anywhere; }
-@media (max-width: 900px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
-  .main { overflow-x: hidden; }
-  .set-nav-crumbs { display: none; }
-}
-.set-view .phead { flex: 1 1 320px; min-width: 0; } .set-view .phead .title-input { flex: 1; }
-
-@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) { .formula-panel { width: 100vw; left: 0; right: 0; } }
-/* phones: the Search label goes out of sight but stays the button's name */
-@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) and (max-width: 1000px) {
-  .top .palette-btn .kb { display: inline; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-}
-/* reduced motion: no lifts either (the colour and border changes on hover stay) */
-@media (prefers-reduced-motion: reduce) {
-  .qcard:hover, .quest:hover, .cell:hover, .lobby-card:hover, .lcell:hover, .brand:active .logo { transform: none !important; }
+  .btn:active, .card:hover, .qcard:hover, .quest:hover, .cell:hover, .lobby-card:hover, .lcell:hover, .brand:active .logo { transform: none !important; }
 }

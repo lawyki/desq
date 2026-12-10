@@ -613,7 +613,7 @@ app.post(
     const now = new Date().toISOString()
     for (const t of body.tasks || []) {
       if (!t || !/^[a-z0-9-]+$/i.test(t.id || '')) continue
-      t.importedAt = now
+      if (body.source !== 'browser') t.importedAt = now // Today's activity: the last import of this task
       if (t.promptHtmlFi && !t.promptFiSourceHash) {
         t.promptFiSourceHash = sha256(t.promptHtml || '')
         t.promptFiHash = sha256(t.promptHtmlFi)

@@ -177,8 +177,8 @@ main.loading { min-height: 100vh; }
 }
 
 /* ================================================================ the redesign: the app's 48px frosted header on every public page */
-:root { --glass: rgba(255, 255, 255, 0.74); --area-alg: #2a64c5; --area-alg-soft: #e8eefa; --area-trig: #0b7f74; --area-trig-soft: #ddf1ee; --area-proof: #b4561a; --area-proof-soft: #fbeadf; }
-:root[data-theme='dark'] { --glass: rgba(27, 30, 34, 0.72); --area-alg: #7aa7f0; --area-alg-soft: #16284a; --area-trig: #4cc3b5; --area-trig-soft: #0f2f2c; --area-proof: #f0a46a; --area-proof-soft: #3a2414; }
+:root { --glass: rgba(255, 255, 255, 0.74); --area-alg: #2a64c5; --area-alg-soft: #e8eefa; --area-trig: #0b7f74; --area-trig-soft: #ddf1ee; --area-proof: #b4561a; --area-proof-soft: #fbeadf; --area-trig-text: #0a776d; --area-proof-text: #a95118; /* text on the tint: a step darker, AA */ }
+:root[data-theme='dark'] { --glass: rgba(27, 30, 34, 0.72); --area-alg: #7aa7f0; --area-alg-soft: #16284a; --area-trig: #4cc3b5; --area-trig-soft: #0f2f2c; --area-proof: #f0a46a; --area-proof-soft: #3a2414; --area-trig-text: #4cc3b5; --area-proof-text: #f0a46a; }
 body::before { content: none; display: none; }
 .pub-top { position: sticky; top: 0; z-index: 10; height: 48px; display: flex; align-items: center; gap: 8px; padding: 3px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); background: var(--glass); -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4); box-shadow: inset 0 3px var(--accent), inset 0 -1px var(--line); }
 .pub-brand { display: inline-flex; align-items: center; gap: 8px; padding: 2px 6px 2px 2px; border-radius: var(--r-ctl); text-decoration: none; color: var(--ink); }
@@ -198,10 +198,10 @@ body::before { content: none; display: none; }
 .crumbs a:first-child { font-weight: 400; color: var(--muted); }
 .crumbs a:first-child::before { content: none; display: none; }
 /* the catalog's cards carry their area: a glyph tile and the 3px strip */
-.card .tile { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; margin-bottom: 10px; background: var(--acs, var(--hover)); color: var(--ac, var(--muted)); font: 16px 'Cambria Math', 'STIX Two Math', Georgia, serif; }
-.card.a-alg { --ac: var(--area-alg); --acs: var(--area-alg-soft); }
-.card.a-trig { --ac: var(--area-trig); --acs: var(--area-trig-soft); }
-.card.a-proof { --ac: var(--area-proof); --acs: var(--area-proof-soft); }
+.card .tile { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; margin-bottom: 10px; background: var(--acs, var(--hover)); color: var(--act, var(--muted)); font: 16px 'Cambria Math', 'STIX Two Math', Georgia, serif; }
+.card.a-alg { --ac: var(--area-alg); --acs: var(--area-alg-soft); --act: var(--area-alg); }
+.card.a-trig { --ac: var(--area-trig); --acs: var(--area-trig-soft); --act: var(--area-trig-text); }
+.card.a-proof { --ac: var(--area-proof); --acs: var(--area-proof-soft); --act: var(--area-proof-text); }
 .card[class*='a-'] { box-shadow: inset 0 3px var(--ac), var(--sh-1); border-radius: 12px; }
 @media (hover: hover) { .card[class*='a-']:hover { border-color: var(--ac); box-shadow: inset 0 3px var(--ac), var(--sh-2); transform: translateY(-2px); } }
 /* About and Privacy: one readable column */

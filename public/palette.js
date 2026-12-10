@@ -127,9 +127,9 @@ export function createPalette({ commands, shortcuts }) {
     const it = items[i]
     if (!it) return
     close(false)
-    Promise.resolve()
-      .then(() => it.c.run())
-      .catch((e) => console.error(e))
+    // in a task of its own, after timers that are already due: an editor that was typed in a moment ago reports its
+    // change in such a timer, and a command that leaves the task (Back, another task) must see that change
+    setTimeout(() => Promise.resolve().then(() => it.c.run()).catch((e) => console.error(e)), 0)
   }
 
   function open() {
