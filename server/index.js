@@ -659,6 +659,8 @@ app.post(
 
 // ---------- step checking (SymPy worker)
 const checker = new StepChecker(ROOT)
+// physics tasks are checked as physics: quantities with units, values put into formulas, rounded results
+const checkMode = (subject) => (subject === 'Physics' ? 'physics' : undefined)
 // partId: the check of one part of a task in parts. Scored tasks keep their step checks here (only the cloud
 // version holds them back until the official grading).
 app.post('/api/tasks/:id/check', async (req, res) => {
@@ -667,7 +669,7 @@ app.post('/api/tasks/:id/check', async (req, res) => {
     const task = readTask(req.params.id)
     const part = req.body.partId ? (task.parts || []).find((p) => p.id === req.body.partId) : null
     if (req.body.partId && !part) return res.status(404).json({ error: 'not found' })
-    const out = await checker.check(items)
+    const out = await checker.check(items, checkMode(task.subject))
     const fresh = readTask(req.params.id)
     const check = { at: new Date().toISOString(), items, results: out.results || [] }
     const target = part ? (fresh.parts || []).find((p) => p.id === part.id) : fresh
@@ -813,7 +815,7 @@ app.post('/api/tasks/:id/grade', async (req, res) => {
 // and sends the task here only for the SymPy check and the Claude grading)
 app.post('/internal/check', async (req, res) => {
   try {
-    res.json(await checker.check(req.body.items || []))
+    res.json(await checker.check(req.body.items || [], req.body.mode === 'physics' ? 'physics' : undefined))
   } catch (e) {
     res.status(500).json({ error: String(e.message || e) })
   }

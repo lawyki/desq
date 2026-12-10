@@ -568,7 +568,7 @@ const browserStore = {
     const t0 = await browserStore.get(id)
     const set0 = t0.setId ? await idb.get('sets', t0.setId) : null
     if (Sets.checksLocked(t0, set0)) throw new Error('Scored task: step checks open after the official grading.')
-    const out = await api('POST', '/api/public/check', { items })
+    const out = await api('POST', '/api/public/check', { items, mode: checkMode(t0.subject) })
     const t = await browserStore.get(id)
     const check = { at: new Date().toISOString(), items, results: out.results || [] }
     const part = partId ? (t.parts || []).find((p) => p.id === partId) : null
@@ -586,7 +586,15 @@ const browserStore = {
     // a scored task's step checks wait for the official grading: the grader still gets one, made here
     const checkHere = Sets.checksLocked(t0, set)
     if (checkHere) {
-      const run = async (list) => (list.some((i) => i.kind === 'math') ? { at: new Date().toISOString(), items: list, results: (await api('POST', '/api/public/check', { items: list })).results || [] } : null)
+      // a step check that fails or times out never stops the grading: the grader then works without it
+      const run = async (list) => {
+        if (!list.some((i) => i.kind === 'math')) return null
+        try {
+          return { at: new Date().toISOString(), items: list, results: (await api('POST', '/api/public/check', { items: list, mode: checkMode(t0.subject) })).results || [] }
+        } catch {
+          return null
+        }
+      }
       if (parts) for (const p of parts) p.lastCheck = (await run(p.items)) || p.lastCheck
       else t0.lastCheck = (await run(items)) || t0.lastCheck
     }
@@ -694,6 +702,8 @@ const SPACES = {
   physics: { logo: 'ħ', defaultSubject: 'Physics' },
 }
 const spaceOf = (subject) => (subject === 'Physics' ? 'physics' : 'math')
+// physics tasks are step-checked as physics: quantities with units, values put into formulas, rounded results
+const checkMode = (subject) => (subject === 'Physics' ? 'physics' : undefined)
 
 function setSpace(space, { keepFilter = false } = {}) {
   if (!SPACES[space]) space = 'math'

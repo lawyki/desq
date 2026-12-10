@@ -511,6 +511,9 @@ async function inlineImages(env, list) {
   return list
 }
 
+// physics tasks are checked as physics: quantities with units, values put into formulas, rounded results
+const checkMode = (subject) => (subject === 'Physics' ? 'physics' : undefined)
+
 async function callCompute(env, path, body) {
   const res = await compute(env).fetch(
     new Request('http://container' + path, {
@@ -571,8 +574,8 @@ async function handlePublic(path, request, env) {
   if (request.method !== 'POST') return null
   if (PUBLIC_MAX[path] && Number(request.headers.get('content-length') || 0) > PUBLIC_MAX[path]) return json({ error: 'That is too much to send at once.' }, 413)
   if (path === '/api/public/check') {
-    const { items = [] } = await request.json().catch(() => ({}))
-    return json(await callCompute(env, '/internal/check', { items: shortItems(items, 400) }))
+    const { items = [], mode } = await request.json().catch(() => ({}))
+    return json(await callCompute(env, '/internal/check', { items: shortItems(items, 400), mode: mode === 'physics' ? 'physics' : undefined }))
   }
   if (path === '/api/public/grade') {
     const body = await request.json().catch(() => ({}))
@@ -884,7 +887,7 @@ async function handleData(path, request, env) {
     if (partId && !part) return json({ error: 'not found' }, 404)
     const set = t.setId ? await readSet(env, t.setId) : null
     if (checksLocked(t, set)) return json({ error: 'Scored task: step checks open after the official grading.' }, 403)
-    const out = await callCompute(env, '/internal/check', { items })
+    const out = await callCompute(env, '/internal/check', { items, mode: checkMode(t.subject) })
     const check = { at: new Date().toISOString(), items, results: out.results || [] }
     if (part) part.lastCheck = check
     else t.lastCheck = check
@@ -911,7 +914,7 @@ async function handleData(path, request, env) {
       const check = async (list) => {
         if (!list.some((i) => i.kind === 'math')) return null
         try {
-          const out = await callCompute(env, '/internal/check', { items: list })
+          const out = await callCompute(env, '/internal/check', { items: list, mode: checkMode(t.subject) })
           return { at: new Date().toISOString(), items: list, results: out.results || [] }
         } catch (e) {
           console.error('step check before grading failed:', String(e.message || e))

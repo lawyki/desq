@@ -76,11 +76,12 @@ class StepChecker {
     this.arm()
   }
 
-  check(items) {
+  // mode 'physics': lines with numbers are read as quantities with units (checker/physics.py)
+  check(items, mode) {
     // one worker checks one answer at a time: a long line of waiting requests is turned away instead of timing out
     if (this.queue.length >= this.maxWaiting) return Promise.reject(new Error('The step checker is busy. Try again in a moment.'))
     return new Promise((resolve, reject) => {
-      this.send({ resolve, reject, line: JSON.stringify({ id: Date.now(), items }) + '\n' })
+      this.send({ resolve, reject, line: JSON.stringify({ id: Date.now(), items, ...(mode ? { mode } : {}) }) + '\n' })
     })
   }
 }

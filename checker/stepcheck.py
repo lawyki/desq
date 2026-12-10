@@ -22,6 +22,8 @@ from sympy import S, E, pi, Symbol
 from sympy.core.function import AppliedUndef
 from sympy.parsing.latex import parse_latex
 
+import physics
+
 ITEM_TIMEOUT = 6  # seconds per math item
 REQUEST_BUDGET = 30  # seconds for a whole request: the steps after that are reported as not checked
 
@@ -116,6 +118,7 @@ def normalise(latex: str) -> str:
     s = s.replace("\\lg", "\\log_{10}")
     s = s.replace("\\neq", " @NE@ ").replace("\\ne ", " @NE@ ").replace("\\ne", " @NE@ ").replace("≠", " @NE@ ")
     s = s.replace("\\leq", "\\le").replace("\\geq", "\\ge").replace("≤", "\\le").replace("≥", "\\ge")
+    s = re.sub(r"\\approx(?![a-zA-Z])|\\simeq(?![a-zA-Z])|≈", " @APPROX@ ", s)
     s = s.replace("\\times", "\\cdot").replace("·", "\\cdot")
     s = s.replace("\\,", " ").replace("\\ ", " ").replace("\\;", " ").replace("\\!", "")
     s = re.sub(r"\\mathrm\s*d\s*([a-z])", r" d\1", s)
@@ -183,6 +186,7 @@ class Context:
     def __init__(self):
         self.funcs = {}  # name -> (var, expr)
         self.reset = False
+        self.sides = []
 
     def fix(self, expr):
         """Post-process a parsed expression: e -> E, implicit products, user-defined functions."""
@@ -439,12 +443,13 @@ def compare_conditions(prev: Condition, cur: Condition, connective: str):
 # ---------------------------------------------------------------- statement handling
 
 def parse_relational_chain(tex, ctx: Context):
-    parts, rels = split_top(tex, ["\\le", "\\ge", "@NE@", "=", "<", ">"])
+    parts, rels = split_top(tex, ["\\le", "\\ge", "@NE@", "@APPROX@", "=", "<", ">"])
     exprs = []
     for ptex in parts:
         if "\\pm" in ptex or "\\mp" in ptex:
             raise ValueError("PM")
         exprs.append(ctx.fix(parse_expr(ptex)))
+    ctx.sides = parts  # as written: "≈" reads the number of digits from them
     return exprs, rels
 
 
@@ -493,7 +498,7 @@ def analyse_statement(tex, ctx: Context, prev_cond, connective):
                 for ptex in combo:
                     exprs, rels = parse_relational_chain(ptex, ctx)
                     shown.append(" ".join(
-                        sp.latex(exprs[i]) + (" " + ({"@NE@": "\\ne"}.get(rels[i], rels[i])) + " " if i < len(rels) else "")
+                        sp.latex(exprs[i]) + (" " + ({"@NE@": "\\ne", "@APPROX@": "\\approx"}.get(rels[i], rels[i])) + " " if i < len(rels) else "")
                         for i in range(len(exprs))))
                     if not rels:
                         continue  # bare expression
@@ -538,6 +543,21 @@ def analyse_statement(tex, ctx: Context, prev_cond, connective):
                                 else:
                                     bump("unknown")
                                     identity_msgs.append("Could not verify $%s = %s$." % (sp.latex(a), sp.latex(b)))
+                        elif r == "@APPROX@":
+                            # "≈": two numbers that agree as far as the rounded one is written; with symbols, not checked
+                            if (a - b).free_symbols:
+                                continue
+                            try:
+                                va, vb = float(sp.N(a)), float(sp.N(b))
+                            except Exception:
+                                bump("unknown")
+                                identity_msgs.append("Could not verify $%s \\approx %s$." % (sp.latex(a), sp.latex(b)))
+                                continue
+                            place = physics.last_place(ctx.sides[i + 1]) or physics.last_place(ctx.sides[i])
+                            if not physics.close(va, vb, place if place is not None else 0.005 * max(abs(va), abs(vb))):
+                                bump("error")
+                                identity_msgs.append("$%s \\approx %s$ does not hold (left ≈ %s, right ≈ %s)." % (
+                                    sp.latex(a), sp.latex(b), _num(a), _num(b)))
                         else:
                             fn = REL[r]
                             rel = fn(a, b)
@@ -630,7 +650,46 @@ def _num(x):
         return "?"
 
 
-def check(items):
+_NOT_A_CHAIN = re.compile(r"\\le(?![a-zA-Z])|\\ge(?![a-zA-Z])|[<>]|@(?:IFF|IMP|RIMP|OR|AND|NE)@|\\pm|\\mp")
+
+
+def _physics_line(raw, ph, ctx):
+    """A physics line with numbers ("a = F/m = 12 N / 3,0 kg = 4,0 m/s²"), read by physics.py. Returns
+    (status, message) or None when the ordinary checks should read it. Letters straight after a number are first
+    tried as units; that reading is kept only if it confirms the line."""
+    marked, names = physics.mark_units(raw, True)
+    explicit = all(e for _, e in names.values())
+    attempts = [(marked, names, explicit)]
+    if not explicit:
+        attempts.append(physics.mark_units(raw, False) + (True,))
+    doubt = False
+    for marked, names, final in attempts:
+        tex = normalise(marked)
+        if _NOT_A_CHAIN.search(tex):
+            return None
+        parts, rels = split_top(tex, ["@APPROX@", "="])
+        if len(parts) < 2 or not all(p.strip() for p in parts):
+            return None
+        keep = (dict(ph.given), dict(ph.formula))
+        try:
+            sides = [physics.Side(p, ctx.fix(parse_expr(p)), names) for p in parts]
+            out = ph.line(sides, rels, names, is_identity, sp.latex)
+        except Timeout:
+            raise
+        except Exception:
+            out = None
+        if out is not None and (final or out[0] == "ok"):
+            return out
+        if final:
+            # read with units the line had a fault, read without them it says nothing: not a verdict either way
+            return ("unknown", physics.HINT) if doubt else None
+        ph.given, ph.formula = keep  # the loose reading did not confirm the line: forget what it took from it
+        doubt = out is not None and out[0] in ("unknown", "warn", "error")
+    return None
+
+
+def check(items, mode=None):
+    ph = physics.Physics() if mode == "physics" else None
     ctx = Context()
     results = []
     prev_cond = None
@@ -649,6 +708,23 @@ def check(items):
                 pending_connective = "IMP"
             continue
         raw = item.get("value", "")
+        if ph is not None:
+            left = deadline - time.monotonic()
+            got = None
+            if left > 0.5:
+                _start_timer(min(ITEM_TIMEOUT, left))
+                try:
+                    got = _physics_line(raw, ph, ctx)
+                except Timeout:
+                    got = None
+                finally:
+                    _stop_timer()
+            if got is not None:
+                results.append({"index": idx, "segment": 0, "latex": raw, "status": got[0], "message": got[1], "parsed": ""})
+                prev_cond = None
+                prev_last_expr_tex = None
+                pending_connective = "UNK"
+                continue
         tex = normalise(raw)
         # line continuing previous chain: "= ..."
         if re.match(r"^(=|<|>|\\le|\\ge)", tex) and prev_last_expr_tex:
@@ -675,6 +751,9 @@ def check(items):
                     prev_cond = None
                 if cond is not None:
                     prev_cond = cond
+                if ph is not None and status == "warn" and msg.startswith("Solving for"):
+                    # in physics the next line is often another formula, or the same one with a quantity that is zero
+                    status, msg = "info", "Not the same relation as the previous line (fine when another formula is used or a quantity is zero)."
             except Timeout:
                 status, msg, parsed = "unknown", "Timed out while checking this step.", ""
             except Exception as e:  # noqa
@@ -702,7 +781,7 @@ def main():
             continue
         try:
             req = json.loads(line)
-            res = check(req.get("items", []))
+            res = check(req.get("items", []), req.get("mode"))
             out = {"id": req.get("id"), "results": res}
         except Exception as e:  # noqa
             out = {"id": None, "error": str(e)}

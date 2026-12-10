@@ -62,6 +62,42 @@ test('an equation SymPy cannot solve quickly is left uncompared, and a new defin
   }
 })
 
+test('physics: units and values are checked, a rounded result agrees, a wrong unit does not', { skip: !sympy }, async () => {
+  const c = new StepChecker(ROOT)
+  const run = async (lines, mode = 'physics') => (await c.check(lines.map(math), mode)).results
+  try {
+    // the formula, the values with units, the result
+    let r = await run(['a=\\frac{F}{m}=\\frac{12\\ \\text{N}}{3{,}0\\ \\text{kg}}=4{,}0\\ \\frac{\\text{m}}{\\text{s}^2}'])
+    assert.equal(r[0].status, 'ok')
+    assert.match(r[0].message, /Value and unit agree/)
+    r = await run(['a=\\frac{F}{m}=\\frac{12\\ \\text{N}}{3{,}0\\ \\text{kg}}=4{,}0\\ \\frac{\\text{m}}{\\text{s}}'])
+    assert.equal(r[0].status, 'error')
+    assert.match(r[0].message, /Units do not match/)
+    r = await run(['a=\\frac{F}{m}=\\frac{12\\ \\text{N}}{3{,}0\\ \\text{kg}}=5{,}0\\ \\frac{\\text{m}}{\\text{s}^2}'])
+    assert.equal(r[0].status, 'error')
+    assert.match(r[0].message, /about \$4\$, not \$5\$/)
+    // prefixes and other units, rounding, temperatures
+    r = await run(['v=72\\ \\mathrm{km/h}=20\\ \\mathrm{m/s}', 'v=10{,}4\\ \\frac{\\text{m}}{\\text{s}}=37{,}6\\ \\frac{\\text{km}}{\\text{h}}', 'T=20\\ °C=293\\ \\mathrm{K}', 'm=250\\ \\text{g}=2{,}5\\ \\text{kg}'])
+    assert.deepEqual(r.map((x) => x.status), ['ok', 'ok', 'ok', 'error'])
+    // a value follows from the formula and the values given on earlier lines
+    r = await run(['m=3{,}0\\ \\text{kg}', 'F=12\\ \\text{N}', 'a=\\frac{F}{m}', 'a=4{,}0\\ \\frac{\\text{m}}{\\text{s}^2}', 'a=40\\ \\frac{\\text{m}}{\\text{s}^2}'])
+    assert.equal(r[3].status, 'ok')
+    assert.match(r[3].message, /Follows from/)
+    assert.equal(r[4].status, 'warn')
+    // units typed straight after the number may confirm a line, never fault it; symbols stay symbols
+    r = await run(['W=Fs=12N\\cdot3m=36J', 'W=Fs=12N\\cdot3m=36W', 'F=2mg', '2x=6', 'x=3'])
+    assert.equal(r[0].status, 'ok')
+    assert.equal(r[1].status, 'unknown')
+    assert.ok(!['warn', 'error'].includes(r[2].status))
+    assert.match(r[4].message, /Equivalent to the previous step/)
+    // the same lines read as mathematics are what they always were
+    r = await run(['\\frac{1}{3}=0{,}33', '\\sqrt{2}\\approx1{,}41', '\\sqrt{2}\\approx1{,}5'], null)
+    assert.deepEqual(r.map((x) => x.status), ['error', 'ok', 'error'])
+  } finally {
+    c.proc?.kill()
+  }
+})
+
 // a stand-in worker: answers every line, except that a request with "hang" in it never answers
 function fakeRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desq-checker-'))
