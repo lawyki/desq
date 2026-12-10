@@ -259,14 +259,55 @@ ${stepCheckSummary(task.lastCheck)}${leanBlock(task.leanSummary)}`
     if (!/tool_choice/.test(String(e.message || e))) throw e
     msg = await client.messages.create({ ...request, tool_choice: { type: 'auto' } })
   }
-  let tool = msg.content.find((b) => b.type === 'tool_use')
-  if (!tool) {
-    // an answer without the tool call (rare): ask once more before giving up
-    msg = await client.messages.create({ ...request, tool_choice: { type: 'auto' } })
-    tool = msg.content.find((b) => b.type === 'tool_use')
+  // The answer must be a complete grade. A model now and then leaves the tool call out, or sends one with fields
+  // missing or garbled; such an answer is never stored as a grading (it would read as 0 points): it is asked for
+  // again, twice at most, and then the grading fails with a message instead.
+  let problem = ''
+  for (let attempt = 0; ; attempt++) {
+    const tool = msg.content.find((b) => b.type === 'tool_use')
+    const grade = tool ? repair(tool.input) : null
+    problem = grade ? gradeProblem(grade, parts) : 'no grade in the answer'
+    if (!problem) return { model: msg.model, usage: msg.usage, grade: normalise(grade, maxPoints, parts) }
+    console.error(`grader: incomplete answer from the model (${problem})${attempt < 2 ? ', asking again' : ''}`)
+    if (attempt >= 2) break
+    msg = await client.messages.create(attempt === 0 ? request : { ...request, tool_choice: { type: 'auto' } }).catch((e) => {
+      if (!/tool_choice/.test(String(e.message || e))) throw e
+      return client.messages.create({ ...request, tool_choice: { type: 'auto' } })
+    })
   }
-  if (!tool) throw new Error('The model did not return a grade. Try again.')
-  return { model: msg.model, usage: msg.usage, grade: normalise(tool.input, maxPoints, parts) }
+  throw new Error('The grader returned an incomplete grade three times. Nothing was saved: try again in a moment.')
+}
+
+// a field the model sent as JSON text instead of the value itself is read back into the value
+const LISTS = ['criteria', 'issues', 'strengths', 'improvements', 'parts']
+function repair(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const grade = { ...input }
+  for (const k of [...LISTS, 'final_answer']) {
+    if (typeof grade[k] !== 'string' || !/^\s*[[{]/.test(grade[k])) continue
+    try {
+      grade[k] = JSON.parse(grade[k])
+    } catch {}
+  }
+  return grade
+}
+
+// What is wrong with a grade as the model sent it ('' when it is complete): every part of the result the page
+// shows has to be there and of the right kind, and a task in parts needs the points of each part.
+function gradeProblem(grade, parts) {
+  const num = (v) => typeof v === 'number' && Number.isFinite(v)
+  if (!grade || typeof grade !== 'object') return 'not an object'
+  if (!num(grade.points)) return 'points missing'
+  if (typeof grade.verdict !== 'string' || !grade.verdict.trim()) return 'verdict missing'
+  const fa = grade.final_answer
+  if (!fa || typeof fa !== 'object' || typeof fa.stated !== 'boolean') return 'final_answer missing'
+  for (const k of ['criteria', 'issues', 'strengths', 'improvements']) if (!Array.isArray(grade[k])) return `${k} missing`
+  if (grade.criteria.some((c) => !c || typeof c !== 'object' || !num(c.awarded) || !num(c.possible))) return 'criteria without points'
+  if (parts) {
+    if (!Array.isArray(grade.parts) || grade.parts.length < parts.length) return 'points per part missing'
+    if (grade.parts.some((p) => !p || typeof p !== 'object' || !num(p.points))) return 'a part without points'
+  }
+  return ''
 }
 
 // whole points within the maximum; with parts, each part within its own maximum and points = their sum
@@ -332,4 +373,4 @@ function mockGrade(maxPoints, parts, language) {
   }
 }
 
-module.exports = { gradeAnswer, itemsToText }
+module.exports = { gradeAnswer, itemsToText, gradeProblem, repair, normalise }
