@@ -1,0 +1,89 @@
+{
+  "id": "real-analysis",
+  "title": "P2 Real analysis",
+  "courses": [
+    "MIT 18.100A",
+    "HY Reaalianalyysi I"
+  ],
+  "kind": "purple",
+  "blurb": "ε-δ proofs, sequences with explicit N(ε), uniform continuity, derivatives from the definition, IVT and MVT proofs, sup and inf, countability.",
+  "intro": "The first purple lobby: analysis as a university course writes it. The portals are **Calculus I** (limits, the mean value theorem) and **Proof and logic** (quantifiers, contradiction).\n\nEvery proof here is a game of quantifiers. In $\\forall\\varepsilon>0\\;\\exists\\delta>0$ the opponent picks $\\varepsilon$ first and you answer with $\\delta$, so $\\delta$ is a formula in $\\varepsilon$ (and maybe the point), and the closeness of the inputs must force the closeness of the outputs. A supremum is an upper bound first and the least one second: both halves are proved every time.\n\nAll sets are drill. Set I fixes the technique, set II is a first-course exercise sheet, set III is what a first course calls hard.",
+  "topics": [
+    {
+      "id": "limits",
+      "title": "ε-δ limits",
+      "blurb": "Explicit δ(ε); limits of products and quotients."
+    },
+    {
+      "id": "continuity",
+      "title": "Continuity and uniform continuity",
+      "blurb": "Continuity by definition, nowhere continuous functions, uniform continuity and its failure."
+    },
+    {
+      "id": "sequences",
+      "title": "Sequences",
+      "blurb": "Explicit N(ε), uniqueness, monotone convergence."
+    },
+    {
+      "id": "derivatives",
+      "title": "Derivatives from the definition",
+      "blurb": "Difference quotients, differentiable vs continuous derivative."
+    },
+    {
+      "id": "ivt-mvt",
+      "title": "IVT, Rolle and the MVT",
+      "blurb": "Existence and counting of roots, bijectivity, inequalities, monotonicity."
+    },
+    {
+      "id": "sup-inf",
+      "title": "Supremum, infimum and completeness",
+      "blurb": "Both halves of a sup, density of ℚ, the gap in ℚ."
+    },
+    {
+      "id": "sets",
+      "title": "Sets, maps and cardinality",
+      "blurb": "Element vs subset, compositions, explicit bijections, Cantor."
+    }
+  ],
+  "covers": [
+    {
+      "item": "P2 unit 1 · ℝ complete ordered field, sup and inf, Archimedes, √2 ∉ ℚ",
+      "topics": [
+        "sup-inf"
+      ]
+    },
+    {
+      "item": "P2 unit 2 · sequence limits by definition, monotone convergence",
+      "topics": [
+        "sequences"
+      ]
+    },
+    {
+      "item": "P2 unit 4 · continuity, uniform continuity, IVT used and proved facts",
+      "topics": [
+        "limits",
+        "continuity",
+        "ivt-mvt"
+      ]
+    },
+    {
+      "item": "P2 unit 5 · differentiability, Rolle and the MVT",
+      "topics": [
+        "derivatives",
+        "ivt-mvt"
+      ]
+    },
+    {
+      "item": "Foundations · sets, injections, surjections, cardinality, Cantor",
+      "topics": [
+        "sets"
+      ]
+    },
+    {
+      "item": "Later P2 units (series, Riemann integral, uniform convergence, metric spaces) · not yet in this lobby",
+      "topics": [
+        "sequences"
+      ]
+    }
+  ]
+}
